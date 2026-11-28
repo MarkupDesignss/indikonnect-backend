@@ -3235,10 +3235,72 @@ class AuthController extends Controller
         return response()->json($response);
     }
 
+    // public function verifyPlacementDistributor(Request $request)
+    // {
+    //     $validator = Validator::make($request->all(), [
+    //         'phone' => 'required|min:10|max:15',
+    //         'sponsor_id' => 'required|string|max:50',
+    //         'preferred_placement_ba_id' => 'nullable|string|max:50',
+    //     ]);
+
+    //     if ($validator->fails()) {
+    //         return response()->json([
+    //             'status' => false,
+    //             'errors' => $validator->errors(),
+    //         ], 422);
+    //     }
+
+    //     $user = User::where('phone', $request->phone)->first();
+
+    //     if (
+    //         !$user ||
+    //         $user->account_type !== 'distributor' ||
+    //         !$this->registrationAccess($request, $user)
+    //     ) {
+    //         return $this->registrationDenied();
+    //     }
+
+    //     try {
+    //         $sponsorId = $this->placementMainBaId(
+    //             $request->sponsor_id
+    //         );
+
+    //         $preferredId = $this->placementMainBaId(
+    //             $request->preferred_placement_ba_id ?: $sponsorId
+    //         );
+
+    //         $data = $this->getRegistrationPlacementOptions(
+    //             $sponsorId,
+    //             $preferredId
+    //         );
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'Distributor verified successfully.',
+    //             'data' => $data,
+    //         ]);
+
+    //     } catch (\Illuminate\Validation\ValidationException $e) {
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage(),
+    //             'errors' => $e->errors(),
+    //         ], 422);
+
+    //     } catch (\Throwable $e) {
+    //         Log::error('[Verify Placement] ' . $e->getMessage());
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Unable to verify placement right now.',
+    //         ], 503);
+    //     }
+    // }
+
     public function verifyPlacementDistributor(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'phone' => 'required|min:10|max:15',
+            'phone' => 'required|string|min:10|max:15',
             'sponsor_id' => 'required|string|max:50',
             'preferred_placement_ba_id' => 'nullable|string|max:50',
         ]);
@@ -3248,16 +3310,6 @@ class AuthController extends Controller
                 'status' => false,
                 'errors' => $validator->errors(),
             ], 422);
-        }
-
-        $user = User::where('phone', $request->phone)->first();
-
-        if (
-            !$user ||
-            $user->account_type !== 'distributor' ||
-            !$this->registrationAccess($request, $user)
-        ) {
-            return $this->registrationDenied();
         }
 
         try {
@@ -3273,6 +3325,14 @@ class AuthController extends Controller
                 $sponsorId,
                 $preferredId
             );
+
+            foreach ($data['tracking_centres'] as &$centre) {
+                foreach ($centre['placement_sides'] as &$side) {
+                    unset($side['placement_member_id']);
+                }
+                unset($side);
+            }
+            unset($centre);
 
             return response()->json([
                 'status' => true,
