@@ -66,22 +66,27 @@ class AxisPgService
 
         $concatenated = '';
 
-        foreach ($payload as $key => $value) {
+        foreach ($payload as $value) {
 
             if ($value === null || $value === '') {
                 continue;
             }
 
             if (is_array($value)) {
+
                 $value = json_encode(
                     $value,
                     JSON_UNESCAPED_SLASHES |
                     JSON_UNESCAPED_UNICODE |
                     JSON_THROW_ON_ERROR
                 );
+
             } elseif (is_bool($value)) {
+
                 $value = $value ? 'true' : 'false';
+
             } elseif (is_float($value)) {
+
                 $value = json_encode(
                     $value,
                     JSON_PRESERVE_ZERO_FRACTION |
@@ -100,6 +105,7 @@ class AxisPgService
     /**
      * Encrypt payload using JWE and sign using JWS.
      *
+     * JWT Framework: 4.2.8
      * JWE: RSA-OAEP-256 + A256GCM
      * JWS: RS256
      */
@@ -121,16 +127,16 @@ class AxisPgService
             $this->merchantPrivateKey
         );
 
-        // Generate JWE using Freecharge public key.
-        $jweBuilder = new JWEBuilder(
-            new AlgorithmManager([
-                new RSAOAEP256(),
-            ]),
-            new AlgorithmManager([
-                new A256GCM(),
-            ])
-        );
+        // JWT Framework 4.2.8 requires a single
+        // AlgorithmManager containing both algorithms.
+        $algorithmManager = new AlgorithmManager([
+            new RSAOAEP256(),
+            new A256GCM(),
+        ]);
 
+        $jweBuilder = new JWEBuilder($algorithmManager);
+
+        // Step 1: Encrypt JSON using Freecharge public key.
         $jwe = $jweBuilder
             ->create()
             ->withPayload($jsonPayload)
@@ -142,10 +148,11 @@ class AxisPgService
             ->addRecipient($publicKey)
             ->build();
 
+        // Step 2: Serialize JWE.
         $jweToken = (new JWECompactSerializer())
             ->serialize($jwe, 0);
 
-        // Generate JWS using merchant private key.
+        // Step 3: Sign JWE using merchant private key.
         $jwsBuilder = new JWSBuilder(
             new AlgorithmManager([
                 new RS256(),
@@ -160,6 +167,7 @@ class AxisPgService
             ])
             ->build();
 
+        // Step 4: Return compact JWS token.
         return (new JWSCompactSerializer())
             ->serialize($jws, 0);
     }
@@ -177,10 +185,11 @@ class AxisPgService
             $this->merchantPrivateKey
         );
 
-        // Verify Freecharge JWS signature.
+        // Step 1: Deserialize JWS.
         $jws = (new JWSCompactSerializer())
             ->unserialize($encData);
 
+        // Step 2: Verify Freecharge signature.
         $jwsVerifier = new JWSVerifier(
             new AlgorithmManager([
                 new RS256(),
@@ -197,6 +206,7 @@ class AxisPgService
             );
         }
 
+        // Step 3: Extract encrypted JWE.
         $jweToken = $jws->getPayload();
 
         if (empty($jweToken)) {
@@ -205,19 +215,18 @@ class AxisPgService
             );
         }
 
-        // Decrypt JWE using merchant private key.
         $jwe = (new JWECompactSerializer())
             ->unserialize($jweToken);
 
-        $jweDecrypter = new JWEDecrypter(
-            new AlgorithmManager([
-                new RSAOAEP256(),
-            ]),
-            new AlgorithmManager([
-                new A256GCM(),
-            ])
-        );
+        // JWT Framework 4.2.8 requires a single manager.
+        $algorithmManager = new AlgorithmManager([
+            new RSAOAEP256(),
+            new A256GCM(),
+        ]);
 
+        $jweDecrypter = new JWEDecrypter($algorithmManager);
+
+        // Step 4: Decrypt using merchant private key.
         if (!$jweDecrypter->decryptUsingKey(
             $jwe,
             $privateKey,
@@ -228,8 +237,17 @@ class AxisPgService
             );
         }
 
+        $decryptedPayload = $jwe->getPayload();
+
+        if ($decryptedPayload === null) {
+            throw new RuntimeException(
+                'Axis PG decrypted payload is empty.'
+            );
+        }
+
+        // Step 5: Convert decrypted JSON to array.
         $payload = json_decode(
-            $jwe->getPayload(),
+            $decryptedPayload,
             true,
             512,
             JSON_THROW_ON_ERROR
@@ -309,16 +327,24 @@ class AxisPgService
             $response['encData']
         );
 
-        if (array_key_exists('signature', $payload)) {
+        // Validate mandatory SHA-256 response signature.
+        if (
+            !isset($payload['signature']) ||
+            !is_string($payload['signature']) ||
+            $payload['signature'] === ''
+        ) {
+            throw new RuntimeException(
+                'Axis PG response signature is missing.'
+            );
+        }
 
-            if (!hash_equals(
-                $this->generateSignature($payload),
-                (string) $payload['signature']
-            )) {
-                throw new RuntimeException(
-                    'Invalid Axis PG response signature.'
-                );
-            }
+        if (!hash_equals(
+            $this->generateSignature($payload),
+            $payload['signature']
+        )) {
+            throw new RuntimeException(
+                'Invalid Axis PG response signature.'
+            );
         }
 
         return $payload;
