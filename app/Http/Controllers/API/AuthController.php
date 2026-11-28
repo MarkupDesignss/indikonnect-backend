@@ -167,7 +167,7 @@ class AuthController extends Controller
     private function registrationAccess(Request $request, User $user): bool
     {
         if ($user->is_registered || $user->account_type === 'admin') return false;
-        $token = $request->input('temp_token') ?? $request->header('X-Registration-Token');
+        $token = $request->input('temp_token') ?? $request->header('X-Registration-Token') ?? $request->cookie('distributor_onboarding');
         if (!is_string($token) || $token === '') return false;
         $key = 'onboarding:'.hash('sha256', $token);
         $proof = Cache::get($key);
@@ -869,12 +869,20 @@ class AuthController extends Controller
         $value = trim((string) $request->input($type));
         if ($this->limited($request, 'onboarding-send-'.$type, $value, 3))
             return response()->json(['status'=>false,'message'=>'Too many requests. Try later.'],429);
-        $token = $request->input('temp_token') ?: Str::random(64);
+        $explicitToken = $request->input('temp_token') ?? $request->header('X-Registration-Token');
+        $token = $explicitToken ?? $request->cookie('distributor_onboarding');
+        if ($token !== null && (!is_string($token) || strlen($token) > 128 || $token === '')) {
+            return $this->registrationDenied();
+        }
+        if ($explicitToken === null && $token && !is_array(Cache::get('onboarding:'.hash('sha256', $token)))) {
+            $token = null;
+        }
+        $token = $token ?: Str::random(64);
         $key = 'onboarding:'.hash('sha256', $token);
         try {
-            return Cache::lock($key.':lock', 20)->block(3, function () use ($request, $type, $value, $token, $key) {
+            return Cache::lock($key.':lock', 20)->block(3, function () use ($request, $type, $value, $token, $key, $explicitToken) {
                 $proof = Cache::get($key);
-                if ($request->filled('temp_token') && !is_array($proof)) return $this->registrationDenied();
+                if ($explicitToken !== null && !is_array($proof)) return $this->registrationDenied();
                 $proof = $proof ?? ['id'=>null,'phone'=>null,'email'=>null,'phone_ok'=>false,'email_ok'=>false];
                 if (!empty($proof[$type.'_ok']) && $proof[$type] !== $value) return $this->registrationDenied();
                 $otp = (string) random_int(100000,999999);
@@ -895,7 +903,7 @@ class AuthController extends Controller
                 Cache::put($key,$proof,now()->addMinutes(30));
                 $response = ['status'=>true,'message'=>ucfirst($type).' OTP sent successfully', $type=>$value,'expires_in'=>300,'temp_token'=>$token];
                 if ($testMode) $response['otp'] = $otp;
-                return response()->json($response);
+                return response()->json($response)->cookie('distributor_onboarding', $token, 30, '/', null, true, true, false, 'lax');
             });
         } catch (\Throwable $e) {
             return response()->json(['status'=>false,'message'=>'Unable to send verification code.'],503);
@@ -904,8 +912,16 @@ class AuthController extends Controller
 
     public function resendOtp(Request $request)
     {
-        if ($request->filled('temp_token')) {
-            $request->merge(['type'=>'phone']);
+        $onboardingToken = $request->input('temp_token') ?? $request->header('X-Registration-Token');
+        $cookieToken = $request->cookie('distributor_onboarding');
+        if ($onboardingToken === null && is_string($cookieToken) && $cookieToken !== '') {
+            $proof = Cache::get('onboarding:'.hash('sha256', $cookieToken));
+            if (is_array($proof) && ($proof['phone'] ?? null) === trim((string) $request->phone)) {
+                $onboardingToken = $cookieToken;
+            }
+        }
+        if ($onboardingToken !== null) {
+            $request->merge(['type'=>'phone', 'temp_token'=>$onboardingToken]);
             return $this->sendVerificationOtp($request);
         }
         try {
@@ -977,6 +993,7 @@ class AuthController extends Controller
 
     private function verifyOnboardingOtp(Request $request, string $type)
     {
+        $request->merge(['temp_token' => $request->input('temp_token') ?? $request->header('X-Registration-Token') ?? $request->cookie('distributor_onboarding')]);
         $v=Validator::make($request->all(),[
             $type => $type === 'phone' ? 'required|string|min:10|max:15' : 'required|email|max:191',
             'otp'=>'required|digits:6','temp_token'=>'required|string|max:128',
@@ -1018,7 +1035,7 @@ class AuthController extends Controller
                     $proof['id']=$user->id;
                 }
                 Cache::put($key,$proof,now()->addMinutes(30));
-                return response()->json(['status'=>true,'message'=>ucfirst($type).' verified successfully.',$type.'_verified'=>true,'temp_token'=>$token,'user'=>$user?$this->safeUser($user):null]);
+                return response()->json(['status'=>true,'message'=>ucfirst($type).' verified successfully.',$type.'_verified'=>true,'temp_token'=>$token,'user'=>$user?$this->safeUser($user):null])->cookie('distributor_onboarding', $token, 30, '/', null, true, true, false, 'lax');
             });
         } catch (\Throwable $e) { return response()->json(['status'=>false,'message'=>'Unable to verify OTP.'],503); }
     }
