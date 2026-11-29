@@ -736,25 +736,80 @@ class CheckoutController extends Controller
         }
     }
 
+    // public function updateCvAllocation(Request $request): JsonResponse
+    // {
+    //     $validated = $request->validate([
+    //         'allocations' => 'required|array',
+    //         'extra_tcs'   => 'present|array',
+    //     ]);
+
+    //     $user = auth()->user();
+    //     if ($user->account_type !== 'distributor' || empty($user->distributor_id)) {
+    //         return response()->json(['success' => false, 'message' => 'Not a distributor.'], 403);
+    //     }
+
+    //     // Cache me save kar rahe hain, taaki placeOrder ke time use ho sake
+    //     \Illuminate\Support\Facades\Cache::put("ignite_manual_alloc:{$user->id}", [
+    //         'allocations' => $validated['allocations'],
+    //         'extra_tcs'   => $validated['extra_tcs'],
+    //     ], now()->addMinutes(30));
+
+    //     return response()->json(['success' => true, 'message' => 'Allocation updated.']);
+    // }
+
     public function updateCvAllocation(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'allocations' => 'required|array',
-            'extra_tcs'   => 'present|array',
-        ]);
+        $user = $request->user();
 
-        $user = auth()->user();
-        if ($user->account_type !== 'distributor' || empty($user->distributor_id)) {
-            return response()->json(['success' => false, 'message' => 'Not a distributor.'], 403);
+        if (
+            !$user ||
+            $user->account_type !== 'distributor' ||
+            empty($user->distributor_id)
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Not a distributor.',
+            ], 403);
         }
 
-        // Cache me save kar rahe hain, taaki placeOrder ke time use ho sake
-        \Illuminate\Support\Facades\Cache::put("ignite_manual_alloc:{$user->id}", [
-            'allocations' => $validated['allocations'],
-            'extra_tcs'   => $validated['extra_tcs'],
-        ], now()->addMinutes(30));
+        $validated = $request->validate([
+            'allocations' => 'required|array|min:1',
+            'allocations.*' => 'required|array',
 
-        return response()->json(['success' => true, 'message' => 'Allocation updated.']);
+            'allocations.*.ba_id' => 'nullable|string|max:100',
+            'allocations.*.extra_tc' => 'nullable|integer|min:0',
+            'allocations.*.cv' => 'required|numeric|min:1',
+
+            'extra_tcs' => 'present|array',
+            'extra_tcs.*' => 'required|array',
+
+            'extra_tcs.*.placement_member_id' =>
+                'nullable|integer|min:1',
+
+            'extra_tcs.*.placement_ba_id' =>
+                'nullable|string|max:100',
+
+            'extra_tcs.*.side' =>
+                'required|integer|in:1,2',
+        ]);
+
+        $allocation = $this->checkoutService
+            ->normalizeIgniteAllocation(
+                $validated['allocations'],
+                $validated['extra_tcs']
+            );
+
+        \Illuminate\Support\Facades\Cache::put(
+            "ignite_manual_alloc:{$user->id}",
+            $allocation,
+            now()->addMinutes(30)
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Allocation updated.',
+            'data' => $allocation,
+        ]);
     }
 
 }

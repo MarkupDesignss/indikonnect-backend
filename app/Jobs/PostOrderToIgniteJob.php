@@ -104,7 +104,7 @@ class PostOrderToIgniteJob implements ShouldQueue
         }
     }
 
-    // private function process(IgniteClient $ignite, Order $order, string $mainBaId, string $localCurrency): void
+    //     private function process(IgniteClient $ignite, Order $order, string $mainBaId, string $localCurrency): void
     // {
     //     try {
     //         // ── 1. Fetch Catalog ──
@@ -132,7 +132,6 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             $product    = $line->product;
     //             $igniteItem = null;
 
-    //             // FIX: prefer snapshot saved at checkout (handles ended promos)
     //             if (!empty($line->ignite_catalog_item_id)) {
     //                 $igniteItem = $catalogById->get((int) $line->ignite_catalog_item_id);
     //             }
@@ -219,176 +218,54 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             return;
     //         }
 
-    //         // ── 3. Plan + Member + Tree ──
-    //         $planRes = $ignite->planRanks();
-    //         if (($planRes['code'] ?? null) !== ResultCode::OK->value) {
-    //             throw new \Exception("planRanks() refused: " . ($planRes['msg'] ?? 'unknown'));
-    //         }
-    //         $plan          = $planRes['data']['plan'] ?? [];
-    //         $qualifyCv     = (float) ($plan['qualify_cv'] ?? 0);
-    //         $baseProductCv = (float) ($plan['base_product_cv'] ?? 0);
+    //         // ── 3. USE SAVED SNAPSHOT (MANUAL OR AUTO) ──
+    //         // Ab hum khud calculate nahi karenge, jo DB me save hai wahi bhejenge
+    //         $snapshot    = $order->ignite_cv_allocations;
+    //         $extraTcs    = $order->ignite_extra_tcs ?? [];
 
-    //         if ($qualifyCv <= 0) {
+    //         if (empty($snapshot['allocations'])) {
     //             $order->update([
     //                 'ignite_sync_status' => 'failed',
-    //                 'ignite_sync_error'  => 'plan.qualify_cv missing or 0.',
+    //                 'ignite_sync_error'  => 'No CV allocation snapshot found in DB.',
     //             ]);
     //             return;
     //         }
 
-    //         $memberRes = $ignite->memberDetails($mainBaId);
-    //         if (($memberRes['code'] ?? null) !== ResultCode::OK->value) {
-    //             throw new \Exception("memberDetails() refused for {$mainBaId}: " . ($memberRes['msg'] ?? 'unknown'));
-    //         }
-    //         $member = $memberRes['data'];
-
-    //         $treeRes = $ignite->binaryTree($mainBaId, 3);
-    //         if (($treeRes['code'] ?? null) !== ResultCode::OK->value) {
-    //             throw new \Exception("binaryTree() refused for {$mainBaId}: " . ($treeRes['msg'] ?? 'unknown'));
-    //         }
-    //         $treeRows = collect($treeRes['data']['rows'] ?? []);
-    //         $level1   = $treeRows->where('level', 1);
-
-    //         $child002 = $level1->firstWhere('binary_side', 1);
-    //         $child003 = $level1->firstWhere('binary_side', 2);
-
-    //         $ba002 = $child002['ba_id'] ?? null;
-    //         $ba003 = $child003['ba_id'] ?? null;
-
-    //         if (!$ba002 || !$ba003) {
-    //             $order->update([
-    //                 'ignite_sync_status' => 'pending_placement',
-    //                 'ignite_sync_error'  => 'Member has no -002/-003 (not placed).',
-    //             ]);
-    //             return;
-    //         }
-
-    //         // ── 4. Allocations ──
-    //         // FIX: use cv_allocated (own-order CV), not cv_left/cv_right (downline CV)
-    //         $mem002Res = $ignite->memberDetails($ba002);
-    //         $mem003Res = $ignite->memberDetails($ba003);
-    //         $mem002    = ($mem002Res['code'] ?? null) === ResultCode::OK->value ? $mem002Res['data'] : [];
-    //         $mem003    = ($mem003Res['code'] ?? null) === ResultCode::OK->value ? $mem003Res['data'] : [];
-
-    //         $cv001Have = (float) ($member['cv_allocated'] ?? 0);
-    //         $cv002Have = (float) ($mem002['cv_allocated'] ?? 0);
-    //         $cv003Have = (float) ($mem003['cv_allocated'] ?? 0);
-
-    //         $cv001 = 0.0;
-    //         if (empty($member['qualified_at'])) {
-    //             $cv001 = min(
-    //                 max(0.0, round($qualifyCv - $cv001Have, 4)),
-    //                 round($totalCv, 4)
-    //             );
-    //         }
-    //         $cv001     = round($cv001, 4);
-    //         $remaining = round($totalCv - $cv001, 4);
-
-    //         $cv002Need = max(0.0, round($qualifyCv - $cv002Have, 4));
-    //         $cv003Need = max(0.0, round($qualifyCv - $cv003Have, 4));
-
-    //         $cv002     = min($remaining, $cv002Need);
-    //         $remaining = round($remaining - $cv002, 4);
-
-    //         $cv003     = min($remaining, $cv003Need);
-    //         $remaining = round($remaining - $cv003, 4);
-
+    //         // Extract allocations from snapshot
     //         $allocations = [];
-    //         if ($cv001 > 0.0001) $allocations[] = ['ba_id' => $mainBaId, 'cv' => $this->fmt($cv001)];
-    //         if ($cv002 > 0.0001) $allocations[] = ['ba_id' => $ba002,   'cv' => $this->fmt($cv002)];
-    //         if ($cv003 > 0.0001) $allocations[] = ['ba_id' => $ba003,   'cv' => $this->fmt($cv003)];
-
-    //         // ── Extra TCs ──
-    //         $extraTcs = [];
-    //         if ($remaining > 0.0001 && $baseProductCv > 0) {
-    //             $extraTcCount = (int) floor($remaining / $baseProductCv);
-    //             $extraTcCv    = round($extraTcCount * $baseProductCv, 4);
-    //             $leftover     = round($remaining - $extraTcCv, 4);
-
-    //             Log::info('Ignite job: extra TC calc', [
-    //                 'order_id'        => $order->id,
-    //                 'remaining'       => $remaining,
-    //                 'base_product_cv' => $baseProductCv,
-    //                 'extra_tc_count'  => $extraTcCount,
-    //                 'leftover'        => $leftover,
-    //             ]);
-
-    //             if ($extraTcCount > 0) {
-    //                 // FIX: scan tree for free slots — never blind far_left/right
-    //                 $freeSlots = [];
-    //                 foreach ($treeRows as $row) {
-    //                     if (empty($row['far_left_id'])) {
-    //                         $freeSlots[] = ['placement_member_id' => (int) $row['member_id'], 'side' => 1];
-    //                     }
-    //                     if (empty($row['far_right_id'])) {
-    //                         $freeSlots[] = ['placement_member_id' => (int) $row['member_id'], 'side' => 2];
-    //                     }
-    //                 }
-
-    //                 if (count($freeSlots) < $extraTcCount) {
-    //                     $order->update([
-    //                         'ignite_sync_status' => 'failed',
-    //                         'ignite_sync_error'  => "Only " . count($freeSlots) . " free slots for {$extraTcCount} TCs (tree depth 3).",
-    //                     ]);
-    //                     return;
-    //                 }
-
-    //                 for ($i = 0; $i < $extraTcCount; $i++) {
-    //                     $extraTcs[] = $freeSlots[$i];
-    //                     $allocations[] = [
-    //                         'extra_tc' => $i,
-    //                         'cv'       => $this->fmt($baseProductCv),
-    //                     ];
-    //                 }
+    //         foreach ($snapshot['allocations'] as $a) {
+    //             if (isset($a['extra_tc'])) {
+    //                 $allocations[] = ['extra_tc' => $a['extra_tc'], 'cv' => $a['cv']];
+    //             } else {
+    //                 $allocations[] = ['ba_id' => $a['ba_id'], 'cv' => $a['cv']];
     //             }
-
-    //             // FIX: leftover CV — only allocate if -002/-003 still has room
-    //             if ($leftover > 0.0001) {
-    //                 $placed = false;
-    //                 if ($cv002Have + $cv002 + $leftover <= $qualifyCv + 0.0001) {
-    //                     $allocations[] = ['ba_id' => $ba002, 'cv' => $this->fmt($leftover)];
-    //                     $placed = true;
-    //                 } elseif ($cv003Have + $cv003 + $leftover <= $qualifyCv + 0.0001) {
-    //                     $allocations[] = ['ba_id' => $ba003, 'cv' => $this->fmt($leftover)];
-    //                     $placed = true;
-    //                 }
-
-    //                 if (!$placed) {
-    //                     $order->update([
-    //                         'ignite_sync_status' => 'failed',
-    //                         'ignite_sync_error'  => "Leftover CV {$leftover} cannot be allocated.",
-    //                     ]);
-    //                     Log::error('Ignite job: leftover CV unallocatable', [
-    //                         'order_id'   => $order->id,
-    //                         'leftover'   => $leftover,
-    //                         'cv002_have' => $cv002Have, 'cv002' => $cv002,
-    //                         'cv003_have' => $cv003Have, 'cv003' => $cv003,
-    //                         'qualify'    => $qualifyCv,
-    //                     ]);
-    //                     return;
-    //                 }
-    //             }
-    //         } elseif ($remaining > 0.0001) {
-    //             $order->update([
-    //                 'ignite_sync_status' => 'failed',
-    //                 'ignite_sync_error'  => "Unallocated CV {$remaining} but base_product_cv is 0.",
-    //             ]);
-    //             return;
     //         }
 
-    //         // FIX: hard-fail on sum mismatch — don't call createOrder
+    //         // Validate that allocation sum matches order CV
     //         $allocSum = 0.0;
     //         foreach ($allocations as $a) $allocSum += (float) $a['cv'];
-    //         $allocSum = round($allocSum, 4);
-    //         if (abs($allocSum - round($totalCv, 4)) > 0.0001) {
+    //         if (abs(round($allocSum, 4) - round($totalCv, 4)) > 0.0001) {
     //             $order->update([
     //                 'ignite_sync_status' => 'failed',
-    //                 'ignite_sync_error'  => "Local allocation sum {$allocSum} != order CV {$totalCv}.",
+    //                 'ignite_sync_error'  => "Snapshot allocation sum {$allocSum} != order CV {$totalCv}.",
     //             ]);
     //             return;
     //         }
 
-    //         // ── 5. Sales-week pre-validate ──
+    //         // Format extra_tcs properly for Ignite API
+    //         $formattedExtraTcs = [];
+    //         foreach ($extraTcs as $tc) {
+    //             $formattedExtraTcs[] = [
+    //                 'placement_member_id' => $tc['placement_member_id'] ?? null,
+    //                 'side'                => $tc['side'] ?? null,
+    //             ];
+    //             // Agar placement_ba_id bhi hai toh include karo (optional)
+    //             if (!empty($tc['placement_ba_id'])) {
+    //                 $formattedExtraTcs[count($formattedExtraTcs) - 1]['placement_ba_id'] = $tc['placement_ba_id'];
+    //             }
+    //         }
+
+    //         // ── 4. Sales-week pre-validate ──
     //         $igniteTz     = new \DateTimeZone(self::IGNITE_TIMEZONE);
     //         $orderedAt    = $order->confirmed_at->copy()->setTimezone($igniteTz);
     //         $orderedAtStr = $orderedAt->format('Y-m-d H:i:s');
@@ -401,7 +278,7 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             return;
     //         }
 
-    //         // ── 6. Create Order ──
+    //         // ── 5. Create Order ──
     //         $response = $ignite->createOrder(
     //             baId:            $mainBaId,
     //             partnerOrderRef: $order->order_reference,
@@ -410,17 +287,16 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             localCurrency:   $localCurrency,
     //             lines:           $lines,
     //             allocations:     $allocations,
-    //             extraTcs:        $extraTcs,
+    //             extraTcs:        $formattedExtraTcs,
     //         );
 
     //         $code = $response['code'] ?? null;
     //         $msg  = $response['msg'] ?? 'unknown';
 
-    //         // ── 7. Success ──
+    //         // ── 6. Success / Duplicate ──
     //         if ($code === ResultCode::OK->value || $code === ResultCode::ORDER_DUPLICATE->value) {
     //             $data = $response['data'] ?? [];
 
-    //             // FIX: trust data.order_no; getOrder only as last resort
     //             if ($code === ResultCode::ORDER_DUPLICATE->value && empty($data['order_no'])) {
     //                 $existing = $ignite->getOrder($order->order_reference);
     //                 if (($existing['code'] ?? null) === ResultCode::OK->value
@@ -445,12 +321,13 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             Log::info('Ignite order posted', [
     //                 'order_id'      => $order->id,
     //                 'skipped_count' => count($skippedLines),
-    //                 'extra_tcs'     => count($extraTcs),
+    //                 'extra_tcs'     => count($formattedExtraTcs),
+    //                 'source'        => 'snapshot',
     //             ]);
     //             return;
     //         }
 
-    //         // ── 8. PRODUCT_NOT_ON_CATALOG ──
+    //         // ── 7. PRODUCT_NOT_ON_CATALOG ──
     //         if ($code === ResultCode::PRODUCT_NOT_ON_CATALOG->value) {
     //             $order->update([
     //                 'ignite_sync_status' => 'failed',
@@ -465,7 +342,7 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             return;
     //         }
 
-    //         // ── 9. Permanent ──
+    //         // ── 8. Permanent Errors ──
     //         if (in_array($code, self::PERMANENT_CODES, true)) {
     //             $order->update([
     //                 'ignite_sync_status' => 'failed',
@@ -474,7 +351,7 @@ class PostOrderToIgniteJob implements ShouldQueue
     //             return;
     //         }
 
-    //         // ── 10. Retryable ──
+    //         // ── 9. Retryable ──
     //         if ($code === ResultCode::NETWORK_BUSY->value)       { $this->release(30);   return; }
     //         if ($code === ResultCode::PLACEMENT_REFUSED->value)  { $this->release(60);   return; }
     //         if ($code === ResultCode::ORDER_WEEK_UNKNOWN->value) { $this->release(3600); return; }
@@ -613,51 +490,52 @@ class PostOrderToIgniteJob implements ShouldQueue
                 return;
             }
 
-            // ── 3. USE SAVED SNAPSHOT (MANUAL OR AUTO) ──
-            // Ab hum khud calculate nahi karenge, jo DB me save hai wahi bhejenge
-            $snapshot    = $order->ignite_cv_allocations;
-            $extraTcs    = $order->ignite_extra_tcs ?? [];
+            // Validate and normalize saved CV allocation using shared SDK formatter.
+            $snapshot = $order->ignite_cv_allocations;
+            $extraTcs = $order->ignite_extra_tcs ?? [];
 
-            if (empty($snapshot['allocations'])) {
+            if (empty($snapshot['allocations']) || !is_array($snapshot['allocations']) || !is_array($extraTcs)) {
                 $order->update([
                     'ignite_sync_status' => 'failed',
-                    'ignite_sync_error'  => 'No CV allocation snapshot found in DB.',
+                    'ignite_sync_error' => 'Missing or invalid CV allocation snapshot.',
                 ]);
                 return;
             }
 
-            // Extract allocations from snapshot
-            $allocations = [];
-            foreach ($snapshot['allocations'] as $a) {
-                if (isset($a['extra_tc'])) {
-                    $allocations[] = ['extra_tc' => $a['extra_tc'], 'cv' => $a['cv']];
-                } else {
-                    $allocations[] = ['ba_id' => $a['ba_id'], 'cv' => $a['cv']];
-                }
-            }
-
-            // Validate that allocation sum matches order CV
-            $allocSum = 0.0;
-            foreach ($allocations as $a) $allocSum += (float) $a['cv'];
-            if (abs(round($allocSum, 4) - round($totalCv, 4)) > 0.0001) {
+            if (($snapshot['main_ba_id'] ?? null) !== $mainBaId) {
                 $order->update([
                     'ignite_sync_status' => 'failed',
-                    'ignite_sync_error'  => "Snapshot allocation sum {$allocSum} != order CV {$totalCv}.",
+                    'ignite_sync_error' => 'Allocation snapshot BA ID mismatch.',
                 ]);
                 return;
             }
 
-            // Format extra_tcs properly for Ignite API
-            $formattedExtraTcs = [];
-            foreach ($extraTcs as $tc) {
-                $formattedExtraTcs[] = [
-                    'placement_member_id' => $tc['placement_member_id'] ?? null,
-                    'side'                => $tc['side'] ?? null,
-                ];
-                // Agar placement_ba_id bhi hai toh include karo (optional)
-                if (!empty($tc['placement_ba_id'])) {
-                    $formattedExtraTcs[count($formattedExtraTcs) - 1]['placement_ba_id'] = $tc['placement_ba_id'];
-                }
+            try {
+                $normalized = app(\App\Services\CheckoutService::class)
+                    ->normalizeIgniteAllocation($snapshot['allocations'], $extraTcs);
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                $message = collect($e->errors())->flatten()->implode(' ');
+                Log::error('Ignite CV allocation validation failed', [
+                    'order_id' => $order->id,
+                    'error' => $message,
+                ]);
+                $order->update([
+                    'ignite_sync_status' => 'failed',
+                    'ignite_sync_error' => $message,
+                ]);
+                return;
+            }
+
+            $allocations = $normalized['allocations'];
+            $formattedExtraTcs = $normalized['extra_tcs'];
+            $allocSum = (float) $normalized['total_cv'];
+
+            if (abs($allocSum - $totalCv) > 0.0001) {
+                $order->update([
+                    'ignite_sync_status' => 'failed',
+                    'ignite_sync_error' => "Snapshot allocation sum {$allocSum} != order CV {$totalCv}.",
+                ]);
+                return;
             }
 
             // ── 4. Sales-week pre-validate ──
