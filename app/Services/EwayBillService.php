@@ -255,20 +255,42 @@ public function testMockGeneration(): array
     /* =========================================================
      |  Payload builder — real invoice (Part A only)
      | ========================================================= */
-    protected function buildPayload(Invoice $invoice, string $transporterId): array
-    {
+     protected function buildPayload(
+        Invoice $invoice,
+        string $transporterId
+    ): array {
         $order = $invoice->order;
+
         if (!$order) {
             throw new Exception("Invoice has no associated order.");
         }
-        $order->loadMissing(['deliveryAddress', 'billingAddress', 'user', 'lines.product']);
+
+        $order->loadMissing([
+            'deliveryAddress',
+            'billingAddress',
+            'user',
+            'lines.product'
+        ]);
+
         $deliveryAddress = $order->deliveryAddress;
-        $user            = $order->user;
+        $user = $order->user;
+
         if (!$deliveryAddress) {
-            throw new Exception("Delivery address is missing for order {$order->order_reference}.");
+            throw new Exception(
+                "Delivery address is missing for order {$order->order_reference}."
+            );
         }
+
+        // =========================================================
+        // INVOICE ITEMS
+        // =========================================================
+
         $items = $this->buildItems($invoice);
-        // Consignor (your company)
+
+        // =========================================================
+        // CONSIGNOR DETAILS
+        // =========================================================
+
         $consignorGstin = config('services.company.gstin');
         $consignorName  = config('services.company.name');
         $consignorAddr1 = config('services.company.address_line_1');
@@ -276,49 +298,152 @@ public function testMockGeneration(): array
         $consignorPlace = config('services.company.city');
         $consignorPin   = config('services.company.pincode');
         $consignorState = config('services.company.state_code');
+
         if (empty($consignorGstin)) {
             throw new Exception("Consignor GSTIN is not configured.");
         }
-        // Consignee (buyer) — 'URP' if no GSTIN
-        $consigneeGstin = !empty($user->gstin) ? $user->gstin : 'URP';
-        $consigneeName  = $deliveryAddress->recipient_name
+
+        // =========================================================
+        // CONSIGNEE DETAILS
+        // =========================================================
+
+        $consigneeGstin = !empty($user->gstin)
+            ? $user->gstin
+            : 'URP';
+
+        $consigneeName = $deliveryAddress->recipient_name
             ?? $deliveryAddress->full_name
             ?? $user->name
             ?? 'Customer';
+
         $consigneeAddr1 = $deliveryAddress->address_line_1;
         $consigneeAddr2 = $deliveryAddress->address_line_2 ?? '';
         $consigneePlace = $deliveryAddress->city;
-        $consigneePin   = $deliveryAddress->postcode
+
+        $consigneePin = $deliveryAddress->postcode
             ?? $deliveryAddress->postal_code
             ?? $deliveryAddress->pincode;
-        $consigneeState = $this->getStateCodeFromName($deliveryAddress->state);
-        if (empty($consigneeAddr1) || empty($consigneePlace) || empty($consigneePin)) {
+
+        $consigneeState = $this->getStateCodeFromName(
+            $deliveryAddress->state
+        );
+
+        // =========================================================
+        // ADDRESS VALIDATION
+        // =========================================================
+
+        if (
+            empty($consigneeAddr1) ||
+            empty($consigneePlace) ||
+            empty($consigneePin)
+        ) {
             throw new Exception(
-                "Incomplete delivery address for order {$order->order_reference}. " .
-                "Address line 1, city and pincode are required."
+                "Incomplete delivery address for order {$order->order_reference}."
             );
         }
+
         if (!preg_match('/^\d{6}$/', (string) $consigneePin)) {
             throw new Exception(
-                "Invalid consignee pincode '{$consigneePin}' for order {$order->order_reference}. Must be 6 digits."
+                "Invalid consignee pincode '{$consigneePin}'. Must be 6 digits."
             );
         }
-        $totalInvoiceValue = (float) ($invoice->total_value ?? $invoice->total_payable ?? 0);
-        $totalValue = round(array_sum(array_column($items, 'taxableAmount')), 2);
+
+        // =========================================================
+        // INVOICE AMOUNT CALCULATION
+        // =========================================================
+
+        $totalInvoiceValue = round(
+            (float) $invoice->total_payable,
+            2
+        );
+
+        $totalValue = round(
+            array_sum(array_column($items, 'taxableAmount')),
+            2
+        );
+
+        // Calculate GST from invoice items
+
         $taxTotal = static function (string $rate) use ($items): float {
-            return round(array_sum(array_map(static fn ($item) =>
-                round($item['taxableAmount'] * $item[$rate] / 100, 2), $items)), 2);
+            return round(
+                array_sum(
+                    array_map(
+                        static fn ($item) => round(
+                            $item['taxableAmount'] *
+                            ($item[$rate] ?? 0) / 100,
+                            2
+                        ),
+                        $items
+                    )
+                ),
+                2
+            );
         };
+
         $cgst = $taxTotal('cgstRate');
         $sgst = $taxTotal('sgstRate');
         $igst = $taxTotal('igstRate');
-        // Do not guess the tax treatment of shipping, discounts or other charges.
-        // Set this only from an actual invoice-level other-value field.
-        $otherValue = round((float) ($invoice->other_value ?? 0), 2);
-        if (abs($totalInvoiceValue - ($totalValue + $cgst + $sgst + $igst + $otherValue)) > 0.02) {
-            throw new Exception("Invoice {$invoice->invoice_number} totals do not reconcile. Verify taxable amount, GST and other charges before generating E-Way Bill.");
+
+        $cessValue = 0;
+        $cessNonAdvolValue = 0;
+
+        // =========================================================
+        // SHIPPING CHARGE - FROM INVOICES TABLE
+        // =========================================================
+
+        $shippingCharge = round(
+            (float) ($invoice->shipping_charge ?? 0),
+            2
+        );
+
+        $otherValue = $shippingCharge;
+
+        // =========================================================
+        // INVOICE TOTAL RECONCILIATION
+        // =========================================================
+
+        $calculatedTotal = round(
+            $totalValue +
+            $cgst +
+            $sgst +
+            $igst +
+            $cessValue +
+            $cessNonAdvolValue +
+            $otherValue,
+            2
+        );
+
+        $difference = round(
+            $totalInvoiceValue - $calculatedTotal,
+            2
+        );
+
+        Log::info('E-Way Bill Invoice Calculation', [
+            'invoice_number'    => $invoice->invoice_number,
+            'taxable_value'     => $totalValue,
+            'cgst_value'        => $cgst,
+            'sgst_value'        => $sgst,
+            'igst_value'        => $igst,
+            'shipping_charge'   => $shippingCharge,
+            'other_value'       => $otherValue,
+            'calculated_total'  => $calculatedTotal,
+            'invoice_total'     => $totalInvoiceValue,
+            'difference'        => $difference,
+        ]);
+
+        if (abs($difference) > 0.02) {
+            throw new Exception(
+                "Invoice {$invoice->invoice_number} totals do not reconcile. " .
+                "Calculated total: {$calculatedTotal}, " .
+                "Invoice total: {$totalInvoiceValue}, " .
+                "Difference: {$difference}."
+            );
         }
-        // Part A payload (no vehicleNo / transMode / transDistance)
+
+        // =========================================================
+        // E-WAY BILL PART A PAYLOAD
+        // =========================================================
+
         return [
             'supplyType'       => 'O',
             'subSupplyType'    => '1',
@@ -326,6 +451,8 @@ public function testMockGeneration(): array
             'docType'          => 'INV',
             'docNo'            => $invoice->invoice_number,
             'docDate'          => $invoice->created_at->format('d/m/Y'),
+
+            // Consignor
             'fromGstin'        => $consignorGstin,
             'fromTrdName'      => $consignorName,
             'fromAddr1'        => $consignorAddr1,
@@ -334,6 +461,8 @@ public function testMockGeneration(): array
             'fromPincode'      => (int) $consignorPin,
             'fromStateCode'    => (int) $consignorState,
             'actFromStateCode' => (int) $consignorState,
+
+            // Consignee
             'toGstin'          => $consigneeGstin,
             'toTrdName'        => $consigneeName,
             'toAddr1'          => $consigneeAddr1,
@@ -342,23 +471,30 @@ public function testMockGeneration(): array
             'toPincode'        => (int) $consigneePin,
             'toStateCode'      => (int) $consigneeState,
             'actToStateCode'   => (int) $consigneeState,
+
             'transactionType'  => 1,
-            'otherValue'       => $otherValue,
-            'totalValue'       => $totalValue,
-            'cgstValue'        => $cgst,
-            'sgstValue'        => $sgst,
-            'igstValue'        => $igst,
-            'cessValue'        => 0,
-            'cessNonAdvolValue'=> 0,
-            'totInvValue'      => $totalInvoiceValue,
-            'transporterId'      => $transporterId,
-            'transporterName'    => '',
-            'transDocNo'         => '',
-            'transMode'          => '',
-            'transDistance'      => '0',
-            'transDocDate'       => '',
-            'vehicleNo'          => '',
-            'vehicleType'         => '',
+
+            // Invoice amounts
+            'otherValue'        => $otherValue,
+            'totalValue'        => $totalValue,
+            'cgstValue'         => $cgst,
+            'sgstValue'         => $sgst,
+            'igstValue'         => $igst,
+            'cessValue'         => $cessValue,
+            'cessNonAdvolValue' => $cessNonAdvolValue,
+            'totInvValue'       => $totalInvoiceValue,
+
+            // Transporter details - Part A only
+            'transporterId'    => trim($transporterId),
+            'transporterName'  => '',
+            'transDocNo'       => '',
+            'transMode'        => '',
+            'transDistance'    => '0',
+            'transDocDate'     => '',
+            'vehicleNo'        => '',
+            'vehicleType'      => '',
+
+            // Invoice items
             'itemList'         => $items,
         ];
     }
