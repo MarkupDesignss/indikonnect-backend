@@ -146,30 +146,10 @@ return [
         'state_code'     => env('COMPANY_STATE_CODE'),
     ],
 
-    'airtel_sms' => [
-        'enabled'         => env('AIRTEL_SMS_ENABLED', false),
-        'base_url'        => env('AIRTEL_SMS_BASE_URL', 'https://iqsms.airtel.in/api/v1'),
-        'client_id'       => env('AIRTEL_SMS_CLIENT_ID'),
-        'client_secret'   => env('AIRTEL_SMS_CLIENT_SECRET'),
-        'customer_id'     => env('AIRTEL_SMS_CUSTOMER_ID'),
-        'sender_id'       => env('AIRTEL_SMS_SENDER_ID'),
-        'dlt_entity_id'   => env('AIRTEL_SMS_DLT_ENTITY_ID'),
-        'dlt_template_id' => env('AIRTEL_SMS_DLT_TEMPLATE_ID'),
-        'timeout'         => 30,
-    ],
-
     'twilio' => [
         'sid'   => env('TWILIO_ACCOUNT_SID'),
         'token' => env('TWILIO_AUTH_TOKEN'),
         'from'  => env('TWILIO_5R'),
-    ],
-    'airtel' => [
-        'username'   => env('AIRTEL_USERNAME'),
-        'password'   => env('AIRTEL_PASSWORD'),
-        'customer_id'   => env('AIRTEL_CUSTOMER_ID'),
-        'sender_id'   => env('AIRTEL_SENDER_ID'),
-        'entity_id'   => env('AIRTEL_ENTITY_ID'),
-        'template_id'   => env('AIRTEL_TEMPLATE_ID'),
     ],
 
     'ignite' => [
@@ -205,6 +185,7 @@ return [
         'otp_template_id' => env('AIRTEL_SMS_OTP_TEMPLATE_ID'),
         'welcome_template_id' => env('AIRTEL_SMS_WELCOME_TEMPLATE_ID'),
         'message_type' => env('AIRTEL_SMS_MESSAGE_TYPE', 'TEXT'),
+        'test_mode' => env('AIRTEL_SMS_TEST_MODE', false),
     ],
 
 ];
