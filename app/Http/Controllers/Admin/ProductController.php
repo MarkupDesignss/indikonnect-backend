@@ -4182,6 +4182,7 @@ class ProductController extends Controller
      * Update a product with variants
      */
 
+
     // public function update(Request $request, $id)
     // {
     //     $product = Product::where('id', $id)->first();
@@ -4197,7 +4198,6 @@ class ProductController extends Controller
     //         'specification' => ['nullable', 'string'],
     //         'brand_id' => ['nullable'],
     //         'service_charge' => ['nullable'],
-    //         'ignite_product_id' => ['sometimes', 'required'],
     //         'hsn_code' => ['nullable', 'string', 'max:50'],
     //         'uom' => ['nullable', 'string', 'max:50'],
     //         'category_id' => ['sometimes', 'required', 'exists:categories,id'],
@@ -4213,19 +4213,21 @@ class ProductController extends Controller
 
     //         'retail_mrp' => ['sometimes', 'required', 'numeric', 'min:0'],
     //         'retail_discount_type' => ['nullable', 'in:percentage,fixed'],
-    //         'retail_discount_value' => ['nullable', 'numeric', 'min:0'],
+    //         // 'retail_discount_value' => ['nullable', 'numeric', 'min:0'],
     //         'marketed_by' => ['nullable'],
     //         'manufacturer' => ['nullable'],
 
     //         'distributor_mrp' => ['nullable', 'numeric', 'min:0'],
     //         'distributor_discount_type' => ['nullable', 'in:percentage,fixed'],
-    //         'distributor_discount_value' => ['nullable', 'numeric', 'min:0'],
+    //         // 'distributor_discount_value' => ['nullable', 'numeric', 'min:0'],
 
     //         'stock_quantity' => ['nullable', 'integer', 'min:0'],
     //         'total_added_quantity' => ['nullable', 'integer', 'min:0'],
     //         'low_stock_threshold' => ['nullable', 'integer', 'min:0'],
     //         'shipping_charge' => ['nullable', 'min:0'],
     //         'commission_value' => ['nullable', 'min:0'],
+    //         'green_coin' => ['nullable', 'numeric', 'min:0'],
+    //         'blue_coin'  => ['nullable', 'numeric', 'min:0'],
 
     //         'manual_stock_adjustment' => ['nullable', 'integer', 'min:0'],
     //         'manual_stock_adjustment_operation' => ['nullable', 'in:add,subtract', 'required_with:manual_stock_adjustment'],
@@ -4252,7 +4254,7 @@ class ProductController extends Controller
     //         'remove_variants.*' => ['nullable', 'exists:product_variants,id'],
 
     //         'combo_product_ids' => ['nullable', 'array'],
-    //         'combo_product_ids.*' => ['integer', 'distinct', 'exists:products,id'],
+    //         'combo_product_ids.*' => ['integer', 'distinct', 'exist s:products,id'],
 
     //         'remove_combo_product_ids' => ['nullable', 'array'],
     //         'remove_combo_product_ids.*' => ['integer', 'exists:products,id'],
@@ -4262,16 +4264,30 @@ class ProductController extends Controller
     //         return response()->json(['errors' => $validator->errors()], 422);
     //     }
 
-    //     if ($duplicate = $this->validateIgniteProductIdUniqueness(
-    //         $request->input('ignite_product_id'),
-    //         $product->id
-    //     )) {
-    //         return $duplicate;
+    //     // SDK comment #1: partner_product_ref is immutable on Ignite.
+    //     // We use product_code as partner_product_ref, so once synced, product_code is locked.
+    //     // Before first Ignite sync (ignite_product_id is null), allow fixing typos.
+    //     if (
+    //         $request->filled('product_code')
+    //         && $request->input('product_code') !== $product->product_code
+    //         && !empty($product->ignite_product_id)
+    //     ) {
+    //         return response()->json([
+    //             'message' => 'Validation failed',
+    //             'errors'  => [
+    //                 'product_code' => [
+    //                     'product_code cannot be changed once the product is synced to Ignite. Create a new product instead.',
+    //                 ],
+    //             ],
+    //         ], 422);
     //     }
 
     //     DB::beginTransaction();
     //     try {
     //         $validated = $validator->validated();
+
+    //         // Ignite product_id is assigned by Ignite — never persisted from user input.
+    //         unset($validated['ignite_product_id']);
 
     //         // Determine effective product type (request value or existing DB value)
     //         $effectiveType = $validated['product_type'] ?? $product->product_type;
@@ -4284,6 +4300,7 @@ class ProductController extends Controller
     //         $oldValues = [
     //             'product_id' => $product->id,
     //             'product_code' => $product->product_code,
+    //             'partner_product_ref' => $product->partner_product_ref,
     //             'name' => $product->name,
     //             'slug' => $product->slug,
     //             'product_type' => $product->product_type,
@@ -4295,13 +4312,13 @@ class ProductController extends Controller
     //             'retail_mrp' => $product->retail_mrp,
     //             'retail_price' => $product->retail_price,
     //             'retail_discount_type' => $product->retail_discount_type,
-    //             'retail_discount_value' => $product->retail_discount_value,
+    //             // 'retail_discount_value' => $product->retail_discount_value,
     //             'distributor_mrp' => $product->distributor_mrp,
     //             'manufacturer' => $product->manufacturer,
     //             'marketed_by' => $product->marketed_by,
     //             'distributor_price' => $product->distributor_price,
     //             'distributor_discount_type' => $product->distributor_discount_type,
-    //             'distributor_discount_value' => $product->distributor_discount_value,
+    //             // 'distributor_discount_value' => $product->distributor_discount_value,
     //             'stock_quantity' => $product->stock_quantity,
     //             'initial_stock' => $product->initial_stock,
     //             'total_added_quantity' => $product->total_added_quantity,
@@ -4352,6 +4369,7 @@ class ProductController extends Controller
     //         /* PRODUCT DATA UPDATE */
     //         $productData = collect($validated)
     //             ->except([
+    //                 'product_code',          // immutable after sync — see check above
     //                 'product_images',
     //                 'remove_images',
     //                 'variants',
@@ -4365,6 +4383,21 @@ class ProductController extends Controller
     //                 'parent_combo_id',
     //             ])
     //             ->toArray();
+
+    //         // ============================================================
+    //         //  FIX: Backfill partner_product_ref if missing (legacy products)
+    //         // SDK comment #1: partner_product_ref is the primary mapping key.
+    //         // It's always derived from product_code (immutable after sync).
+    //         // ============================================================
+    //         if (empty($product->partner_product_ref) && !empty($product->product_code)) {
+    //             $productData['partner_product_ref'] = $product->product_code;
+
+    //             Log::info('[ignite][update] backfilling partner_product_ref', [
+    //                 'product_id' => $product->id,
+    //                 'product_code' => $product->product_code,
+    //             ]);
+    //         }
+    //         // ============================================================
 
     //         if ($request->has('is_trending')) {
     //             $isTrending = $request->input('is_trending');
@@ -4505,14 +4538,7 @@ class ProductController extends Controller
     //             }
     //         }
 
-    //         /*
-    // |--------------------------------------------------------------------------
-    // | COMBO GROUPS — REMOVE
-    // |--------------------------------------------------------------------------
-    // | Only touches THIS product's parent_combo_id.
-    // | Children are not written to.
-    // |--------------------------------------------------------------------------
-    // */
+    //         /* COMBO GROUPS — REMOVE */
     //         $removedComboIds = [];
 
     //         if (!empty($validated['remove_combo_product_ids'])) {
@@ -4535,14 +4561,7 @@ class ProductController extends Controller
     //             ]);
     //         }
 
-    //         /*
-    // |--------------------------------------------------------------------------
-    // | COMBO GROUPS — ADD (as a NEW group)
-    // |--------------------------------------------------------------------------
-    // | Only touches THIS product's parent_combo_id.
-    // | Children are not written to.
-    // |--------------------------------------------------------------------------
-    // */
+    //         /* COMBO GROUPS — ADD (as a NEW group) */
     //         $addedComboIds = [];
 
     //         if (!empty($validated['combo_product_ids'])) {
@@ -4596,6 +4615,27 @@ class ProductController extends Controller
     //         DB::commit();
 
     //         $product->load(['category', 'taxCategory', 'images']);
+    //         $product->refresh();
+
+    //         // ============================================================
+    //         // IGNITE SYNC — product record + catalog pricing
+    //         // Runs OUTSIDE the DB transaction.
+    //         // ============================================================
+    //         Log::info('[ignite][update] starting sync', [
+    //             'product_id'         => $product->id,
+    //             'product_code'       => $product->product_code,
+    //             'partner_product_ref' => $product->partner_product_ref,
+    //             'ignite_product_id'  => $product->ignite_product_id,
+    //         ]);
+
+    //         $igniteSync = $this->igniteProduct->syncProduct($product);
+
+    //         Log::info('[ignite][update] sync result', [
+    //             'product_id'   => $product->id,
+    //             'product_code' => $product->product_code,
+    //             'ignite_sync'  => $igniteSync,
+    //         ]);
+    //         // ============================================================
 
     //         $finalParentGroups  = $this->decodeParentComboIds($product->parent_combo_id);
     //         $finalComboChildIds = collect($finalParentGroups)
@@ -4604,6 +4644,7 @@ class ProductController extends Controller
     //         $newValues = [
     //             'product_id' => $product->id,
     //             'product_code' => $product->product_code,
+    //             'partner_product_ref' => $product->partner_product_ref,
     //             'name' => $product->name,
     //             'slug' => $product->slug,
     //             'product_type' => $product->product_type,
@@ -4616,13 +4657,13 @@ class ProductController extends Controller
     //             'retail_mrp' => $product->retail_mrp,
     //             'retail_price' => $product->retail_price,
     //             'retail_discount_type' => $product->retail_discount_type,
-    //             'retail_discount_value' => $product->retail_discount_value,
+    //             // 'retail_discount_value' => $product->retail_discount_value,
     //             'manufacturer' => $product->manufacturer,
     //             'marketed_by' => $product->marketed_by,
     //             'distributor_mrp' => $product->distributor_mrp,
     //             'distributor_price' => $product->distributor_price,
     //             'distributor_discount_type' => $product->distributor_discount_type,
-    //             'distributor_discount_value' => $product->distributor_discount_value,
+    //             // 'distributor_discount_value' => $product->distributor_discount_value,
     //             'stock_quantity' => $product->stock_quantity,
     //             'service_charge' => $product->service_charge,
     //             'initial_stock' => $product->initial_stock,
@@ -4654,6 +4695,7 @@ class ProductController extends Controller
     //             'manual_stock_adjustment_old'       => $adjustmentOld,
     //             'manual_stock_adjustment_new'       => $adjustmentNew,
     //             'manual_stock_adjustment_operation' => $validated['manual_stock_adjustment_operation'] ?? null,
+    //             'ignite_sync'                       => $igniteSync,
     //             'updated_by' => $this->getAdminId(),
     //             'updated_at' => now()->toDateTimeString(),
     //         ];
@@ -4671,6 +4713,7 @@ class ProductController extends Controller
     //                 'parent_groups'     => $finalParentGroups,
     //                 'current_children'  => $finalComboChildIds,
     //             ];
+    //             $response['ignite_sync'] = $igniteSync;
     //         }
 
     //         return response()->json($response);
@@ -4754,8 +4797,9 @@ class ProductController extends Controller
             'variants.*.product_id' => ['required', 'integer', 'distinct', 'exists:products,id'],
             'variants.*.hax_color' => ['required', 'string', 'max:50'],
 
+            // Loosened — we handle existence in code with logging
             'remove_variants' => ['nullable', 'array'],
-            'remove_variants.*' => ['nullable', 'exists:product_variants,id'],
+            'remove_variants.*' => ['nullable', 'integer'],
 
             'combo_product_ids' => ['nullable', 'array'],
             'combo_product_ids.*' => ['integer', 'distinct', 'exists:products,id'],
@@ -4769,8 +4813,6 @@ class ProductController extends Controller
         }
 
         // SDK comment #1: partner_product_ref is immutable on Ignite.
-        // We use product_code as partner_product_ref, so once synced, product_code is locked.
-        // Before first Ignite sync (ignite_product_id is null), allow fixing typos.
         if (
             $request->filled('product_code')
             && $request->input('product_code') !== $product->product_code
@@ -4816,13 +4858,11 @@ class ProductController extends Controller
                 'retail_mrp' => $product->retail_mrp,
                 'retail_price' => $product->retail_price,
                 'retail_discount_type' => $product->retail_discount_type,
-                // 'retail_discount_value' => $product->retail_discount_value,
                 'distributor_mrp' => $product->distributor_mrp,
                 'manufacturer' => $product->manufacturer,
                 'marketed_by' => $product->marketed_by,
                 'distributor_price' => $product->distributor_price,
                 'distributor_discount_type' => $product->distributor_discount_type,
-                // 'distributor_discount_value' => $product->distributor_discount_value,
                 'stock_quantity' => $product->stock_quantity,
                 'initial_stock' => $product->initial_stock,
                 'total_added_quantity' => $product->total_added_quantity,
@@ -4890,8 +4930,6 @@ class ProductController extends Controller
 
             // ============================================================
             //  FIX: Backfill partner_product_ref if missing (legacy products)
-            // SDK comment #1: partner_product_ref is the primary mapping key.
-            // It's always derived from product_code (immutable after sync).
             // ============================================================
             if (empty($product->partner_product_ref) && !empty($product->product_code)) {
                 $productData['partner_product_ref'] = $product->product_code;
@@ -4974,7 +5012,7 @@ class ProductController extends Controller
                 $productData['tax_category_id'] = null;
             }
 
-            /* When switching combo -> single, clear parent_combo_id to avoid stale combo data */
+            /* When switching combo -> single, clear parent_combo_id */
             if ($effectiveType === 'single' && $product->product_type === 'combo') {
                 $productData['parent_combo_id'] = [];
             }
@@ -4998,14 +5036,75 @@ class ProductController extends Controller
 
             $this->handleProductImageUpdates($request, $product);
 
+            // ============================================================
+            // REMOVE VARIANTS — runs FIRST, force-delete
+            // ============================================================
+            $removedVariantIds = [];
+
             if (!empty($validated['remove_variants'])) {
-                ProductVariant::where('parent_product_id', $product->id)
-                    ->whereIn('id', $validated['remove_variants'])
-                    ->delete();
+
+                $idsToRemove = array_values(array_filter(
+                    array_map('intval', $validated['remove_variants'])
+                ));
+
+                Log::info('[variants][remove] incoming', [
+                    'parent_product_id' => $product->id,
+                    'ids'               => $idsToRemove,
+                    'before_count'      => ProductVariant::where('parent_product_id', $product->id)->count(),
+                ]);
+
+                // Try pivot id match first
+                $pivotMatches = ProductVariant::where('parent_product_id', $product->id)
+                    ->whereIn('id', $idsToRemove)
+                    ->pluck('id')
+                    ->toArray();
+
+                $finalIdsToDelete = $pivotMatches;
+
+                // Fallback: treat as product_id
+                if (empty($pivotMatches)) {
+                    $fallbackMatches = ProductVariant::where('parent_product_id', $product->id)
+                        ->whereIn('product_id', $idsToRemove)
+                        ->pluck('id')
+                        ->toArray();
+
+                    if (!empty($fallbackMatches)) {
+                        $finalIdsToDelete = $fallbackMatches;
+                        Log::info('[variants][remove] fallback to product_id match', [
+                            'parent_product_id' => $product->id,
+                            'received_ids'      => $idsToRemove,
+                            'matched_pivot_ids' => $fallbackMatches,
+                        ]);
+                    }
+                }
+
+                if (!empty($finalIdsToDelete)) {
+                    $deletedCount = ProductVariant::where('parent_product_id', $product->id)
+                        ->whereIn('id', $finalIdsToDelete)
+                        ->forceDelete();
+
+                    $removedVariantIds = $finalIdsToDelete;
+
+                    Log::info('[variants][remove] deleted', [
+                        'parent_product_id' => $product->id,
+                        'ids'               => $finalIdsToDelete,
+                        'deleted_count'     => $deletedCount,
+                    ]);
+                } else {
+                    Log::warning('[variants][remove] NO MATCH', [
+                        'parent_product_id' => $product->id,
+                        'received_ids'      => $idsToRemove,
+                    ]);
+                }
             }
 
+            // ============================================================
+            // ADD VARIANTS — skip removed ones, re-query fresh state
+            // ============================================================
             $variantDetails = [];
+
             if (!empty($validated['variants'])) {
+
                 $invalidProductIds = collect($validated['variants'])
                     ->pluck('product_id')
                     ->filter(fn($pid) => (int) $pid === (int) $product->id)
@@ -5025,14 +5124,23 @@ class ProductController extends Controller
                     ->all();
 
                 foreach ($validated['variants'] as $variantRow) {
+
+                    // Skip if just removed
+                    if (in_array((int) $variantRow['product_id'], $removedVariantIds, true)) {
+                        continue;
+                    }
+
+                    // Skip if already exists
                     if (in_array((int) $variantRow['product_id'], $existingProductIds, true)) {
                         continue;
                     }
+
                     $variant = ProductVariant::create([
                         'parent_product_id' => $product->id,
                         'product_id'        => $variantRow['product_id'],
                         'hax_color'         => $variantRow['hax_color'],
                     ]);
+
                     $variantDetails[] = [
                         'id'                => $variant->id,
                         'parent_product_id' => $variant->parent_product_id,
@@ -5161,13 +5269,11 @@ class ProductController extends Controller
                 'retail_mrp' => $product->retail_mrp,
                 'retail_price' => $product->retail_price,
                 'retail_discount_type' => $product->retail_discount_type,
-                // 'retail_discount_value' => $product->retail_discount_value,
                 'manufacturer' => $product->manufacturer,
                 'marketed_by' => $product->marketed_by,
                 'distributor_mrp' => $product->distributor_mrp,
                 'distributor_price' => $product->distributor_price,
                 'distributor_discount_type' => $product->distributor_discount_type,
-                // 'distributor_discount_value' => $product->distributor_discount_value,
                 'stock_quantity' => $product->stock_quantity,
                 'service_charge' => $product->service_charge,
                 'initial_stock' => $product->initial_stock,
@@ -5188,6 +5294,7 @@ class ProductController extends Controller
                 'has_variants' => !empty($variantDetails),
                 'variants_count' => count($variantDetails),
                 'variants' => $variantDetails,
+                'removed_variants' => $removedVariantIds,
                 'combo_groups' => $finalParentGroups,
                 'combo_products' => [
                     'groups'  => $finalParentGroups,
@@ -5217,6 +5324,7 @@ class ProductController extends Controller
                     'parent_groups'     => $finalParentGroups,
                     'current_children'  => $finalComboChildIds,
                 ];
+                $response['removed_variants'] = $removedVariantIds;
                 $response['ignite_sync'] = $igniteSync;
             }
 
@@ -5233,7 +5341,6 @@ class ProductController extends Controller
             ], 500);
         }
     }
-
     private function handleVariantUpdates(Product $product, Request $request, array $validated): int
     {
         $totalStock = 0;
