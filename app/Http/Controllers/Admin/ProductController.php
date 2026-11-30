@@ -295,9 +295,81 @@ class ProductController extends Controller
         return $map;
     }
 
-    public function setPrimaryProduct($productId)
+    // public function setPrimaryProduct($productId)
+    // {
+    //     try {
+    //         $product = Product::find($productId);
+
+    //         if (!$product) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Product not found.',
+    //             ], 404);
+    //         }
+
+    //         DB::transaction(function () use ($product) {
+
+    //             // Find all products connected through product_variants.
+    //             $connectedProductIds = DB::table('product_variants')
+    //                 ->where(function ($query) use ($product) {
+    //                     $query->where('parent_product_id', $product->id)
+    //                         ->orWhere('product_id', $product->id);
+    //                 })
+    //                 ->get(['parent_product_id', 'product_id'])
+    //                 ->flatMap(function ($variant) {
+    //                     return [
+    //                         $variant->parent_product_id,
+    //                         $variant->product_id,
+    //                     ];
+    //                 })
+    //                 ->filter()
+    //                 ->unique()
+    //                 ->values()
+    //                 ->all();
+
+    //             // Include the selected product.
+    //             $connectedProductIds[] = $product->id;
+
+    //             $connectedProductIds = array_values(
+    //                 array_unique($connectedProductIds)
+    //             );
+
+    //             // Lock connected products and reset their primary status.
+    //             Product::whereIn('id', $connectedProductIds)
+    //                 ->lockForUpdate()
+    //                 ->get();
+
+    //             Product::whereIn('id', $connectedProductIds)
+    //                 ->update(['is_primary' => false]);
+
+    //             // Set only the selected product as primary.
+    //             $product->is_primary = true;
+    //             $product->save();
+    //         });
+
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Product set as primary successfully.',
+    //             'data' => [
+    //                 'product_id' => $product->id,
+    //                 'is_primary' => (bool) $product->fresh()->is_primary,
+    //             ],
+    //         ], 200);
+    //     } catch (\Throwable $e) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Unable to set primary product.',
+    //             'error' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+    public function setPrimaryProduct(Request $request, $productId)
     {
         try {
+            $request->validate([
+                'is_primary' => 'required|boolean',
+            ]);
+
             $product = Product::find($productId);
 
             if (!$product) {
@@ -307,49 +379,49 @@ class ProductController extends Controller
                 ], 404);
             }
 
-            DB::transaction(function () use ($product) {
+            DB::transaction(function () use ($product, $request) {
 
-                // Find all products connected through product_variants.
-                $connectedProductIds = DB::table('product_variants')
-                    ->where(function ($query) use ($product) {
-                        $query->where('parent_product_id', $product->id)
-                            ->orWhere('product_id', $product->id);
-                    })
-                    ->get(['parent_product_id', 'product_id'])
-                    ->flatMap(function ($variant) {
-                        return [
-                            $variant->parent_product_id,
-                            $variant->product_id,
-                        ];
-                    })
-                    ->filter()
-                    ->unique()
-                    ->values()
-                    ->all();
+                if ($request->boolean('is_primary')) {
 
-                // Include the selected product.
-                $connectedProductIds[] = $product->id;
+                    $connectedProductIds = DB::table('product_variants')
+                        ->where(function ($query) use ($product) {
+                            $query->where('parent_product_id', $product->id)
+                                ->orWhere('product_id', $product->id);
+                        })
+                        ->get(['parent_product_id', 'product_id'])
+                        ->flatMap(function ($variant) {
+                            return [
+                                $variant->parent_product_id,
+                                $variant->product_id,
+                            ];
+                        })
+                        ->filter()
+                        ->unique()
+                        ->values()
+                        ->all();
 
-                $connectedProductIds = array_values(
-                    array_unique($connectedProductIds)
-                );
+                    $connectedProductIds[] = $product->id;
 
-                // Lock connected products and reset their primary status.
-                Product::whereIn('id', $connectedProductIds)
-                    ->lockForUpdate()
-                    ->get();
+                    $connectedProductIds = array_unique($connectedProductIds);
 
-                Product::whereIn('id', $connectedProductIds)
-                    ->update(['is_primary' => false]);
+                    Product::whereIn('id', $connectedProductIds)
+                        ->lockForUpdate()
+                        ->get();
 
-                // Set only the selected product as primary.
-                $product->is_primary = true;
-                $product->save();
+                    Product::whereIn('id', $connectedProductIds)
+                        ->update(['is_primary' => false]);
+
+                    $product->is_primary = true;
+                    $product->save();
+                } else {
+                    $product->is_primary = false;
+                    $product->save();
+                }
             });
 
             return response()->json([
                 'success' => true,
-                'message' => 'Product set as primary successfully.',
+                'message' => 'Product primary status updated successfully.',
                 'data' => [
                     'product_id' => $product->id,
                     'is_primary' => (bool) $product->fresh()->is_primary,
@@ -358,7 +430,7 @@ class ProductController extends Controller
         } catch (\Throwable $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unable to set primary product.',
+                'message' => 'Unable to update primary product.',
                 'error' => $e->getMessage(),
             ], 500);
         }

@@ -1349,51 +1349,7 @@ class AuthController extends Controller
         ], 200);
     }
 
-    // public function update(Request $request)
-    // {
-    //     try {
-    //         $admin = $request->user();
 
-    //         if (!$admin) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'Unauthorized access'
-    //             ], 401);
-    //         }
-
-    //         $request->validate([
-    //             'name'            => 'required|string|max:150',
-    //             'email'           => 'required|email|unique:admins,email,' . $admin->id,
-    //             'password'        => 'nullable|min:6',
-    //         ]);
-
-    //         $admin->name = $request->name;
-    //         $admin->email = $request->email;
-
-
-    //         if ($request->filled('password')) {
-    //             $admin->password = Hash::make($request->password);
-    //         }
-
-    //         $admin->save();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Profile updated successfully',
-    //             'data' => [
-    //                 'admin' => $admin
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Failed to update profile',
-    //             'errors' => [
-    //                 'auth' => ['Failed to update profile']
-    //             ]
-    //         ], 422);
-    //     }
-    // }
     public function update(Request $request)
     {
         try {
@@ -1462,124 +1418,224 @@ class AuthController extends Controller
         }
     }
 
-
-    // public function getRegisteredUsers(Request $request)
+    // public function update(Request $request)
     // {
     //     try {
-    //         $perPage = min(
-    //             max((int) $request->input('per_page', 20), 1),
-    //             100
-    //         );
+    //         $admin = $request->user();
 
-    //         $users = User::with('role', 'distributorProfile')
-    //             //->where('is_registered', true)
-    //             ->orderBy('id', 'desc')
-    //             ->paginate($perPage);
+    //         if (!$admin) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Unauthorized access'
+    //             ], 401);
+    //         }
 
-    //         $users->getCollection()->transform(function ($user) {
-    //             if ($user->profile_picture) {
-    //                 $user->profile_picture = asset(
-    //                     'storage/' . $user->profile_picture
-    //                 );
+    //         $request->validate([
+    //             'name'         => 'required|string|max:150',
+    //             'email'        => 'required|email|unique:admins,email,' . $admin->id,
+    //             'password'     => 'nullable|string|min:6',
+    //             'profile_image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+    //         ]);
+
+    //         $admin->name = $request->name;
+    //         $admin->email = $request->email;
+
+    //         // Update password
+    //         if ($request->filled('password')) {
+    //             $admin->password = Hash::make($request->password);
+    //         }
+
+    //         // Update profile image
+    //         if ($request->hasFile('profile_image')) {
+
+    //             // Delete old profile image
+    //             if ($admin->profile_image && Storage::disk('public')->exists($admin->profile_image)) {
+    //                 Storage::disk('public')->delete($admin->profile_image);
     //             }
 
-    //             // Ignite payout summary (only for distributors on Ignite)
-    //             $user->setAttribute(
-    //                 'ignite_payout_summary',
-    //                 $this->buildIgnitePayoutSummary($user)
-    //             );
+    //             // Store new image
+    //             $admin->profile_image = $request->file('profile_image')
+    //                 ->store('admin/profile-images', 'public');
+    //         }
 
-    //             return $user;
-    //         });
+    //         $admin->save();
 
     //         return response()->json([
     //             'success' => true,
-    //             'message' => 'Registered users fetched successfully.',
-    //             'data' => $users->items(),
-    //             'pagination' => [
-    //                 'current_page' => $users->currentPage(),
-    //                 'per_page'     => $users->perPage(),
-    //                 'total'        => $users->total(),
-    //                 'last_page'    => $users->lastPage(),
-    //                 'next_page'    => $users->nextPageUrl(),
-    //                 'prev_page'    => $users->previousPageUrl(),
+    //             'message' => 'Profile updated successfully',
+    //             'data' => [
+    //                 'admin' => $admin
     //             ]
     //         ], 200);
+    //     } catch (\Illuminate\Validation\ValidationException $e) {
 
-    //     } catch (\Exception $e) {
     //         return response()->json([
     //             'success' => false,
-    //             'message' => 'Failed to fetch registered users.',
-    //             'error'   => $e->getMessage()
-    //         ], 500);
+    //             'message' => 'Validation failed',
+    //             'errors' => $e->errors()
+    //         ], 422);
+    //     } catch (\Exception $e) {
+
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Failed to update profile',
+    //             'errors' => [
+    //                 'auth' => ['Failed to update profile']
+    //             ]
+    //         ], 422);
     //     }
     // }
-
-    public function update(Request $request)
+    public function getRegisteredUsers(Request $request)
     {
         try {
-            $admin = $request->user();
+            $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
 
-            if (!$admin) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Unauthorized access'
-                ], 401);
+            // =========================================================
+            // 1. GLOBAL STATS (always full system counts)
+            // =========================================================
+            $stats = [
+                'total_users'     => User::count(),
+                'active_users'    => User::where('is_active', true)->count(),
+                'inactive_users'  => User::where('is_active', false)
+                    ->orWhereNull('is_active')->count(),
+                'distributors'    => User::where('account_type', 'distributor')->count(),
+                'total_customers' => User::where('account_type', 'customer')->count(),
+            ];
+
+            // =========================================================
+            // 2. Base query
+            // =========================================================
+            $query = User::with('role', 'distributorProfile');
+
+            // =========================================================
+            // 3. SEARCH (name, email, phone, distributor_id, gst_in)
+            // =========================================================
+            if ($search = trim((string) $request->input('search'))) {
+                $query->where(function ($q) use ($search) {
+                    $q->where('full_name', 'LIKE', "%{$search}%")
+                        ->orWhere('email', 'LIKE', "%{$search}%")
+                        ->orWhere('phone', 'LIKE', "%{$search}%")
+                        ->orWhere('distributor_id', 'LIKE', "%{$search}%")
+                        ->orWhereHas('distributorProfile', function ($dq) use ($search) {
+                            $dq->where('distributor_id', 'LIKE', "%{$search}%")
+                                ->orWhere('gst_in', 'LIKE', "%{$search}%");
+                        });
+                });
             }
 
-            $request->validate([
-                'name'         => 'required|string|max:150',
-                'email'        => 'required|email|unique:admins,email,' . $admin->id,
-                'password'     => 'nullable|string|min:6',
-                'profile_image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-            ]);
+            // =========================================================
+            // 4. FILTER — based on account_type + is_active
+            //    ?filter=active | inactive | customer | distributor
+            //    ?filter=active,distributor  (comma = OR)
+            // =========================================================
+            $filterRaw = trim((string) $request->input('filter'));
 
-            $admin->name = $request->name;
-            $admin->email = $request->email;
+            if ($filterRaw !== '') {
 
-            // Update password
-            if ($request->filled('password')) {
-                $admin->password = Hash::make($request->password);
+                $filters = array_filter(array_map(
+                    'trim',
+                    explode(',', strtolower($filterRaw))
+                ));
+
+                $query->where(function ($outer) use ($filters) {
+
+                    foreach ($filters as $filter) {
+
+                        switch ($filter) {
+
+                            case 'active':
+                                $outer->orWhere('is_active', true);
+                                break;
+
+                            case 'inactive':
+                                $outer->orWhere(function ($q) {
+                                    $q->where('is_active', false)
+                                        ->orWhereNull('is_active');
+                                });
+                                break;
+
+                            case 'distributor':
+                                $outer->orWhere('account_type', 'distributor');
+                                break;
+
+                            case 'customer':
+                                $outer->orWhere('account_type', 'customer');
+                                break;
+                        }
+                    }
+                });
             }
 
-            // Update profile image
-            if ($request->hasFile('profile_image')) {
+            // =========================================================
+            // 5. Paginate
+            // =========================================================
+            $users = $query->orderBy('id', 'desc')->paginate($perPage);
 
-                // Delete old profile image
-                if ($admin->profile_image && Storage::disk('public')->exists($admin->profile_image)) {
-                    Storage::disk('public')->delete($admin->profile_image);
+            // =========================================================
+            // 6. Transform rows
+            // =========================================================
+            $users->getCollection()->transform(function ($user) {
+                if ($user->profile_picture) {
+                    $user->profile_picture = asset('storage/' . $user->profile_picture);
                 }
 
-                // Store new image
-                $admin->profile_image = $request->file('profile_image')
-                    ->store('admin/profile-images', 'public');
-            }
+                $user->setAttribute(
+                    'ignite_payout_summary',
+                    $this->buildIgnitePayoutSummary($user)
+                );
 
-            $admin->save();
+                return $user;
+            });
 
+            // =========================================================
+            // 7. Response
+            // =========================================================
             return response()->json([
                 'success' => true,
-                'message' => 'Profile updated successfully',
-                'data' => [
-                    'admin' => $admin
+                'message' => 'Registered users fetched successfully.',
+                'stats'   => [
+                    'total_users'     => [
+                        'label' => 'Total Users',
+                        'value' => $stats['total_users'],
+                        'sub'   => 'All registered users',
+                    ],
+                    'active_users'    => [
+                        'label' => 'Active Users',
+                        'value' => $stats['active_users'],
+                        'sub'   => 'Currently active',
+                    ],
+                    'inactive_users'  => [
+                        'label' => 'Inactive Users',
+                        'value' => $stats['inactive_users'],
+                        'sub'   => 'Currently inactive',
+                    ],
+                    'total_customers' => [
+                        'label' => 'Customers',
+                        'value' => $stats['total_customers'],
+                        'sub'   => 'Total registered customers',
+                    ],
+                    'distributors'    => [
+                        'label' => 'Distributors',
+                        'value' => $stats['distributors'],
+                        'sub'   => 'Registered distributors',
+                    ],
+                ],
+                'data'    => $users->items(),
+                'pagination' => [
+                    'current_page' => $users->currentPage(),
+                    'per_page'     => $users->perPage(),
+                    'total'        => $users->total(),
+                    'last_page'    => $users->lastPage(),
+                    'next_page'    => $users->nextPageUrl(),
+                    'prev_page'    => $users->previousPageUrl(),
                 ]
             ], 200);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Validation failed',
-                'errors' => $e->errors()
-            ], 422);
         } catch (\Exception $e) {
-
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to update profile',
-                'errors' => [
-                    'auth' => ['Failed to update profile']
-                ]
-            ], 422);
+                'message' => 'Failed to fetch registered users.',
+                'error'   => $e->getMessage()
+            ], 500);
         }
     }
 
@@ -1783,159 +1839,159 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
-    public function getRegisteredUsers(Request $request)
-    {
-        try {
-            $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
+    // public function getRegisteredUsers(Request $request)
+    // {
+    //     try {
+    //         $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
 
-            // =========================================================
-            // 1. GLOBAL STATS (always full system counts)
-            // =========================================================
-            $stats = [
-                'total_users'     => User::count(),
-                'active_users'    => User::where('is_active', true)->count(),
-                'inactive_users'  => User::where('is_active', false)
-                    ->orWhereNull('is_active')->count(),
-                'distributors'    => User::where('account_type', 'distributor')->count(),
-                'total_customers' => User::where('account_type', 'customer')->count(),
-            ];
+    //         // =========================================================
+    //         // 1. GLOBAL STATS (always full system counts)
+    //         // =========================================================
+    //         $stats = [
+    //             'total_users'     => User::count(),
+    //             'active_users'    => User::where('is_active', true)->count(),
+    //             'inactive_users'  => User::where('is_active', false)
+    //                 ->orWhereNull('is_active')->count(),
+    //             'distributors'    => User::where('account_type', 'distributor')->count(),
+    //             'total_customers' => User::where('account_type', 'customer')->count(),
+    //         ];
 
-            // =========================================================
-            // 2. Base query
-            // =========================================================
-            $query = User::with('role', 'distributorProfile');
+    //         // =========================================================
+    //         // 2. Base query
+    //         // =========================================================
+    //         $query = User::with('role', 'distributorProfile');
 
-            // =========================================================
-            // 3. SEARCH (name, email, phone, distributor_id, gst_in)
-            // =========================================================
-            if ($search = trim((string) $request->input('search'))) {
-                $query->where(function ($q) use ($search) {
-                    $q->where('full_name', 'LIKE', "%{$search}%")
-                        ->orWhere('email', 'LIKE', "%{$search}%")
-                        ->orWhere('phone', 'LIKE', "%{$search}%")
-                        ->orWhere('distributor_id', 'LIKE', "%{$search}%")
-                        ->orWhereHas('distributorProfile', function ($dq) use ($search) {
-                            $dq->where('distributor_id', 'LIKE', "%{$search}%")
-                                ->orWhere('gst_in', 'LIKE', "%{$search}%");
-                        });
-                });
-            }
+    //         // =========================================================
+    //         // 3. SEARCH (name, email, phone, distributor_id, gst_in)
+    //         // =========================================================
+    //         if ($search = trim((string) $request->input('search'))) {
+    //             $query->where(function ($q) use ($search) {
+    //                 $q->where('full_name', 'LIKE', "%{$search}%")
+    //                     ->orWhere('email', 'LIKE', "%{$search}%")
+    //                     ->orWhere('phone', 'LIKE', "%{$search}%")
+    //                     ->orWhere('distributor_id', 'LIKE', "%{$search}%")
+    //                     ->orWhereHas('distributorProfile', function ($dq) use ($search) {
+    //                         $dq->where('distributor_id', 'LIKE', "%{$search}%")
+    //                             ->orWhere('gst_in', 'LIKE', "%{$search}%");
+    //                     });
+    //             });
+    //         }
 
-            // =========================================================
-            // 4. FILTER — based on account_type + is_active
-            //    ?filter=active | inactive | customer | distributor
-            //    ?filter=active,distributor  (comma = OR)
-            // =========================================================
-            $filterRaw = trim((string) $request->input('filter'));
+    //         // =========================================================
+    //         // 4. FILTER — based on account_type + is_active
+    //         //    ?filter=active | inactive | customer | distributor
+    //         //    ?filter=active,distributor  (comma = OR)
+    //         // =========================================================
+    //         $filterRaw = trim((string) $request->input('filter'));
 
-            if ($filterRaw !== '') {
+    //         if ($filterRaw !== '') {
 
-                $filters = array_filter(array_map(
-                    'trim',
-                    explode(',', strtolower($filterRaw))
-                ));
+    //             $filters = array_filter(array_map(
+    //                 'trim',
+    //                 explode(',', strtolower($filterRaw))
+    //             ));
 
-                $query->where(function ($outer) use ($filters) {
+    //             $query->where(function ($outer) use ($filters) {
 
-                    foreach ($filters as $filter) {
+    //                 foreach ($filters as $filter) {
 
-                        switch ($filter) {
+    //                     switch ($filter) {
 
-                            case 'active':
-                                $outer->orWhere('is_active', true);
-                                break;
+    //                         case 'active':
+    //                             $outer->orWhere('is_active', true);
+    //                             break;
 
-                            case 'inactive':
-                                $outer->orWhere(function ($q) {
-                                    $q->where('is_active', false)
-                                        ->orWhereNull('is_active');
-                                });
-                                break;
+    //                         case 'inactive':
+    //                             $outer->orWhere(function ($q) {
+    //                                 $q->where('is_active', false)
+    //                                     ->orWhereNull('is_active');
+    //                             });
+    //                             break;
 
-                            case 'distributor':
-                                $outer->orWhere('account_type', 'distributor');
-                                break;
+    //                         case 'distributor':
+    //                             $outer->orWhere('account_type', 'distributor');
+    //                             break;
 
-                            case 'customer':
-                                $outer->orWhere('account_type', 'customer');
-                                break;
-                        }
-                    }
-                });
-            }
+    //                         case 'customer':
+    //                             $outer->orWhere('account_type', 'customer');
+    //                             break;
+    //                     }
+    //                 }
+    //             });
+    //         }
 
-            // =========================================================
-            // 5. Paginate
-            // =========================================================
-            $users = $query->orderBy('id', 'desc')->paginate($perPage);
+    //         // =========================================================
+    //         // 5. Paginate
+    //         // =========================================================
+    //         $users = $query->orderBy('id', 'desc')->paginate($perPage);
 
-            // =========================================================
-            // 6. Transform rows
-            // =========================================================
-            $users->getCollection()->transform(function ($user) {
-                if ($user->profile_picture) {
-                    $user->profile_picture = asset('storage/' . $user->profile_picture);
-                }
+    //         // =========================================================
+    //         // 6. Transform rows
+    //         // =========================================================
+    //         $users->getCollection()->transform(function ($user) {
+    //             if ($user->profile_picture) {
+    //                 $user->profile_picture = asset('storage/' . $user->profile_picture);
+    //             }
 
-                $user->setAttribute(
-                    'ignite_payout_summary',
-                    $this->buildIgnitePayoutSummary($user)
-                );
+    //             $user->setAttribute(
+    //                 'ignite_payout_summary',
+    //                 $this->buildIgnitePayoutSummary($user)
+    //             );
 
-                return $user;
-            });
+    //             return $user;
+    //         });
 
-            // =========================================================
-            // 7. Response
-            // =========================================================
-            return response()->json([
-                'success' => true,
-                'message' => 'Registered users fetched successfully.',
-                'stats'   => [
-                    'total_users'     => [
-                        'label' => 'Total Users',
-                        'value' => $stats['total_users'],
-                        'sub'   => 'All registered users',
-                    ],
-                    'active_users'    => [
-                        'label' => 'Active Users',
-                        'value' => $stats['active_users'],
-                        'sub'   => 'Currently active',
-                    ],
-                    'inactive_users'  => [
-                        'label' => 'Inactive Users',
-                        'value' => $stats['inactive_users'],
-                        'sub'   => 'Currently inactive',
-                    ],
-                    'total_customers' => [
-                        'label' => 'Customers',
-                        'value' => $stats['total_customers'],
-                        'sub'   => 'Total registered customers',
-                    ],
-                    'distributors'    => [
-                        'label' => 'Distributors',
-                        'value' => $stats['distributors'],
-                        'sub'   => 'Registered distributors',
-                    ],
-                ],
-                'data'    => $users->items(),
-                'pagination' => [
-                    'current_page' => $users->currentPage(),
-                    'per_page'     => $users->perPage(),
-                    'total'        => $users->total(),
-                    'last_page'    => $users->lastPage(),
-                    'next_page'    => $users->nextPageUrl(),
-                    'prev_page'    => $users->previousPageUrl(),
-                ]
-            ], 200);
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to fetch registered users.',
-                'error'   => $e->getMessage()
-            ], 500);
-        }
-    }
+    //         // =========================================================
+    //         // 7. Response
+    //         // =========================================================
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Registered users fetched successfully.',
+    //             'stats'   => [
+    //                 'total_users'     => [
+    //                     'label' => 'Total Users',
+    //                     'value' => $stats['total_users'],
+    //                     'sub'   => 'All registered users',
+    //                 ],
+    //                 'active_users'    => [
+    //                     'label' => 'Active Users',
+    //                     'value' => $stats['active_users'],
+    //                     'sub'   => 'Currently active',
+    //                 ],
+    //                 'inactive_users'  => [
+    //                     'label' => 'Inactive Users',
+    //                     'value' => $stats['inactive_users'],
+    //                     'sub'   => 'Currently inactive',
+    //                 ],
+    //                 'total_customers' => [
+    //                     'label' => 'Customers',
+    //                     'value' => $stats['total_customers'],
+    //                     'sub'   => 'Total registered customers',
+    //                 ],
+    //                 'distributors'    => [
+    //                     'label' => 'Distributors',
+    //                     'value' => $stats['distributors'],
+    //                     'sub'   => 'Registered distributors',
+    //                 ],
+    //             ],
+    //             'data'    => $users->items(),
+    //             'pagination' => [
+    //                 'current_page' => $users->currentPage(),
+    //                 'per_page'     => $users->perPage(),
+    //                 'total'        => $users->total(),
+    //                 'last_page'    => $users->lastPage(),
+    //                 'next_page'    => $users->nextPageUrl(),
+    //                 'prev_page'    => $users->previousPageUrl(),
+    //             ]
+    //         ], 200);
+    //     } catch (\Exception $e) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Failed to fetch registered users.',
+    //             'error'   => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
     /**
      * Lightweight Ignite snapshot for the list view.
      * Only cash_bal + allow_withdraw + last payout — no CV, no pairings.
