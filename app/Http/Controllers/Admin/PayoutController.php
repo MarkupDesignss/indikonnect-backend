@@ -287,12 +287,18 @@ class PayoutController extends Controller
         ]);
     }
 
+
     // public function paymentManagement(Request $request)
     // {
     //     try {
 
     //         $payments = Order::query()
+    //             ->with([
+    //                 'user:id,full_name,email,phone,account_type'
+    //             ])
     //             ->select([
+    //                 'id',
+    //                 'user_id',
     //                 'order_reference',
     //                 'gateway_transaction_id',
     //                 'amount_paid',
@@ -302,7 +308,22 @@ class PayoutController extends Controller
     //             ])
     //             ->whereNotNull('gateway_transaction_id')
     //             ->orderByDesc('created_at')
-    //             ->get();
+    //             ->get()
+    //             ->map(function ($payment) {
+    //                 return [
+    //                     'order_reference'       => $payment->order_reference,
+    //                     'gateway_transaction_id' => $payment->gateway_transaction_id,
+    //                     'amount_paid'           => $payment->amount_paid,
+    //                     'status'                => $payment->status,
+    //                     'payment_gateway'       => $payment->payment_gateway,
+    //                     'created_at'            => $payment->created_at,
+
+    //                     'full_name'             => $payment->user?->full_name,
+    //                     'email'                 => $payment->user?->email,
+    //                     'phone'                 => $payment->user?->phone,
+    //                     'account_type'                 => $payment->user?->account_type,
+    //                 ];
+    //             });
 
     //         return response()->json([
     //             'success' => true,
@@ -321,139 +342,227 @@ class PayoutController extends Controller
     public function paymentManagement(Request $request)
     {
         try {
+            // =========================================================
+            // 1. SEARCH & FILTER INPUTS
+            // =========================================================
+            $search = trim((string) $request->query('search', ''));
+            $statusFilter = trim((string) $request->query('status', ''));
 
-            $payments = Order::query()
+            // =========================================================
+            // 2. BASE QUERY (For Listing & Stats)
+            // =========================================================
+            $query = Order::query()
                 ->with([
                     'user:id,full_name,email,phone,account_type'
                 ])
-                ->select([
-                    'id',
-                    'user_id',
-                    'order_reference',
-                    'gateway_transaction_id',
-                    'amount_paid',
-                    'status',
-                    'payment_gateway',
-                    'created_at',
-                ])
-                ->whereNotNull('gateway_transaction_id')
-                ->orderByDesc('created_at')
-                ->get()
-                ->map(function ($payment) {
-                    return [
-                        'order_reference'       => $payment->order_reference,
-                        'gateway_transaction_id' => $payment->gateway_transaction_id,
-                        'amount_paid'           => $payment->amount_paid,
-                        'status'                => $payment->status,
-                        'payment_gateway'       => $payment->payment_gateway,
-                        'created_at'            => $payment->created_at,
+                ->whereNotNull('gateway_transaction_id');
 
-                        'full_name'             => $payment->user?->full_name,
-                        'email'                 => $payment->user?->email,
-                        'phone'                 => $payment->user?->phone,
-                        'account_type'                 => $payment->user?->account_type,
-                    ];
+            // ── Apply Status Filter ──
+            if ($statusFilter !== '' && strtolower($statusFilter) !== 'all') {
+                // Handling specific UI statuses. Adjust string if your DB uses different casing.
+                $query->where('status', $statusFilter);
+            }
+
+            // ── Apply Search Filter ──
+            if ($search !== '') {
+                $query->where(function ($q) use ($search) {
+                    $q->where('order_reference', 'LIKE', "%{$search}%")
+                        ->orWhere('gateway_transaction_id', 'LIKE', "%{$search}%")
+                        ->orWhereHas('user', function ($u) use ($search) {
+                            $u->where('full_name', 'LIKE', "%{$search}%")
+                                ->orWhere('email', 'LIKE', "%{$search}%")
+                                ->orWhere('phone', 'LIKE', "%{$search}%");
+                        });
                 });
+            }
 
+            // =========================================================
+            // 3. CALCULATE STATS (Before Pagination/Get)
+            // =========================================================
+            // Clone the query so filters apply to stats without affecting the main query
+            $statsQuery = clone $query;
+
+            $stats = [
+                'total_payments'     => (clone $statsQuery)->count(),
+                'confirmed_payments' => (clone $statsQuery)->where('status', 'confirmed')->count(),
+                'pending_payments'   => (clone $statsQuery)->where('status', 'pending')->count(),
+                'total_amount'       => (float) (clone $statsQuery)->sum('amount_paid'),
+            ];
+
+            // =========================================================
+            // 4. FETCH DATA
+            // =========================================================
+            // NOTE: Added pagination concept here. If you want all records at once,
+            // you can replace `paginate($perPage)` with `get()` and remove the pagination block in response.
+            $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
+
+            $payments = $query->select([
+                'id',
+                'user_id',
+                'order_reference',
+                'gateway_transaction_id',
+                'amount_paid',
+                'status',
+                'payment_gateway',
+                'created_at',
+            ])
+                ->orderByDesc('created_at')
+                ->paginate($perPage);
+
+            // =========================================================
+            // 5. FORMAT DATA
+            // =========================================================
+            $formattedData = $payments->getCollection()->map(function ($payment) {
+                return [
+                    'order_reference'        => $payment->order_reference,
+                    'gateway_transaction_id' => $payment->gateway_transaction_id,
+                    'amount_paid'            => (float) $payment->amount_paid,
+                    'status'                 => $payment->status,
+                    'payment_gateway'        => $payment->payment_gateway,
+                    'created_at'             => $payment->created_at,
+
+                    'full_name'              => $payment->user?->full_name,
+                    'email'                  => $payment->user?->email,
+                    'phone'                  => $payment->user?->phone,
+                    'account_type'           => $payment->user?->account_type,
+                ];
+            });
+
+            // =========================================================
+            // 6. RESPONSE
+            // =========================================================
             return response()->json([
                 'success' => true,
                 'message' => 'Payment records fetched successfully.',
-                'data' => $payments,
+
+                // Top Cards Data
+                'stats' => [
+                    'total_payments' => [
+                        'label' => 'Total Payments',
+                        'value' => $stats['total_payments'],
+                        'sub'   => 'All loaded payment records'
+                    ],
+                    'confirmed_payments' => [
+                        'label' => 'Confirmed Payments',
+                        'value' => $stats['confirmed_payments'],
+                        'sub'   => 'Successfully confirmed'
+                    ],
+                    'pending_payments' => [
+                        'label' => 'Pending Payments',
+                        'value' => $stats['pending_payments'],
+                        'sub'   => 'Currently pending'
+                    ],
+                    'total_amount' => [
+                        'label' => 'Total Amount',
+                        'value' => $stats['total_amount'],
+                        'sub'   => 'Across loaded payment records'
+                    ]
+                ],
+
+                'data' => $formattedData,
+
+                'pagination' => [
+                    'current_page' => $payments->currentPage(),
+                    'per_page'     => $payments->perPage(),
+                    'total'        => $payments->total(),
+                    'last_page'    => $payments->lastPage(),
+                    'from'         => $payments->firstItem(),
+                    'to'           => $payments->lastItem(),
+                ]
             ], 200);
         } catch (\Exception $e) {
-
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to fetch payment records.',
-                'error' => $e->getMessage(),
+                'error'   => $e->getMessage(),
             ], 500);
         }
     }
 
     /**
- * Hold a member's weekly commission withdrawal.
- * Ignite's Saturday run skips this member until released.
- */
-public function holdWithdraw(Request $request, int $userId)
-{
-    return $this->toggleWithdraw($userId, false);
-}
-
-/**
- * Release a member's weekly commission withdrawal.
- */
-public function releaseWithdraw(Request $request, int $userId)
-{
-    return $this->toggleWithdraw($userId, true);
-}
-
-/**
- * Shared helper — call Ignite setAllowWithdraw.
- */
-protected function toggleWithdraw(int $userId, bool $allow)
-{
-    $user = User::findOrFail($userId);
-
-    if (empty($user->distributor_id)) {
-        return response()->json([
-            'success' => false,
-            'message' => 'This user is not registered on Ignite.',
-        ], 422);
+     * Hold a member's weekly commission withdrawal.
+     * Ignite's Saturday run skips this member until released.
+     */
+    public function holdWithdraw(Request $request, int $userId)
+    {
+        return $this->toggleWithdraw($userId, false);
     }
 
-    try {
-        $response = app(IgniteClient::class)->setAllowWithdraw(
-            $user->distributor_id,
-            $allow
-        );
-    } catch (\Throwable $e) {
-        Log::error('Ignite setAllowWithdraw threw', [
+    /**
+     * Release a member's weekly commission withdrawal.
+     */
+    public function releaseWithdraw(Request $request, int $userId)
+    {
+        return $this->toggleWithdraw($userId, true);
+    }
+
+    /**
+     * Shared helper — call Ignite setAllowWithdraw.
+     */
+    protected function toggleWithdraw(int $userId, bool $allow)
+    {
+        $user = User::findOrFail($userId);
+
+        if (empty($user->distributor_id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This user is not registered on Ignite.',
+            ], 422);
+        }
+
+        try {
+            $response = app(IgniteClient::class)->setAllowWithdraw(
+                $user->distributor_id,
+                $allow
+            );
+        } catch (\Throwable $e) {
+            Log::error('Ignite setAllowWithdraw threw', [
+                'user_id' => $userId,
+                'ba_id'   => $user->distributor_id,
+                'allow'   => $allow,
+                'error'   => $e->getMessage(),
+            ]);
+            return response()->json([
+                'success' => false,
+                'message' => 'Ignite unreachable. Please try again.',
+            ], 503);
+        }
+
+        $code = $response['code'] ?? null;
+
+        // NETWORK_BUSY = Saturday payout run → retry 30s
+        if ($code === 5013) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Saturday payout run in progress. Please retry in 30 seconds.',
+                'code'    => 5013,
+            ], 429);
+        }
+
+        if ($code !== ResultCode::OK->value) {
+            return response()->json([
+                'success' => false,
+                'message' => $response['msg'] ?? 'Ignite refused the change.',
+                'code'    => $code,
+            ], 422);
+        }
+
+        // Invalidate member cache so dashboard reflects new allow_withdraw
+        Cache::forget("ignite_member_{$user->distributor_id}");
+
+        Log::info('Ignite withdraw toggle', [
             'user_id' => $userId,
             'ba_id'   => $user->distributor_id,
             'allow'   => $allow,
-            'error'   => $e->getMessage(),
         ]);
+
         return response()->json([
-            'success' => false,
-            'message' => 'Ignite unreachable. Please try again.',
-        ], 503);
+            'success'         => true,
+            'message'         => $allow
+                ? 'Withdrawal released. Ignite will pay this member next Saturday.'
+                : 'Withdrawal held. Ignite will skip this member until released.',
+            'data'            => $response['data'] ?? null,
+            'allow_withdraw'  => $allow,
+        ]);
     }
-
-    $code = $response['code'] ?? null;
-
-    // NETWORK_BUSY = Saturday payout run → retry 30s
-    if ($code === 5013) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Saturday payout run in progress. Please retry in 30 seconds.',
-            'code'    => 5013,
-        ], 429);
-    }
-
-    if ($code !== ResultCode::OK->value) {
-        return response()->json([
-            'success' => false,
-            'message' => $response['msg'] ?? 'Ignite refused the change.',
-            'code'    => $code,
-        ], 422);
-    }
-
-    // Invalidate member cache so dashboard reflects new allow_withdraw
-    Cache::forget("ignite_member_{$user->distributor_id}");
-
-    Log::info('Ignite withdraw toggle', [
-        'user_id' => $userId,
-        'ba_id'   => $user->distributor_id,
-        'allow'   => $allow,
-    ]);
-
-    return response()->json([
-        'success'         => true,
-        'message'         => $allow
-            ? 'Withdrawal released. Ignite will pay this member next Saturday.'
-            : 'Withdrawal held. Ignite will skip this member until released.',
-        'data'            => $response['data'] ?? null,
-        'allow_withdraw'  => $allow,
-    ]);
-}
 }

@@ -50,6 +50,7 @@ class CartController extends Controller
     /**
      * Get or create cart for the authenticated user
      */
+
     // protected function getCart(Request $request)
     // {
     //     $user = auth('sanctum')->user();
@@ -65,7 +66,7 @@ class CartController extends Controller
     //         'items.product.images',
     //         'items.product.category:id,title,slug',
     //         'items.product.subcategory:id,category_id,name,slug',
-    //         'items.product.brand:id,category_id,title',   // <- slug hata diya
+    //         'items.product.brand:id,category_id,title',
     //         'items.product.taxCategory',
     //         'items.variant.images',
     //     ];
@@ -106,33 +107,39 @@ class CartController extends Controller
             ->first();
 
         if (!$cart) {
-            $cart = Cart::create(['user_id' => $user->id]);
+            $cart = Cart::create([
+                'user_id' => $user->id
+            ]);
+
+            // Add mandatory products only when cart is created for the first time.
+            $this->ensureMandatoryProductsInCart($cart);
+
             $cart->load($relations);
         }
 
         return $cart;
     }
+
     /**
      * Get cart items with dynamic pricing
      */
+
     // public function index(Request $request)
     // {
     //     $cart = $this->getCart($request);
     //     $user = auth('sanctum')->user();
 
-    //     return response()->json([
-    //         'data' => $this->formatCart($cart, $user),
-    //         'user_type' => $this->getUserType(),
+    //     //  ADD: mandatory products sync karo (add/remove)
+    //     $this->ensureMandatoryProductsInCart($cart);
+
+    //     // Reload items (kyunki ensure ne add/remove kiya ho sakta hai)
+    //     $cart->load([
+    //         'items.product.taxCategory',
+    //         'items.product.images',
+    //         'items.product.primaryImage',
+    //         'items.variant.images',
     //     ]);
-    // }
-    // public function index(Request $request)
-    // {
-    //     $cart = $this->getCart($request);
-    //     $user = auth('sanctum')->user();
 
-    //     // ============================================================
-    //     // COMBO CHILDREN (batch across all cart items)   NEW
-    //     // ============================================================
     //     $cartProducts = $cart->items
     //         ->pluck('product')
     //         ->filter()
@@ -142,19 +149,16 @@ class CartController extends Controller
     //     $comboChildren = $this->buildComboChildrenMap($cartProducts);
 
     //     return response()->json([
-    //         'data' => $this->formatCart($cart, $user, $comboChildren),
+    //         'data'      => $this->formatCart($cart, $user, $comboChildren),
     //         'user_type' => $this->getUserType(),
     //     ]);
     // }
+
     public function index(Request $request)
     {
         $cart = $this->getCart($request);
         $user = auth('sanctum')->user();
 
-        //  ADD: mandatory products sync karo (add/remove)
-        $this->ensureMandatoryProductsInCart($cart);
-
-        // Reload items (kyunki ensure ne add/remove kiya ho sakta hai)
         $cart->load([
             'items.product.taxCategory',
             'items.product.images',
@@ -175,6 +179,7 @@ class CartController extends Controller
             'user_type' => $this->getUserType(),
         ]);
     }
+
 
     /**
      * Get user type for response
@@ -229,6 +234,9 @@ class CartController extends Controller
             ])
             ->exists();
     }
+
+
+
     // protected function ensureMandatoryProductsInCart(Cart $cart): void
     // {
     //     $user = auth('sanctum')->user();
@@ -243,32 +251,26 @@ class CartController extends Controller
     //         return;
     //     }
 
+    //     $mandatoryProductIds = $mandatoryProducts->pluck('id')->toArray();
+
+    //     // If user has purchased any mandatory product, do not auto-add again.
     //     $alreadyPurchased = $this->hasUserPurchasedMandatoryProduct(
     //         (int) $user->id,
-    //         $mandatoryProducts->pluck('id')->toArray()
+    //         $mandatoryProductIds
     //     );
 
     //     if ($alreadyPurchased) {
-    //         // User already purchased → mandatory dobara force nahi
-    //         // Also remove from cart if somehow present
-    //         CartItem::where('cart_id', $cart->id)
-    //             ->whereIn('product_id', $mandatoryProducts->pluck('id')->toArray())
-    //             ->whereNull('variant_id')
-    //             ->delete();
-
     //         return;
     //     }
 
-    //     //  Check cart_items for existing mandatory product
     //     $existingMandatoryIds = CartItem::where('cart_id', $cart->id)
-    //         ->whereIn('product_id', $mandatoryProducts->pluck('id')->toArray())
+    //         ->whereIn('product_id', $mandatoryProductIds)
     //         ->whereNull('variant_id')
     //         ->pluck('product_id')
     //         ->toArray();
 
     //     foreach ($mandatoryProducts as $product) {
-    //         // Skip if already in cart
-    //         if (in_array($product->id, $existingMandatoryIds, true)) {
+    //         if (in_array($product->id, $existingMandatoryIds)) {
     //             continue;
     //         }
 
@@ -282,44 +284,28 @@ class CartController extends Controller
     //         ]);
     //     }
     // }
+
     protected function ensureMandatoryProductsInCart(Cart $cart): void
     {
         $user = auth('sanctum')->user();
+        if (!$user) return;
 
-        if (!$user) {
+        // Only first-time users (no orders yet)
+        if (Order::where('user_id', $user->id)->exists()) {
             return;
         }
 
         $mandatoryProducts = Product::where('is_mandatory', true)->get();
+        if ($mandatoryProducts->isEmpty()) return;
 
-        if ($mandatoryProducts->isEmpty()) {
-            return;
-        }
-
-        $mandatoryProductIds = $mandatoryProducts->pluck('id')->toArray();
-
-        $alreadyPurchased = $this->hasUserPurchasedMandatoryProduct(
-            (int) $user->id,
-            $mandatoryProductIds
-        );
-
-        // User already purchased mandatory product.
-        // Do not automatically add it again.
-        // Keep manually added products in cart.
-        if ($alreadyPurchased) {
-            return;
-        }
-
-        $existingMandatoryIds = CartItem::where('cart_id', $cart->id)
-            ->whereIn('product_id', $mandatoryProductIds)
+        $existingIds = CartItem::where('cart_id', $cart->id)
+            ->whereIn('product_id', $mandatoryProducts->pluck('id'))
             ->whereNull('variant_id')
             ->pluck('product_id')
             ->toArray();
 
         foreach ($mandatoryProducts as $product) {
-            if (in_array($product->id, $existingMandatoryIds)) {
-                continue;
-            }
+            if (in_array($product->id, $existingIds)) continue;
 
             CartItem::create([
                 'cart_id'         => $cart->id,
@@ -332,183 +318,8 @@ class CartController extends Controller
         }
     }
 
-    // public function add(Request $request)
-    // {
-    //     $validator = Validator::make($request->all(), [
-    //         'product_id'    => ['required_without:variant_id', 'exists:products,id'],
-    //         'variant_id'    => ['required_without:product_id', 'exists:product_variants,id'],
-    //         'quantity'      => ['nullable', 'integer', 'min:1'],
-    //         'from_wishlist' => ['nullable', 'boolean'],
-    //     ]);
-
-    //     if ($validator->fails()) {
-    //         return response()->json([
-    //             'errors' => $validator->errors()
-    //         ], 422);
-    //     }
-
-    //     $productId    = $request->product_id;
-    //     $variantId    = $request->variant_id;
-    //     $quantity     = $request->quantity ?? 1;
-    //     $fromWishlist = $request->boolean('from_wishlist');
-
-    //     // ==========================================
-    //     // GET PRODUCT / VARIANT
-    //     // ==========================================
 
 
-    //     if ($variantId) {
-
-    //         $variant = ProductVariant::with('product')->find($variantId);
-
-    //         if (!$variant) {
-    //             return response()->json([
-    //                 'message' => 'Variant not found'
-    //             ], 404);
-    //         }
-
-    //         $product = $variant->product;
-
-    //         if (!$product) {
-    //             return response()->json([
-    //                 'message' => 'Product not found'
-    //             ], 404);
-    //         }
-    //     } else {
-
-    //         $product = Product::find($productId);
-
-    //         if (!$product) {
-    //             return response()->json([
-    //                 'message' => 'Product not found'
-    //             ], 404);
-    //         }
-    //     }
-
-
-
-    //     DB::beginTransaction();
-
-    //     try {
-
-    //         $user = auth('sanctum')->user();
-
-    //         $cart = $this->getCart($request);
-
-    //         // ==========================================
-    //         // ADD REQUESTED PRODUCT TO CART
-    //         // ==========================================
-
-    //         $shippingCharge = $product->shipping_charge ?? 0;
-
-    //         $cartItem = CartItem::where('cart_id', $cart->id)
-    //             ->where('product_id', $product->id)
-    //             ->where('variant_id', $variantId)
-    //             ->first();
-
-    //         if ($cartItem) {
-
-    //             $cartItem->quantity += $quantity;
-    //             $cartItem->unit_price = 0;
-    //             $cartItem->shipping_charge = $shippingCharge;
-    //             $cartItem->save();
-    //         } else {
-
-    //             CartItem::create([
-    //                 'cart_id'         => $cart->id,
-    //                 'product_id'      => $product->id,
-    //                 'variant_id'      => $variantId,
-    //                 'quantity'        => $quantity,
-    //                 'unit_price'      => 0,
-    //                 'shipping_charge' => $shippingCharge,
-    //             ]);
-    //         }
-
-    //         // ==========================================
-    //         // AUTO ADD MANDATORY PRODUCTS
-    //         // ONLY IF USER HAS NOT PLACED ANY ORDER
-    //         // ==========================================
-
-    //         if ($user) {
-
-    //             $hasOrdered = Order::where('user_id', $user->id)
-    //                 ->exists();
-
-    //             if (!$hasOrdered) {
-
-    //                 $mandatoryProducts = Product::where('is_mandatory', true)
-    //                     ->where('is_mandatory', true)
-    //                     ->get();
-
-    //                 foreach ($mandatoryProducts as $mandatoryProduct) {
-
-    //                     // Already exists in cart?
-    //                     $exists = CartItem::where('cart_id', $cart->id)
-    //                         ->where('product_id', $mandatoryProduct->id)
-    //                         ->whereNull('variant_id')
-    //                         ->exists();
-
-    //                     if ($exists) {
-    //                         continue;
-    //                     }
-
-    //                     CartItem::create([
-    //                         'cart_id'         => $cart->id,
-    //                         'product_id'      => $mandatoryProduct->id,
-    //                         'variant_id'      => null,
-    //                         'quantity'        => 1,
-    //                         'unit_price'      => 0,
-    //                         'shipping_charge' => $mandatoryProduct->shipping_charge ?? 0,
-    //                     ]);
-    //                 }
-    //             }
-    //         }
-
-    //         // ==========================================
-    //         // REMOVE FROM WISHLIST
-    //         // ==========================================
-
-    //         if ($fromWishlist && $user) {
-
-    //             Wishlist::where('user_id', $user->id)
-    //                 ->where('product_id', $product->id)
-    //                 ->when($variantId, function ($query) use ($variantId) {
-    //                     return $query->where('variant_id', $variantId);
-    //                 }, function ($query) {
-    //                     return $query->whereNull('variant_id');
-    //                 })
-    //                 ->delete();
-    //         }
-
-    //         DB::commit();
-
-    //         // ==========================================
-    //         // LOAD CART DATA
-    //         // ==========================================
-
-    //         $cart->load([
-    //             'items.product.taxCategory',
-    //             'items.product.images',
-    //             'items.product.primaryImage',
-    //             'items.variant.images',
-    //         ]);
-
-    //         return response()->json([
-    //             'message'   => 'Item added to cart successfully',
-    //             'data'      => $this->formatCart($cart, $user),
-    //             'summary'   => $this->getCartSummary($cart, $user),
-    //             'user_type' => $this->getUserType(),
-    //         ], 201);
-    //     } catch (\Exception $e) {
-
-    //         DB::rollBack();
-
-    //         return response()->json([
-    //             'message' => 'Failed to add item to cart',
-    //             'error'   => $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
     public function add(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -614,9 +425,9 @@ class CartController extends Controller
             //     }
             // }
             // ---------- Auto add mandatory products (first-time users) ----------
-            if ($user) {
-                $this->ensureMandatoryProductsInCart($cart);
-            }
+            // if ($user) {
+            //     $this->ensureMandatoryProductsInCart($cart);
+            // }
 
             // ---------- Remove from wishlist ----------
             if ($fromWishlist && $user) {
@@ -944,48 +755,48 @@ class CartController extends Controller
             //     }
             // }
             // Check whether requested item is mandatory
-            $isMandatoryItem = $cartItem->product
-                && (bool) $cartItem->product->is_mandatory;
+            // $isMandatoryItem = $cartItem->product
+            //     && (bool) $cartItem->product->is_mandatory;
 
-            // Restriction only if user has NOT purchased mandatory yet
-            if ($user && $isMandatoryItem) {
-                $mandatoryProducts = Product::where('is_mandatory', true)->get();
+            // // Restriction only if user has NOT purchased mandatory yet
+            // if ($user && $isMandatoryItem) {
+            //     $mandatoryProducts = Product::where('is_mandatory', true)->get();
 
-                $alreadyPurchased = $this->hasUserPurchasedMandatoryProduct(
-                    (int) $user->id,
-                    $mandatoryProducts->pluck('id')->toArray()
-                );
+            //     $alreadyPurchased = $this->hasUserPurchasedMandatoryProduct(
+            //         (int) $user->id,
+            //         $mandatoryProducts->pluck('id')->toArray()
+            //     );
 
-                // Block mandatory removal only if user hasn't purchased it AND
-                // other non-mandatory products exist in cart
-                if (!$alreadyPurchased) {
-                    $otherProducts = CartItem::with('product')
-                        ->where('cart_id', $cart->id)
-                        ->where('id', '!=', $cartItem->id)
-                        ->whereHas('product', function ($query) {
-                            $query->where(function ($q) {
-                                $q->where('is_mandatory', false)
-                                    ->orWhereNull('is_mandatory');
-                            });
-                        })
-                        ->get();
+            //     // Block mandatory removal only if user hasn't purchased it AND
+            //     // other non-mandatory products exist in cart
+            //     if (!$alreadyPurchased) {
+            //         $otherProducts = CartItem::with('product')
+            //             ->where('cart_id', $cart->id)
+            //             ->where('id', '!=', $cartItem->id)
+            //             ->whereHas('product', function ($query) {
+            //                 $query->where(function ($q) {
+            //                     $q->where('is_mandatory', false)
+            //                         ->orWhereNull('is_mandatory');
+            //                 });
+            //             })
+            //             ->get();
 
-                    if ($otherProducts->isNotEmpty()) {
-                        $productNames = $otherProducts
-                            ->map(fn($item) => $item->product->name ?? 'Unknown Product')
-                            ->unique()
-                            ->values()
-                            ->implode(', ');
+            //         if ($otherProducts->isNotEmpty()) {
+            //             $productNames = $otherProducts
+            //                 ->map(fn($item) => $item->product->name ?? 'Unknown Product')
+            //                 ->unique()
+            //                 ->values()
+            //                 ->implode(', ');
 
-                        DB::rollBack();
+            //             DB::rollBack();
 
-                        return response()->json([
-                            'success' => false,
-                            'message' => "Please remove {$productNames} first. Mandatory products can only be removed after removing these products.",
-                        ], 422);
-                    }
-                }
-            }
+            //             return response()->json([
+            //                 'success' => false,
+            //                 'message' => "Please remove {$productNames} first. Mandatory products can only be removed after removing these products.",
+            //             ], 422);
+            //         }
+            //     }
+            // }
 
             // Delete requested cart item
             $deleted = CartItem::where('cart_id', $cart->id)
@@ -1031,37 +842,73 @@ class CartController extends Controller
     }
 
 
-
-
-
     /**
      * Clear entire cart
      */
+    // public function clear(Request $request)
+    // {
+    //     DB::beginTransaction();
+    //     try {
+    //         $cart = $this->getCart($request);
+    //         $cart->items()->delete();
+
+    //         DB::commit();
+
+    //         $user = auth('sanctum')->user();
+
+    //         return response()->json([
+    //             'message' => 'Cart cleared successfully',
+    //             'data' => $this->formatCart($cart, $user),
+    //             'summary' => $this->getCartSummary($cart, $user),
+    //             'user_type' => $this->getUserType(),
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         DB::rollBack();
+    //         return response()->json([
+    //             'message' => 'Failed to clear cart',
+    //             'error' => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
     public function clear(Request $request)
     {
         DB::beginTransaction();
+
         try {
             $cart = $this->getCart($request);
+
             $cart->items()->delete();
 
             DB::commit();
 
             $user = auth('sanctum')->user();
 
+            $cart->unsetRelation('items');
+
+            $cart->load([
+                'items.product.taxCategory',
+                'items.product.images',
+                'items.product.primaryImage',
+                'items.variant.images',
+            ]);
+
             return response()->json([
-                'message' => 'Cart cleared successfully',
-                'data' => $this->formatCart($cart, $user),
-                'summary' => $this->getCartSummary($cart, $user),
+                'message'   => 'Cart cleared successfully',
+                'data'      => $this->formatCart($cart, $user),
+                'summary'   => $this->getCartSummary($cart, $user),
                 'user_type' => $this->getUserType(),
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+
             return response()->json([
                 'message' => 'Failed to clear cart',
-                'error' => $e->getMessage()
+                'error'   => $e->getMessage()
             ], 500);
         }
     }
+
 
     /**
      * Get cart count (for badge/navigation)
