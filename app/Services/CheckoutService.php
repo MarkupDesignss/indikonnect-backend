@@ -2703,9 +2703,9 @@ class CheckoutService
         // ---------- Mandatory product rule ----------
         $mandatoryProductId = Product::where('is_mandatory', 1)->value('id');
 
-        if ($user->account_type === 'distributor' && $mandatoryProductId > 0) {
-            $this->assertMandatoryProductRule($userId, $mandatoryProductId, $cartItems);
-        }
+        // if ($user->account_type === 'distributor' && $mandatoryProductId > 0) {
+        //     $this->assertMandatoryProductRule($userId, $mandatoryProductId, $cartItems);
+        // }
 
         // ---------- Coin redemption ----------
         $coinRedemption = null;
