@@ -1349,51 +1349,7 @@ class AuthController extends Controller
         ], 200);
     }
 
-    // public function update(Request $request)
-    // {
-    //     try {
-    //         $admin = $request->user();
 
-    //         if (!$admin) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'Unauthorized access'
-    //             ], 401);
-    //         }
-
-    //         $request->validate([
-    //             'name'            => 'required|string|max:150',
-    //             'email'           => 'required|email|unique:admins,email,' . $admin->id,
-    //             'password'        => 'nullable|min:6',
-    //         ]);
-
-    //         $admin->name = $request->name;
-    //         $admin->email = $request->email;
-
-
-    //         if ($request->filled('password')) {
-    //             $admin->password = Hash::make($request->password);
-    //         }
-
-    //         $admin->save();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Profile updated successfully',
-    //             'data' => [
-    //                 'admin' => $admin
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Failed to update profile',
-    //             'errors' => [
-    //                 'auth' => ['Failed to update profile']
-    //             ]
-    //         ], 422);
-    //     }
-    // }
     public function update(Request $request)
     {
         try {
@@ -1462,61 +1418,167 @@ class AuthController extends Controller
         }
     }
 
-    // public function getRegisteredUsers()
+    // public function update(Request $request)
     // {
     //     try {
-    //         $users = User::with('role', 'distributorProfile')
-    //             ->where('is_registered', true)
-    //             ->orderBy('id', 'desc')
-    //             ->get()
-    //             ->map(function ($user) {
-    //                 if ($user->profile_picture) {
-    //                     $user->profile_picture = asset('storage/' . $user->profile_picture);
-    //                 }
+    //         $admin = $request->user();
 
-    //                 // Ignite payout summary (only for distributors on Ignite)
-    //                 $user->setAttribute(
-    //                     'ignite_payout_summary',
-    //                     $this->buildIgnitePayoutSummary($user)
-    //                 );
+    //         if (!$admin) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Unauthorized access'
+    //             ], 401);
+    //         }
 
-    //                 return $user;
-    //             });
+    //         $request->validate([
+    //             'name'         => 'required|string|max:150',
+    //             'email'        => 'required|email|unique:admins,email,' . $admin->id,
+    //             'password'     => 'nullable|string|min:6',
+    //             'profile_image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+    //         ]);
+
+    //         $admin->name = $request->name;
+    //         $admin->email = $request->email;
+
+    //         // Update password
+    //         if ($request->filled('password')) {
+    //             $admin->password = Hash::make($request->password);
+    //         }
+
+    //         // Update profile image
+    //         if ($request->hasFile('profile_image')) {
+
+    //             // Delete old profile image
+    //             if ($admin->profile_image && Storage::disk('public')->exists($admin->profile_image)) {
+    //                 Storage::disk('public')->delete($admin->profile_image);
+    //             }
+
+    //             // Store new image
+    //             $admin->profile_image = $request->file('profile_image')
+    //                 ->store('admin/profile-images', 'public');
+    //         }
+
+    //         $admin->save();
 
     //         return response()->json([
     //             'success' => true,
-    //             'message' => 'Registered users fetched successfully.',
-    //             'data'    => $users
+    //             'message' => 'Profile updated successfully',
+    //             'data' => [
+    //                 'admin' => $admin
+    //             ]
     //         ], 200);
-    //     } catch (\Exception $e) {
+    //     } catch (\Illuminate\Validation\ValidationException $e) {
+
     //         return response()->json([
     //             'success' => false,
-    //             'message' => 'Failed to fetch registered users.',
-    //             'error'   => $e->getMessage()
-    //         ], 500);
+    //             'message' => 'Validation failed',
+    //             'errors' => $e->errors()
+    //         ], 422);
+    //     } catch (\Exception $e) {
+
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Failed to update profile',
+    //             'errors' => [
+    //                 'auth' => ['Failed to update profile']
+    //             ]
+    //         ], 422);
     //     }
     // }
     public function getRegisteredUsers(Request $request)
     {
         try {
-            $perPage = min(
-                max((int) $request->input('per_page', 20), 1),
-                100
-            );
+            $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
 
-            $users = User::with('role', 'distributorProfile')
-                //->where('is_registered', true)
-                ->orderBy('id', 'desc')
-                ->paginate($perPage);
+            // =========================================================
+            // 1. GLOBAL STATS (always full system counts)
+            // =========================================================
+            $stats = [
+                'total_users'     => User::count(),
+                'active_users'    => User::where('is_active', true)->count(),
+                'inactive_users'  => User::where('is_active', false)
+                    ->orWhereNull('is_active')->count(),
+                'distributors'    => User::where('account_type', 'distributor')->count(),
+                'total_customers' => User::where('account_type', 'customer')->count(),
+            ];
 
+            // =========================================================
+            // 2. Base query
+            // =========================================================
+            $query = User::with('role', 'distributorProfile');
+
+            // =========================================================
+            // 3. SEARCH (name, email, phone, distributor_id, gst_in)
+            // =========================================================
+            if ($search = trim((string) $request->input('search'))) {
+                $query->where(function ($q) use ($search) {
+                    $q->where('full_name', 'LIKE', "%{$search}%")
+                        ->orWhere('email', 'LIKE', "%{$search}%")
+                        ->orWhere('phone', 'LIKE', "%{$search}%")
+                        ->orWhere('distributor_id', 'LIKE', "%{$search}%")
+                        ->orWhereHas('distributorProfile', function ($dq) use ($search) {
+                            $dq->where('distributor_id', 'LIKE', "%{$search}%")
+                                ->orWhere('gst_in', 'LIKE', "%{$search}%");
+                        });
+                });
+            }
+
+            // =========================================================
+            // 4. FILTER — based on account_type + is_active
+            //    ?filter=active | inactive | customer | distributor
+            //    ?filter=active,distributor  (comma = OR)
+            // =========================================================
+            $filterRaw = trim((string) $request->input('filter'));
+
+            if ($filterRaw !== '') {
+
+                $filters = array_filter(array_map(
+                    'trim',
+                    explode(',', strtolower($filterRaw))
+                ));
+
+                $query->where(function ($outer) use ($filters) {
+
+                    foreach ($filters as $filter) {
+
+                        switch ($filter) {
+
+                            case 'active':
+                                $outer->orWhere('is_active', true);
+                                break;
+
+                            case 'inactive':
+                                $outer->orWhere(function ($q) {
+                                    $q->where('is_active', false)
+                                        ->orWhereNull('is_active');
+                                });
+                                break;
+
+                            case 'distributor':
+                                $outer->orWhere('account_type', 'distributor');
+                                break;
+
+                            case 'customer':
+                                $outer->orWhere('account_type', 'customer');
+                                break;
+                        }
+                    }
+                });
+            }
+
+            // =========================================================
+            // 5. Paginate
+            // =========================================================
+            $users = $query->orderBy('id', 'desc')->paginate($perPage);
+
+            // =========================================================
+            // 6. Transform rows
+            // =========================================================
             $users->getCollection()->transform(function ($user) {
                 if ($user->profile_picture) {
-                    $user->profile_picture = asset(
-                        'storage/' . $user->profile_picture
-                    );
+                    $user->profile_picture = asset('storage/' . $user->profile_picture);
                 }
 
-                // Ignite payout summary (only for distributors on Ignite)
                 $user->setAttribute(
                     'ignite_payout_summary',
                     $this->buildIgnitePayoutSummary($user)
@@ -1525,10 +1587,40 @@ class AuthController extends Controller
                 return $user;
             });
 
+            // =========================================================
+            // 7. Response
+            // =========================================================
             return response()->json([
                 'success' => true,
                 'message' => 'Registered users fetched successfully.',
-                'data' => $users->items(),
+                'stats'   => [
+                    'total_users'     => [
+                        'label' => 'Total Users',
+                        'value' => $stats['total_users'],
+                        'sub'   => 'All registered users',
+                    ],
+                    'active_users'    => [
+                        'label' => 'Active Users',
+                        'value' => $stats['active_users'],
+                        'sub'   => 'Currently active',
+                    ],
+                    'inactive_users'  => [
+                        'label' => 'Inactive Users',
+                        'value' => $stats['inactive_users'],
+                        'sub'   => 'Currently inactive',
+                    ],
+                    'total_customers' => [
+                        'label' => 'Customers',
+                        'value' => $stats['total_customers'],
+                        'sub'   => 'Total registered customers',
+                    ],
+                    'distributors'    => [
+                        'label' => 'Distributors',
+                        'value' => $stats['distributors'],
+                        'sub'   => 'Registered distributors',
+                    ],
+                ],
+                'data'    => $users->items(),
                 'pagination' => [
                     'current_page' => $users->currentPage(),
                     'per_page'     => $users->perPage(),
@@ -1538,7 +1630,6 @@ class AuthController extends Controller
                     'prev_page'    => $users->previousPageUrl(),
                 ]
             ], 200);
-
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
@@ -1548,6 +1639,359 @@ class AuthController extends Controller
         }
     }
 
+
+    // public function getRegisteredUsers(Request $request)
+    // {
+    //     try {
+    //         $perPage = min(
+    //             max((int) $request->input('per_page', 20), 1),
+    //             100
+    //         );
+
+    //         $users = User::with('role', 'distributorProfile')
+    //             //->where('is_registered', true)
+    //             ->orderBy('id', 'desc')
+    //             ->paginate($perPage);
+
+    //         $users->getCollection()->transform(function ($user) {
+    //             if ($user->profile_picture) {
+    //                 $user->profile_picture = asset(
+    //                     'storage/' . $user->profile_picture
+    //                 );
+    //             }
+
+    //             // Ignite payout summary (only for distributors on Ignite)
+    //             $user->setAttribute(
+    //                 'ignite_payout_summary',
+    //                 $this->buildIgnitePayoutSummary($user)
+    //             );
+
+    //             return $user;
+    //         });
+
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Registered users fetched successfully.',
+    //             'data' => $users->items(),
+    //             'pagination' => [
+    //                 'current_page' => $users->currentPage(),
+    //                 'per_page'     => $users->perPage(),
+    //                 'total'        => $users->total(),
+    //                 'last_page'    => $users->lastPage(),
+    //                 'next_page'    => $users->nextPageUrl(),
+    //                 'prev_page'    => $users->previousPageUrl(),
+    //             ]
+    //         ], 200);
+
+    //     } catch (\Exception $e) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Failed to fetch registered users.',
+    //             'error'   => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
+    // public function getRegisteredUsers(Request $request)
+    // {
+    //     try {
+    //         $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
+
+    //         // =========================================================
+    //         // 1. GLOBAL STATS (always full system counts — no search/filter)
+    //         // =========================================================
+    //         $stats = [
+    //             'total_users'    => User::count(),
+    //             'active_users'   => User::where('is_active', true)->count(),
+    //             'inactive_users' => User::where('is_active', false)->count(),
+    //             'distributors'   => User::where(function ($q) {
+    //                 $q->whereNotNull('distributor_status')
+    //                     ->orWhereHas('distributorProfile')
+    //                     ->orWhereHas('role', function ($rq) {
+    //                         $rq->where('name', 'distributor')
+    //                             ->orWhere('slug', 'distributor');
+    //                     });
+    //             })->count(),
+    //         ];
+
+    //         // =========================================================
+    //         // 2. Base query (for listing)
+    //         // =========================================================
+    //         $query = User::with('role', 'distributorProfile');
+
+    //         // =========================================================
+    //         // 3. SEARCH (name, email, phone, distributor_id, gst_in)
+    //         // =========================================================
+    //         if ($search = trim((string) $request->input('search'))) {
+    //             $query->where(function ($q) use ($search) {
+    //                 $q->where('full_name', 'LIKE', "%{$search}%")
+    //                     ->orWhere('email', 'LIKE', "%{$search}%")
+    //                     ->orWhere('phone', 'LIKE', "%{$search}%")
+    //                     ->orWhere('distributor_id', 'LIKE', "%{$search}%")
+    //                     ->orWhereHas('distributorProfile', function ($dq) use ($search) {
+    //                         $dq->where('distributor_id', 'LIKE', "%{$search}%")
+    //                             ->orWhere('gst_in', 'LIKE', "%{$search}%");
+    //                     });
+    //             });
+    //         }
+
+    //         // =========================================================
+    //         // 4. FILTER (kept as-is)
+    //         // =========================================================
+    //         $filter = strtolower((string) $request->input('filter'));
+
+    //         switch ($filter) {
+    //             case 'customer':
+    //                 $query->where(function ($q) {
+    //                     $q->whereNull('role_id')
+    //                         ->orWhereHas('role', function ($rq) {
+    //                             $rq->where('name', 'customer')
+    //                                 ->orWhere('slug', 'customer');
+    //                         })
+    //                         ->orWhereNull('distributor_status');
+    //                 });
+    //                 break;
+
+    //             case 'distributor':
+    //                 $query->where(function ($q) {
+    //                     $q->whereNotNull('distributor_status')
+    //                         ->orWhereHas('role', function ($rq) {
+    //                             $rq->where('name', 'distributor')
+    //                                 ->orWhere('slug', 'distributor');
+    //                         })
+    //                         ->orWhereHas('distributorProfile');
+    //                 });
+    //                 break;
+
+    //             case 'active':
+    //                 $query->where('is_active', true);
+    //                 break;
+
+    //             case 'inactive':
+    //                 $query->where('is_active', false);
+    //                 break;
+    //         }
+
+    //         // =========================================================
+    //         // 5. Paginate
+    //         // =========================================================
+    //         $users = $query->orderBy('id', 'desc')->paginate($perPage);
+
+    //         // =========================================================
+    //         // 6. Transform rows
+    //         // =========================================================
+    //         $users->getCollection()->transform(function ($user) {
+    //             if ($user->profile_picture) {
+    //                 $user->profile_picture = asset('storage/' . $user->profile_picture);
+    //             }
+
+    //             $user->setAttribute(
+    //                 'ignite_payout_summary',
+    //                 $this->buildIgnitePayoutSummary($user)
+    //             );
+
+    //             return $user;
+    //         });
+
+    //         // =========================================================
+    //         // 7. Response
+    //         // =========================================================
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Registered users fetched successfully.',
+    //             'stats'   => [
+    //                 'total_users'    => [
+    //                     'label' => 'Total Users',
+    //                     'value' => $stats['total_users'],
+    //                     'sub'   => 'All registered users',
+    //                 ],
+    //                 'active_users'   => [
+    //                     'label' => 'Active Users',
+    //                     'value' => $stats['active_users'],
+    //                     'sub'   => 'Currently active',
+    //                 ],
+    //                 'inactive_users' => [
+    //                     'label' => 'Inactive Users',
+    //                     'value' => $stats['inactive_users'],
+    //                     'sub'   => 'Currently inactive',
+    //                 ],
+    //                 'distributors'   => [
+    //                     'label' => 'Distributors',
+    //                     'value' => $stats['distributors'],
+    //                     'sub'   => 'Registered distributors',
+    //                 ],
+    //             ],
+    //             'data'    => $users->items(),
+    //             'pagination' => [
+    //                 'current_page' => $users->currentPage(),
+    //                 'per_page'     => $users->perPage(),
+    //                 'total'        => $users->total(),
+    //                 'last_page'    => $users->lastPage(),
+    //                 'next_page'    => $users->nextPageUrl(),
+    //                 'prev_page'    => $users->previousPageUrl(),
+    //             ]
+    //         ], 200);
+    //     } catch (\Exception $e) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Failed to fetch registered users.',
+    //             'error'   => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+    // public function getRegisteredUsers(Request $request)
+    // {
+    //     try {
+    //         $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
+
+    //         // =========================================================
+    //         // 1. GLOBAL STATS (always full system counts)
+    //         // =========================================================
+    //         $stats = [
+    //             'total_users'     => User::count(),
+    //             'active_users'    => User::where('is_active', true)->count(),
+    //             'inactive_users'  => User::where('is_active', false)
+    //                 ->orWhereNull('is_active')->count(),
+    //             'distributors'    => User::where('account_type', 'distributor')->count(),
+    //             'total_customers' => User::where('account_type', 'customer')->count(),
+    //         ];
+
+    //         // =========================================================
+    //         // 2. Base query
+    //         // =========================================================
+    //         $query = User::with('role', 'distributorProfile');
+
+    //         // =========================================================
+    //         // 3. SEARCH (name, email, phone, distributor_id, gst_in)
+    //         // =========================================================
+    //         if ($search = trim((string) $request->input('search'))) {
+    //             $query->where(function ($q) use ($search) {
+    //                 $q->where('full_name', 'LIKE', "%{$search}%")
+    //                     ->orWhere('email', 'LIKE', "%{$search}%")
+    //                     ->orWhere('phone', 'LIKE', "%{$search}%")
+    //                     ->orWhere('distributor_id', 'LIKE', "%{$search}%")
+    //                     ->orWhereHas('distributorProfile', function ($dq) use ($search) {
+    //                         $dq->where('distributor_id', 'LIKE', "%{$search}%")
+    //                             ->orWhere('gst_in', 'LIKE', "%{$search}%");
+    //                     });
+    //             });
+    //         }
+
+    //         // =========================================================
+    //         // 4. FILTER — based on account_type + is_active
+    //         //    ?filter=active | inactive | customer | distributor
+    //         //    ?filter=active,distributor  (comma = OR)
+    //         // =========================================================
+    //         $filterRaw = trim((string) $request->input('filter'));
+
+    //         if ($filterRaw !== '') {
+
+    //             $filters = array_filter(array_map(
+    //                 'trim',
+    //                 explode(',', strtolower($filterRaw))
+    //             ));
+
+    //             $query->where(function ($outer) use ($filters) {
+
+    //                 foreach ($filters as $filter) {
+
+    //                     switch ($filter) {
+
+    //                         case 'active':
+    //                             $outer->orWhere('is_active', true);
+    //                             break;
+
+    //                         case 'inactive':
+    //                             $outer->orWhere(function ($q) {
+    //                                 $q->where('is_active', false)
+    //                                     ->orWhereNull('is_active');
+    //                             });
+    //                             break;
+
+    //                         case 'distributor':
+    //                             $outer->orWhere('account_type', 'distributor');
+    //                             break;
+
+    //                         case 'customer':
+    //                             $outer->orWhere('account_type', 'customer');
+    //                             break;
+    //                     }
+    //                 }
+    //             });
+    //         }
+
+    //         // =========================================================
+    //         // 5. Paginate
+    //         // =========================================================
+    //         $users = $query->orderBy('id', 'desc')->paginate($perPage);
+
+    //         // =========================================================
+    //         // 6. Transform rows
+    //         // =========================================================
+    //         $users->getCollection()->transform(function ($user) {
+    //             if ($user->profile_picture) {
+    //                 $user->profile_picture = asset('storage/' . $user->profile_picture);
+    //             }
+
+    //             $user->setAttribute(
+    //                 'ignite_payout_summary',
+    //                 $this->buildIgnitePayoutSummary($user)
+    //             );
+
+    //             return $user;
+    //         });
+
+    //         // =========================================================
+    //         // 7. Response
+    //         // =========================================================
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Registered users fetched successfully.',
+    //             'stats'   => [
+    //                 'total_users'     => [
+    //                     'label' => 'Total Users',
+    //                     'value' => $stats['total_users'],
+    //                     'sub'   => 'All registered users',
+    //                 ],
+    //                 'active_users'    => [
+    //                     'label' => 'Active Users',
+    //                     'value' => $stats['active_users'],
+    //                     'sub'   => 'Currently active',
+    //                 ],
+    //                 'inactive_users'  => [
+    //                     'label' => 'Inactive Users',
+    //                     'value' => $stats['inactive_users'],
+    //                     'sub'   => 'Currently inactive',
+    //                 ],
+    //                 'total_customers' => [
+    //                     'label' => 'Customers',
+    //                     'value' => $stats['total_customers'],
+    //                     'sub'   => 'Total registered customers',
+    //                 ],
+    //                 'distributors'    => [
+    //                     'label' => 'Distributors',
+    //                     'value' => $stats['distributors'],
+    //                     'sub'   => 'Registered distributors',
+    //                 ],
+    //             ],
+    //             'data'    => $users->items(),
+    //             'pagination' => [
+    //                 'current_page' => $users->currentPage(),
+    //                 'per_page'     => $users->perPage(),
+    //                 'total'        => $users->total(),
+    //                 'last_page'    => $users->lastPage(),
+    //                 'next_page'    => $users->nextPageUrl(),
+    //                 'prev_page'    => $users->previousPageUrl(),
+    //             ]
+    //         ], 200);
+    //     } catch (\Exception $e) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Failed to fetch registered users.',
+    //             'error'   => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
     /**
      * Lightweight Ignite snapshot for the list view.
      * Only cash_bal + allow_withdraw + last payout — no CV, no pairings.

@@ -77,155 +77,62 @@ class ReturnController extends Controller
      * POST /api/returns/initiate
      */
 
+
     // public function initiate(Request $request): JsonResponse
     // {
     //     try {
     //         $validated = $request->validate([
-    //             'order_reference' => [
-    //                 'required',
-    //                 'string',
-    //                 'exists:orders,order_reference',
-    //             ],
-    //             'return_method' => 'required|in:doorstep,courier',
-    //             'tracking_id' => [
-    //                 'required_if:return_method,courier',
-    //                 'nullable',
-    //                 'string',
-    //                 'max:100',
-    //             ],
+    //             'order_reference' => 'required|string|exists:orders,order_reference',
+    //             'return_method'   => 'required|in:doorstep,courier',
+    //             'tracking_id'     => 'required_if:return_method,courier|nullable|string|max:100',
+    //             'courier'         => 'required_if:return_method,courier|nullable|string|max:100',
+    //             'return_reason'   => 'nullable|string|max:1000',
 
-    //             'courier' => [
-    //                 'required_if:return_method,courier',
-    //                 'nullable',
-    //                 'string',
-    //                 'max:100',
-    //             ],
-
-    //             'items' => [
-    //                 'required',
-    //                 'array',
-    //                 'min:1',
-    //             ],
-
-    //             'items.*.order_line_id' => [
-    //                 'required',
-    //                 'integer',
-    //                 'exists:order_lines,id',
-    //             ],
-
-    //             'items.*.quantity' => [
-    //                 'required',
-    //                 'integer',
-    //                 'min:1',
-    //             ],
-
-    //             'items.*.reason' => [
-    //                 'nullable',
-    //                 'string',
-    //                 'max:500',
-    //             ],
-
-    //             /*
-    //          * Item-specific images
-    //          */
-    //             'items.*.images' => [
-    //                 'nullable',
-    //                 'array',
-    //                 'max:5',
-    //             ],
-
-    //             'items.*.images.*' => [
-    //                 'image',
-    //                 'max:5120',
-    //             ],
-
-    //             /*
-    //          * General return information
-    //          */
-    //             'return_reason' => [
-    //                 'nullable',
-    //                 'string',
-    //                 'max:1000',
-    //             ],
-
-    //             /*
-    //          * General return images
-    //          */
-    //             'return_images' => [
-    //                 'nullable',
-    //                 'array',
-    //                 'max:10',
-    //             ],
-
-    //             'return_images.*' => [
-    //                 'image',
-    //                 'max:5120',
-    //             ],
+    //             // Order-level general images only
+    //             'return_images'   => 'nullable|array|max:10',
+    //             'return_images.*' => 'image|max:5120',
     //         ]);
 
-    //         //  Verify every order line allows cancellation/return
-    //         $lineIds = collect($validated['items'])->pluck('order_line_id')->unique()->values();
+    //         // Load order + lines
+    //         $order = Order::where('order_reference', $validated['order_reference'])
+    //             ->where('user_id', auth()->id())
+    //             ->with('lines.product')
+    //             ->firstOrFail();
 
-    //         $blockedLines = OrderLine::whereIn('id', $lineIds)
-    //             ->where(function ($q) {
-    //                 $q->where('is_cancel_return_allowed', false)
-    //                     ->orWhereNull('is_cancel_return_allowed');
-    //             })
-    //             ->get(['id', 'product_id']);
+    //         // Mandatory product check (any line)
+    //         $mandatoryProductId = Product::where('is_mandatory', 1)->value('id');
+    //         // if ($mandatoryProductId) {
+    //         //     $mandatoryLine = $order->lines->firstWhere('product_id', $mandatoryProductId);
+    //         //     if ($mandatoryLine) {
+    //         //         $name = $mandatoryLine->product->name ?? 'the mandatory product';
+    //         //         return response()->json([
+    //         //             'success' => false,
+    //         //             'message' => "The item \"{$name}\" is a mandatory product and cannot be returned.",
+    //         //         ], 403);
+    //         //     }
+    //         // }
 
-    //         if ($blockedLines->isNotEmpty()) {
-    //             $productNames = $blockedLines->map(function ($line) {
-    //                 return $line->product->name ?? "Line #{$line->id}";
-    //             })->implode(', ');
-
+    //         // Non-returnable check (any line)
+    //         $nonReturnable = $order->lines->filter(fn($l) => !$l->is_returnable);
+    //         if ($nonReturnable->isNotEmpty()) {
+    //             $names = $nonReturnable->map(fn($l) => $l->product->name ?? "Line #{$l->id}")->implode(', ');
     //             return response()->json([
     //                 'success' => false,
-    //                 'message' => "Return is not allowed for the following item(s): {$productNames}",
-    //                 'blocked_line_ids' => $blockedLines->pluck('id')->values(),
+    //                 'message' => "Return is not allowed for: {$names}",
     //             ], 403);
     //         }
 
-    //         $mandatoryProductId = Product::where('is_mandatory', 1)->value('id');
+    //         // Store general images
+    //         $generalPaths = $this->processReturnImages($validated)['general_image_paths'] ?? [];
 
-    //         if ($mandatoryProductId) {
-    //             $lineProductMap = OrderLine::whereIn('id', $lineIds)
-    //                 ->pluck('product_id', 'id');
-
-    //             $mandatoryLineIds = $lineProductMap
-    //                 ->filter(fn($productId) => (int) $productId === (int) $mandatoryProductId)
-    //                 ->keys();
-
-    //             if ($mandatoryLineIds->isNotEmpty()) {
-    //                 $mandatoryProductName = Product::where('id', $mandatoryProductId)->value('name')
-    //                     ?? 'the mandatory product';
-
-    //                 return response()->json([
-    //                     'success'            => false,
-    //                     'message'            => "The item \"{$mandatoryProductName}\" is a mandatory product and cannot be returned.",
-    //                     'blocked_line_ids'   => $mandatoryLineIds->values(),
-    //                     'mandatory_product_id' => (int) $mandatoryProductId,
-    //                 ], 403);
-    //             }
-    //         }
-    //         $returnReason = $request->input('items.0.reason');
-
-
-    //         /*
-    //      * Store uploaded images and convert them
-    //      * into file paths.
-    //      */
-    //         $processedData = $this->processReturnImages($validated);
-    //         $processedData['return_method'] = $validated['return_method'];
-    //         $processedData['tracking_id']   = $validated['tracking_id'] ?? null;
-    //         $processedData['courier']       = $validated['courier'] ?? null;
-
-    //         /*
-    //      * Send only processed data to service.
-    //      */
     //         $result = $this->returnService->initiateReturn(
     //             auth()->id(),
-    //             $processedData,
-    //             $returnReason
+    //             $validated['order_reference'],
+    //             $validated['return_method'],
+    //             $validated['tracking_id'] ?? null,
+    //             $validated['courier'] ?? null,
+    //             $validated['return_reason'] ?? null,
+    //             $generalPaths
     //         );
 
     //         return response()->json($result);
@@ -233,7 +140,7 @@ class ReturnController extends Controller
     //         return response()->json([
     //             'success' => false,
     //             'message' => 'Invalid parameters provided.',
-    //             'errors' => $e->errors(),
+    //             'errors'  => $e->errors(),
     //         ], 422);
     //     } catch (Exception $e) {
     //         return response()->json([
@@ -247,9 +154,8 @@ class ReturnController extends Controller
         try {
             $validated = $request->validate([
                 'order_reference' => 'required|string|exists:orders,order_reference',
-                'return_method'   => 'required|in:doorstep,courier',
-                'tracking_id'     => 'required_if:return_method,courier|nullable|string|max:100',
-                'courier'         => 'required_if:return_method,courier|nullable|string|max:100',
+                'tracking_id'     => 'nullable|string|max:100',
+                'courier'         => 'nullable|string|max:100',
                 'return_reason'   => 'nullable|string|max:1000',
 
                 // Order-level general images only
@@ -262,19 +168,6 @@ class ReturnController extends Controller
                 ->where('user_id', auth()->id())
                 ->with('lines.product')
                 ->firstOrFail();
-
-            // Mandatory product check (any line)
-            $mandatoryProductId = Product::where('is_mandatory', 1)->value('id');
-            // if ($mandatoryProductId) {
-            //     $mandatoryLine = $order->lines->firstWhere('product_id', $mandatoryProductId);
-            //     if ($mandatoryLine) {
-            //         $name = $mandatoryLine->product->name ?? 'the mandatory product';
-            //         return response()->json([
-            //             'success' => false,
-            //             'message' => "The item \"{$name}\" is a mandatory product and cannot be returned.",
-            //         ], 403);
-            //     }
-            // }
 
             // Non-returnable check (any line)
             $nonReturnable = $order->lines->filter(fn($l) => !$l->is_returnable);
@@ -292,7 +185,6 @@ class ReturnController extends Controller
             $result = $this->returnService->initiateReturn(
                 auth()->id(),
                 $validated['order_reference'],
-                $validated['return_method'],
                 $validated['tracking_id'] ?? null,
                 $validated['courier'] ?? null,
                 $validated['return_reason'] ?? null,
@@ -824,8 +716,8 @@ class ReturnController extends Controller
     /**
      * Admin: Complete return
      * POST /api/admin/returns/{id}/complete
-    */
-   
+     */
+
     public function adminComplete(Request $request, int $returnId): JsonResponse
     {
         try {
