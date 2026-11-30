@@ -166,9 +166,21 @@ class AuthController extends Controller
 
     private function registrationAccess(Request $request, User $user): bool
     {
-        if ($user->is_registered || $user->account_type === 'admin') return false;
         $token = $request->input('temp_token') ?? $request->header('X-Registration-Token') ?? $request->cookie('distributor_onboarding');
-        if (!is_string($token) || $token === '') return false;
+        return $this->validRegistrationProof($user, $token);
+    }
+
+    private function registrationSessionAccess(Request $request, User $user): bool
+    {
+        return $user->account_type === 'distributor'
+            && (int) $user->registration_step >= 1
+            && $this->validRegistrationProof($user, $request->cookie('distributor_onboarding'));
+    }
+
+    private function validRegistrationProof(User $user, $token): bool
+    {
+        if ($user->is_registered || $user->account_type === 'admin') return false;
+        if (!is_string($token) || $token === '' || strlen($token) > 128) return false;
         $key = 'onboarding:'.hash('sha256', $token);
         $proof = Cache::get($key);
         return is_array($proof) && (int) ($proof['id'] ?? 0) === (int) $user->id
@@ -1146,6 +1158,10 @@ class AuthController extends Controller
                 ]);
             }
 
+            $token = $request->input('temp_token')
+                ?? $request->header('X-Registration-Token')
+                ?? $request->cookie('distributor_onboarding');
+
             return response()->json([
                 'status' => true,
                 'message' => 'Personal information saved successfully',
@@ -1154,7 +1170,7 @@ class AuthController extends Controller
                 'user' => $this->safeUser($user),
                 'phone_verified' => true,
                 'email_verified' => true,
-            ]);
+            ])->cookie('distributor_onboarding', $token, 30, '/', null, true, true, false, 'lax');
         } catch (\Exception $e) {
             Log::error('Distributor step 1 error: ' . $e->getMessage());
             return response()->json([
@@ -1272,7 +1288,9 @@ class AuthController extends Controller
 
             $user = User::where('phone', $request->phone)->first();
 
-            if (!$user || !$this->registrationAccess($request, $user)) return $this->registrationDenied();
+            if (!$user || !$this->registrationSessionAccess($request, $user)) {
+                return response()->json(['status' => false, 'message' => 'Registration session missing or expired. Please verify phone and email again.'], 403);
+            }
 
             if (!$user) {
                 return response()->json([
@@ -1433,7 +1451,9 @@ class AuthController extends Controller
 
             $user = User::where('phone', $request->phone)->first();
 
-            if (!$user || !$this->registrationAccess($request, $user)) return $this->registrationDenied();
+            if (!$user || !$this->registrationSessionAccess($request, $user)) {
+                return response()->json(['status' => false, 'message' => 'Registration session missing or expired. Please verify phone and email again.'], 403);
+            }
 
             if (!$user) {
 
@@ -1586,7 +1606,9 @@ class AuthController extends Controller
 
             $user = User::where('phone', $request->phone)->first();
 
-            if (!$user || !$this->registrationAccess($request, $user)) return $this->registrationDenied();
+            if (!$user || !$this->registrationSessionAccess($request, $user)) {
+                return response()->json(['status' => false, 'message' => 'Registration session missing or expired. Please verify phone and email again.'], 403);
+            }
 
             if (!$user) {
 
@@ -1715,7 +1737,9 @@ class AuthController extends Controller
 
             $user = User::where('phone', $request->phone)->first();
 
-            if (!$user || !$this->registrationAccess($request, $user)) return $this->registrationDenied();
+            if (!$user || !$this->registrationSessionAccess($request, $user)) {
+                return response()->json(['status' => false, 'message' => 'Registration session missing or expired. Please verify phone and email again.'], 403);
+            }
 
             if (!$user) {
                 return response()->json([
@@ -1841,7 +1865,9 @@ class AuthController extends Controller
 
             $user = User::where('phone', $request->phone)->first();
 
-            if (!$user || !$this->registrationAccess($request, $user)) return $this->registrationDenied();
+            if (!$user || !$this->registrationSessionAccess($request, $user)) {
+                return response()->json(['status' => false, 'message' => 'Registration session missing or expired. Please verify phone and email again.'], 403);
+            }
 
             if (!$user) {
                 return response()->json([
@@ -1956,7 +1982,9 @@ class AuthController extends Controller
                 ->orWhere('email', $request->phone)
                 ->first();
 
-            if (!$user || !$this->registrationAccess($request, $user)) return $this->registrationDenied();
+            if (!$user || !$this->registrationSessionAccess($request, $user)) {
+                return response()->json(['status' => false, 'message' => 'Registration session missing or expired. Please verify phone and email again.'], 403);
+            }
 
             if (!$user) {
                 return response()->json([
