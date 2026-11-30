@@ -83,9 +83,8 @@ class ReturnController extends Controller
     //     try {
     //         $validated = $request->validate([
     //             'order_reference' => 'required|string|exists:orders,order_reference',
-    //             'return_method'   => 'required|in:doorstep,courier',
-    //             'tracking_id'     => 'required_if:return_method,courier|nullable|string|max:100',
-    //             'courier'         => 'required_if:return_method,courier|nullable|string|max:100',
+    //             'tracking_id'     => 'nullable|string|max:100',
+    //             'courier'         => 'nullable|string|max:100',
     //             'return_reason'   => 'nullable|string|max:1000',
 
     //             // Order-level general images only
@@ -98,19 +97,6 @@ class ReturnController extends Controller
     //             ->where('user_id', auth()->id())
     //             ->with('lines.product')
     //             ->firstOrFail();
-
-    //         // Mandatory product check (any line)
-    //         $mandatoryProductId = Product::where('is_mandatory', 1)->value('id');
-    //         // if ($mandatoryProductId) {
-    //         //     $mandatoryLine = $order->lines->firstWhere('product_id', $mandatoryProductId);
-    //         //     if ($mandatoryLine) {
-    //         //         $name = $mandatoryLine->product->name ?? 'the mandatory product';
-    //         //         return response()->json([
-    //         //             'success' => false,
-    //         //             'message' => "The item \"{$name}\" is a mandatory product and cannot be returned.",
-    //         //         ], 403);
-    //         //     }
-    //         // }
 
     //         // Non-returnable check (any line)
     //         $nonReturnable = $order->lines->filter(fn($l) => !$l->is_returnable);
@@ -128,7 +114,6 @@ class ReturnController extends Controller
     //         $result = $this->returnService->initiateReturn(
     //             auth()->id(),
     //             $validated['order_reference'],
-    //             $validated['return_method'],
     //             $validated['tracking_id'] ?? null,
     //             $validated['courier'] ?? null,
     //             $validated['return_reason'] ?? null,
@@ -153,14 +138,22 @@ class ReturnController extends Controller
     {
         try {
             $validated = $request->validate([
-                'order_reference' => 'required|string|exists:orders,order_reference',
-                'tracking_id'     => 'nullable|string|max:100',
-                'courier'         => 'nullable|string|max:100',
-                'return_reason'   => 'nullable|string|max:1000',
+                'order_reference'       => 'required|string|exists:orders,order_reference',
+                'tracking_id'           => 'nullable|string|max:100',
+                'courier'               => 'nullable|string|max:100',
+                'return_reason'         => 'nullable|string|max:1000',
 
-                // Order-level general images only
-                'return_images'   => 'nullable|array|max:10',
-                'return_images.*' => 'image|max:5120',
+                // Order-level general images
+                'return_images'         => 'nullable|array|max:10',
+                'return_images.*'       => 'image|max:5120',
+
+                // Per-line return items
+                'items'                 => 'nullable|array',
+                'items.*.order_line_id' => 'required_with:items|integer|exists:order_lines,id',
+                'items.*.quantity'      => 'nullable|integer|min:1',
+                'items.*.reason'        => 'nullable|string|max:1000',
+                'items.*.images'        => 'nullable|array|max:10',
+                'items.*.images.*'      => 'image|max:5120',
             ]);
 
             // Load order + lines
@@ -172,23 +165,27 @@ class ReturnController extends Controller
             // Non-returnable check (any line)
             $nonReturnable = $order->lines->filter(fn($l) => !$l->is_returnable);
             if ($nonReturnable->isNotEmpty()) {
-                $names = $nonReturnable->map(fn($l) => $l->product->name ?? "Line #{$l->id}")->implode(', ');
+                $names = $nonReturnable
+                    ->map(fn($l) => $l->product->name ?? "Line #{$l->id}")
+                    ->implode(', ');
+
                 return response()->json([
                     'success' => false,
                     'message' => "Return is not allowed for: {$names}",
                 ], 403);
             }
 
-            // Store general images
-            $generalPaths = $this->processReturnImages($validated)['general_image_paths'] ?? [];
+            // Store files → replace with paths (enriched payload)
+            $payload = $this->processReturnImages($validated);
 
+            // Pass FULL payload — service normalizes internally
             $result = $this->returnService->initiateReturn(
                 auth()->id(),
-                $validated['order_reference'],
-                $validated['tracking_id'] ?? null,
-                $validated['courier'] ?? null,
-                $validated['return_reason'] ?? null,
-                $generalPaths
+                $payload['order_reference'],
+                $payload['tracking_id']   ?? null,
+                $payload['courier']       ?? null,
+                $payload['return_reason'] ?? null,
+                $payload                  // 👈 full payload
             );
 
             return response()->json($result);
@@ -226,82 +223,136 @@ class ReturnController extends Controller
     /**
      * Process and store return images.
      */
+    // private function processReturnImages(array $data): array
+    // {
+    //     /*
+    //      * General images.
+    //      */
+    //     $generalImagePaths = [];
+
+    //     if (
+    //         isset($data['return_images']) &&
+    //         is_array($data['return_images'])
+    //     ) {
+    //         foreach ($data['return_images'] as $image) {
+
+    //             if (!$image) {
+    //                 continue;
+    //             }
+
+    //             $path = $image->store(
+    //                 'returns/general',
+    //                 'public'
+    //             );
+
+    //             $generalImagePaths[] = $path;
+    //         }
+    //     }
+
+    //     /*
+    //      * Store item-specific images.
+    //      */
+    //     if (
+    //         isset($data['items']) &&
+    //         is_array($data['items'])
+    //     ) {
+    //         foreach ($data['items'] as $index => $item) {
+
+    //             $itemImagePaths = [];
+
+    //             if (
+    //                 isset($item['images']) &&
+    //                 is_array($item['images'])
+    //             ) {
+    //                 foreach ($item['images'] as $image) {
+
+    //                     if (!$image) {
+    //                         continue;
+    //                     }
+
+    //                     $path = $image->store(
+    //                         'returns/items',
+    //                         'public'
+    //                     );
+
+    //                     $itemImagePaths[] = $path;
+    //                 }
+    //             }
+
+    //             /*
+    //              * Replace uploaded files with paths.
+    //              */
+    //             $data['items'][$index]['image_paths'] = $itemImagePaths;
+
+    //             /*
+    //              * Never send UploadedFile objects to service.
+    //              */
+    //             unset($data['items'][$index]['images']);
+    //         }
+    //     }
+
+    //     /*
+    //      * Remove original return_images UploadedFile array.
+    //      */
+    //     unset($data['return_images']);
+
+    //     /*
+    //      * Always send an array.
+    //      */
+    //     $data['general_image_paths'] = $generalImagePaths;
+
+    //     return $data;
+    // }
+
+    /**
+     * Store uploaded return images and return the enriched payload.
+     *
+     * Returns $data with:
+     *   - $data['general_image_paths']       : array<int, string>
+     *   - $data['items'][i]['image_paths']   : array<int, string>
+     *   - $data['items'][i]['images']        : unset
+     *   - $data['return_images']             : unset
+     */
     private function processReturnImages(array $data): array
     {
         /*
-         * General images.
-         */
+     * 1) General (order-level) images
+     */
         $generalImagePaths = [];
 
-        if (
-            isset($data['return_images']) &&
-            is_array($data['return_images'])
-        ) {
+        if (isset($data['return_images']) && is_array($data['return_images'])) {
             foreach ($data['return_images'] as $image) {
-
-                if (!$image) {
+                if (!$image instanceof \Illuminate\Http\UploadedFile) {
                     continue;
                 }
-
-                $path = $image->store(
-                    'returns/general',
-                    'public'
-                );
-
-                $generalImagePaths[] = $path;
+                $generalImagePaths[] = $image->store('returns/general', 'public');
             }
         }
 
         /*
-         * Store item-specific images.
-         */
-        if (
-            isset($data['items']) &&
-            is_array($data['items'])
-        ) {
+     * 2) Per-line item images
+     */
+        if (isset($data['items']) && is_array($data['items'])) {
             foreach ($data['items'] as $index => $item) {
 
                 $itemImagePaths = [];
 
-                if (
-                    isset($item['images']) &&
-                    is_array($item['images'])
-                ) {
+                if (isset($item['images']) && is_array($item['images'])) {
                     foreach ($item['images'] as $image) {
-
-                        if (!$image) {
+                        if (!$image instanceof \Illuminate\Http\UploadedFile) {
                             continue;
                         }
-
-                        $path = $image->store(
-                            'returns/items',
-                            'public'
-                        );
-
-                        $itemImagePaths[] = $path;
+                        $itemImagePaths[] = $image->store('returns/items', 'public');
                     }
                 }
 
-                /*
-                 * Replace uploaded files with paths.
-                 */
                 $data['items'][$index]['image_paths'] = $itemImagePaths;
-
-                /*
-                 * Never send UploadedFile objects to service.
-                 */
                 unset($data['items'][$index]['images']);
             }
         }
 
-        /*
-         * Remove original return_images UploadedFile array.
-         */
         unset($data['return_images']);
 
-        /*
-         * Always send an array.
-         */
         $data['general_image_paths'] = $generalImagePaths;
 
         return $data;

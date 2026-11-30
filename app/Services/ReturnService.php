@@ -538,15 +538,26 @@ class ReturnService
         ?string $trackingId,
         ?string $courier,
         ?string $returnReason,
-        array $generalImagePaths
+        array $payload
     ): array {
+        /*
+     * ============================================================
+     * 0. NORMALIZE PAYLOAD
+     * Accepts either full payload (with general_image_paths + items)
+     * or a plain array of path strings (backward compat).
+     * ============================================================
+     */
+        $generalImagePaths  = $this->extractGeneralImagePaths($payload);
+        $payloadItemsByLine = $this->mapPayloadItemsByLine($payload);
+
         return DB::transaction(function () use (
             $userId,
             $orderReference,
             $trackingId,
             $courier,
             $returnReason,
-            $generalImagePaths
+            $generalImagePaths,
+            $payloadItemsByLine
         ) {
             /*
          * ============================================================
@@ -634,6 +645,7 @@ class ReturnService
             /*
          * ============================================================
          * 5. BUILD RETURN ITEMS (FULL ORDER — ALL DELIVERED LINES)
+         *    + MERGE PER-LINE IMAGES & REASONS FROM PAYLOAD
          * ============================================================
          */
             $returnItems        = [];
@@ -688,6 +700,9 @@ class ReturnService
                 $lineAmountPaid = round((float) $orderLine->line_total, 2);
                 $lineShipping   = round((float) ($orderLine->shipping_charge ?? 0) * $quantity, 2);
 
+                // 👇 Per-line data from user payload (if provided)
+                $userLine = $payloadItemsByLine->get($orderLine->id);
+
                 $returnItems[] = [
                     'order_line_id' => $orderLine->id,
                     'product_id'    => $orderLine->product_id,
@@ -696,8 +711,8 @@ class ReturnService
                     'unit_price'    => $unitPrice,
                     'amount_paid'   => $lineAmountPaid,
                     'shipping_paid' => $lineShipping,
-                    'reason'        => $returnReason,
-                    'image_paths'   => [],
+                    'reason'        => $userLine['reason'] ?? $returnReason,
+                    'image_paths'   => $userLine['image_paths'] ?? [],
                     'return_status' => 'pending',
                 ];
 
@@ -733,12 +748,18 @@ class ReturnService
 
             /*
          * ============================================================
-         * 8. GENERAL IMAGES SANITIZE
+         * 8. GENERAL IMAGES SANITIZE (already sanitized by normalizer,
+         *    but keep defensive check)
          * ============================================================
          */
             if (!is_array($generalImagePaths)) {
                 $generalImagePaths = [];
             }
+
+            $generalImagePaths = array_values(array_filter(
+                $generalImagePaths,
+                fn($p) => is_string($p) && $p !== ''
+            ));
 
             /*
          * ============================================================
@@ -746,22 +767,22 @@ class ReturnService
          * ============================================================
          */
             $returnOrder = OrderReturn::create([
-                'order_id'            => $order->id,
-                'order_line_id'       => $returnItems[0]['order_line_id'],
-                'user_id'             => $userId,
-                'type'                => 'return',
-                'tracking_id'         => $trackingId,
-                'courier'             => $courier,
-                'items'               => $returnItems,
-                'status'              => OrderReturn::STATUS_PENDING,
-                'reason'              => $returnReason,
-                'general_images'      => $generalImagePaths,
-                'refund_subtotal'     => $orderPaidAmount,
-                'refund_tax'          => 0,
-                'refund_shipping'     => 0,
+                'order_id'               => $order->id,
+                'order_line_id'          => $returnItems[0]['order_line_id'],
+                'user_id'                => $userId,
+                'type'                   => 'return',
+                'tracking_id'            => $trackingId,
+                'courier'                => $courier,
+                'items'                  => $returnItems,
+                'status'                 => OrderReturn::STATUS_PENDING,
+                'reason'                 => $returnReason,
+                'general_images'         => $generalImagePaths,
+                'refund_subtotal'        => $orderPaidAmount,
+                'refund_tax'             => 0,
+                'refund_shipping'        => 0,
                 'refund_gateway_charges' => $deductionAmount,
-                'total_refund_amount' => $refundTotal,
-                'total_cv_reversed'   => $totalCvReversed,
+                'total_refund_amount'    => $refundTotal,
+                'total_cv_reversed'      => $totalCvReversed,
             ]);
 
             /*
@@ -784,7 +805,7 @@ class ReturnService
                     'return_status'       => 'pending',
                     'delivery_status'     => 'return_pending',
                     'return_requested_at' => now(),
-                    'return_reason'       => $returnReason,
+                    'return_reason'       => $item['reason'] ?? $returnReason,
                 ]);
             }
 
@@ -874,6 +895,7 @@ class ReturnService
                     'quantity'      => $item['quantity'],
                     'amount_paid'   => $item['amount_paid'],
                     'status'        => 'pending',
+                    'image_count'   => count($item['image_paths'] ?? []),
                 ], $returnItems),
             ]);
 
@@ -916,6 +938,7 @@ class ReturnService
                     'amount_paid'   => $item['amount_paid'],
                     'return_status' => 'pending',
                     'reason'        => $item['reason'],
+                    'image_paths'   => $item['image_paths'] ?? [],
                 ], $returnItems),
                 'images'              => [
                     'general'      => $generalImagePaths,
@@ -1484,6 +1507,151 @@ class ReturnService
             'buyback_refunded_at'       => optional($line->buyback_refunded_at)->toDateTimeString(),
         ];
     }
+    // public function getReturnsForAdmin(?string $status = null): array
+    // {
+    //     $query = OrderReturn::with([
+    //         'order',
+    //         'user',
+    //         'order.lines',
+    //         'refund',
+    //     ])->orderBy('created_at', 'desc');
+
+    //     if ($status && in_array($status, ['pending', 'approved', 'rejected', 'received', 'completed'])) {
+    //         $query->where('status', $status);
+    //     }
+
+    //     $returns = $query->get();
+
+    //     return [
+    //         'total'     => $returns->count(),
+    //         'pending'   => $returns->where('status', 'pending')->count(),
+    //         'approved'  => $returns->where('status', 'approved')->count(),
+    //         'rejected'  => $returns->where('status', 'rejected')->count(),
+    //         'completed' => $returns->where('status', 'completed')->count(),
+    //         'data'      => $returns->map(function ($return) {
+
+    //             $refund = $return->refund;
+
+    //             // ----- Decode items JSON safely -----
+    //             $items = $return->items;
+    //             if (is_string($items)) {
+    //                 $items = json_decode($items, true) ?: [];
+    //             }
+    //             if (!is_array($items)) {
+    //                 $items = [];
+    //             }
+
+    //             $itemLineIds = collect($items)
+    //                 ->pluck('order_line_id')
+    //                 ->filter()
+    //                 ->unique()
+    //                 ->values()
+    //                 ->all();
+
+    //             if (empty($itemLineIds) && $return->order_line_id) {
+    //                 $itemLineIds = [$return->order_line_id];
+    //             }
+
+    //             // ----- SIMPLE FLAT 5% DEDUCTION -----
+    //             $orderPaidAmount = (float) $return->refund_subtotal;
+    //             $deductionAmount = round($orderPaidAmount * 0.05, 2);
+    //             $refundTotal     = round($orderPaidAmount - $deductionAmount, 2);
+
+    //             // ----- Timeline -----
+    //             $linesTimeline = [];
+    //             if ($return->order && $return->order->lines) {
+    //                 $returnedLines = $return->order->lines->whereIn('id', $itemLineIds);
+
+    //                 foreach ($returnedLines as $line) {
+    //                     $matchedItem = collect($items)->firstWhere('order_line_id', $line->id);
+
+    //                     $linesTimeline[] = [
+    //                         'line_id'         => $line->id,
+    //                         'is_inventory_back' => $line->is_inventory_back,
+    //                         'item_reference'  => $line->item_reference_id,
+    //                         'product_id'      => $line->product_id,
+    //                         'variant_id'      => $line->variant_id,
+    //                         'quantity'        => $line->quantity,
+    //                         'returned_qty'    => $line->returned_quantity,
+    //                         'delivery_status' => $line->delivery_status,
+    //                         'return_status'   => $line->return_status,
+    //                         'unit_price'      => (float) $line->unit_price,
+    //                         'line_total'      => (float) $line->line_total,
+    //                         'timeline'        => $this->buildOrderLineTimeline($line),
+
+    //                         'return_item'     => $matchedItem ? [
+    //                             'product_name'  => $matchedItem['product_name']  ?? null,
+    //                             'quantity'      => $matchedItem['quantity']      ?? null,
+    //                             'unit_price'    => $matchedItem['unit_price']    ?? null,
+    //                             'amount_paid'   => $matchedItem['amount_paid']   ?? null,
+    //                             'reason'        => $matchedItem['reason']        ?? null,
+    //                             'image_paths'   => $matchedItem['image_paths']   ?? [],
+    //                             'return_status' => $matchedItem['return_status'] ?? null,
+    //                         ] : null,
+    //                     ];
+    //                 }
+    //             }
+
+    //             return [
+    //                 'id'                     => $return->id,
+    //                 'type'                   => $return->type,
+    //                 'return_method'          => $return->return_method,
+    //                 'refunded_amount'        => $refund ? (float) $refund->amount : null,
+    //                 'tracking_id'            => $return->tracking_id,
+    //                 'courier'                => $return->courier,
+    //                 'order_reference'        => $return->order->order_reference ?? null,
+    //                 'payment_gateway'        => $return->order->payment_gateway ?? null,
+    //                 'user'                   => $return->user ? [
+    //                     'id'           => $return->user->id,
+    //                     'name'         => $return->user->full_name,
+    //                     'email'        => $return->user->email,
+    //                     'account_type' => $return->user->account_type,
+    //                 ] : null,
+    //                 'status'                 => $return->status,
+    //                 'resolution'             => $return->resolution,
+    //                 'reason'                 => $return->reason,
+
+    //                 'items_count'            => collect($items)->sum('quantity'),
+
+    //                 // ----- SIMPLE REFUND FIELDS -----
+    //                 'order_paid_amount'      => $orderPaidAmount,
+    //                 'deduction_percent'      => 5,
+    //                 'deduction_amount'       => $deductionAmount,
+    //                 'refund_amount'          => $refundTotal,
+
+    //                 'refund_status'          => $return->refund_status,
+    //                 'refund_approval_status' => $return->refund_approval_status,
+    //                 'refund_transaction_id'  => $return->refund_transaction_id,
+    //                 'refund_processed_at'    => optional($return->refund_processed_at)->toDateTimeString(),
+
+    //                 'can_approve'            => $return->canApprove(),
+    //                 'can_reject'             => $return->canReject(),
+
+    //                 'approved_at'            => optional($return->approved_at)->toDateTimeString(),
+    //                 'received_at'            => optional($return->received_at)->toDateTimeString(),
+    //                 'completed_at'           => optional($return->completed_at)->toDateTimeString(),
+    //                 'created_at'             => $return->created_at->toDateTimeString(),
+    //                 'updated_at'             => $return->updated_at->toDateTimeString(),
+
+    //                 'order_lines_timeline'   => $linesTimeline,
+
+    //                 'refund_info'            => $refund ? [
+    //                     'id'                => $refund->id,
+    //                     'amount'            => (float) $refund->amount,
+    //                     'status'            => $refund->status,
+    //                     'gateway_reference' => $refund->gateway_reference,
+    //                     'refund_method'     => $refund->refund_method,
+    //                     'deduction_breakdown' => $refund->deduction_breakdown ?? null,
+    //                     'notes'             => $refund->notes,
+    //                     'approved_by'       => $refund->approved_by,
+    //                     'completed_at'      => optional($refund->completed_at)->toDateTimeString(),
+    //                     'created_at'        => $refund->created_at->toDateTimeString(),
+    //                 ] : null,
+    //             ];
+    //         }),
+    //     ];
+    // }
+
     public function getReturnsForAdmin(?string $status = null): array
     {
         $query = OrderReturn::with([
@@ -1505,18 +1673,77 @@ class ReturnService
             'approved'  => $returns->where('status', 'approved')->count(),
             'rejected'  => $returns->where('status', 'rejected')->count(),
             'completed' => $returns->where('status', 'completed')->count(),
-            'data'      => $returns->map(function ($return) {
+
+            'data' => $returns->map(function ($return) {
 
                 $refund = $return->refund;
 
-                // ----- Decode items JSON safely -----
+                // Decode order items JSON
                 $items = $return->items;
+
                 if (is_string($items)) {
                     $items = json_decode($items, true) ?: [];
                 }
+
                 if (!is_array($items)) {
                     $items = [];
                 }
+
+                // Decode general_images JSON
+                $generalImagesData = $return->general_images;
+
+                if (is_string($generalImagesData)) {
+                    $generalImagesData = json_decode($generalImagesData, true) ?: [];
+                }
+
+                if (!is_array($generalImagesData)) {
+                    $generalImagesData = [];
+                }
+
+                // Request details stored inside general_images.items
+                $requestItems = $generalImagesData['items'] ?? [];
+
+                if (!is_array($requestItems)) {
+                    $requestItems = [];
+                }
+
+                // Merge reason and image_paths into order items
+                foreach ($items as $index => &$item) {
+                    $requestItem = $requestItems[$index] ?? [];
+
+                    $item['reason'] = $requestItem['reason'] ?? null;
+
+                    $imagePaths = $requestItem['image_paths'] ?? [];
+
+                    if (!is_array($imagePaths)) {
+                        $imagePaths = [];
+                    }
+
+                    $item['image_paths'] = array_map(function ($path) {
+                        if (filter_var($path, FILTER_VALIDATE_URL)) {
+                            return $path;
+                        }
+
+                        return asset('storage/' . ltrim($path, '/'));
+                    }, $imagePaths);
+                }
+
+                unset($item);
+
+                // General images only
+                $generalImagePaths = $generalImagesData['general_image_paths'] ?? [];
+
+                if (!is_array($generalImagePaths)) {
+                    $generalImagePaths = [];
+                }
+
+                $generalImageUrls = array_map(function ($path) {
+                    if (filter_var($path, FILTER_VALIDATE_URL)) {
+                        return $path;
+                    }
+
+                    return asset('storage/' . ltrim($path, '/'));
+                }, $generalImagePaths);
 
                 $itemLineIds = collect($items)
                     ->pluck('order_line_id')
@@ -1529,13 +1756,14 @@ class ReturnService
                     $itemLineIds = [$return->order_line_id];
                 }
 
-                // ----- SIMPLE FLAT 5% DEDUCTION -----
+                // SIMPLE FLAT 5% DEDUCTION
                 $orderPaidAmount = (float) $return->refund_subtotal;
                 $deductionAmount = round($orderPaidAmount * 0.05, 2);
-                $refundTotal     = round($orderPaidAmount - $deductionAmount, 2);
+                $refundTotal = round($orderPaidAmount - $deductionAmount, 2);
 
-                // ----- Timeline -----
+                // Timeline
                 $linesTimeline = [];
+
                 if ($return->order && $return->order->lines) {
                     $returnedLines = $return->order->lines->whereIn('id', $itemLineIds);
 
@@ -1543,26 +1771,26 @@ class ReturnService
                         $matchedItem = collect($items)->firstWhere('order_line_id', $line->id);
 
                         $linesTimeline[] = [
-                            'line_id'         => $line->id,
+                            'line_id'           => $line->id,
                             'is_inventory_back' => $line->is_inventory_back,
-                            'item_reference'  => $line->item_reference_id,
-                            'product_id'      => $line->product_id,
-                            'variant_id'      => $line->variant_id,
-                            'quantity'        => $line->quantity,
-                            'returned_qty'    => $line->returned_quantity,
-                            'delivery_status' => $line->delivery_status,
-                            'return_status'   => $line->return_status,
-                            'unit_price'      => (float) $line->unit_price,
-                            'line_total'      => (float) $line->line_total,
-                            'timeline'        => $this->buildOrderLineTimeline($line),
+                            'item_reference'    => $line->item_reference_id,
+                            'product_id'        => $line->product_id,
+                            'variant_id'        => $line->variant_id,
+                            'quantity'           => $line->quantity,
+                            'returned_qty'       => $line->returned_quantity,
+                            'delivery_status'    => $line->delivery_status,
+                            'return_status'      => $line->return_status,
+                            'unit_price'         => (float) $line->unit_price,
+                            'line_total'         => (float) $line->line_total,
+                            'timeline'           => $this->buildOrderLineTimeline($line),
 
-                            'return_item'     => $matchedItem ? [
-                                'product_name'  => $matchedItem['product_name']  ?? null,
-                                'quantity'      => $matchedItem['quantity']      ?? null,
-                                'unit_price'    => $matchedItem['unit_price']    ?? null,
-                                'amount_paid'   => $matchedItem['amount_paid']   ?? null,
-                                'reason'        => $matchedItem['reason']        ?? null,
-                                'image_paths'   => $matchedItem['image_paths']   ?? [],
+                            'return_item' => $matchedItem ? [
+                                'product_name'  => $matchedItem['product_name'] ?? null,
+                                'quantity'      => $matchedItem['quantity'] ?? null,
+                                'unit_price'    => $matchedItem['unit_price'] ?? null,
+                                'amount_paid'   => $matchedItem['amount_paid'] ?? null,
+                                'reason'        => $matchedItem['reason'] ?? null,
+                                'image_paths'   => $matchedItem['image_paths'] ?? [],
                                 'return_status' => $matchedItem['return_status'] ?? null,
                             ] : null,
                         ];
@@ -1578,56 +1806,220 @@ class ReturnService
                     'courier'                => $return->courier,
                     'order_reference'        => $return->order->order_reference ?? null,
                     'payment_gateway'        => $return->order->payment_gateway ?? null,
-                    'user'                   => $return->user ? [
+
+                    'user' => $return->user ? [
                         'id'           => $return->user->id,
                         'name'         => $return->user->full_name,
                         'email'        => $return->user->email,
                         'account_type' => $return->user->account_type,
                     ] : null,
-                    'status'                 => $return->status,
-                    'resolution'             => $return->resolution,
-                    'reason'                 => $return->reason,
 
-                    'items_count'            => collect($items)->sum('quantity'),
+                    'status'     => $return->status,
+                    'resolution' => $return->resolution,
+                    'reason'     => $return->reason,
 
-                    // ----- SIMPLE REFUND FIELDS -----
-                    'order_paid_amount'      => $orderPaidAmount,
-                    'deduction_percent'      => 5,
-                    'deduction_amount'       => $deductionAmount,
-                    'refund_amount'          => $refundTotal,
+                    'items' => $items,
+
+                    // General images
+                    'general_image_paths' => $generalImageUrls,
+                    'general_images'      => $generalImageUrls,
+                    'general_image_urls'  => $generalImageUrls,
+
+                    'items_count' => collect($items)->sum('quantity'),
+
+                    // SIMPLE REFUND FIELDS
+                    'order_paid_amount' => $orderPaidAmount,
+                    'deduction_percent' => 5,
+                    'deduction_amount'  => $deductionAmount,
+                    'refund_amount'     => $refundTotal,
 
                     'refund_status'          => $return->refund_status,
                     'refund_approval_status' => $return->refund_approval_status,
                     'refund_transaction_id'  => $return->refund_transaction_id,
                     'refund_processed_at'    => optional($return->refund_processed_at)->toDateTimeString(),
 
-                    'can_approve'            => $return->canApprove(),
-                    'can_reject'             => $return->canReject(),
+                    'can_approve' => $return->canApprove(),
+                    'can_reject'  => $return->canReject(),
 
-                    'approved_at'            => optional($return->approved_at)->toDateTimeString(),
-                    'received_at'            => optional($return->received_at)->toDateTimeString(),
-                    'completed_at'           => optional($return->completed_at)->toDateTimeString(),
-                    'created_at'             => $return->created_at->toDateTimeString(),
-                    'updated_at'             => $return->updated_at->toDateTimeString(),
+                    'approved_at'  => optional($return->approved_at)->toDateTimeString(),
+                    'received_at'  => optional($return->received_at)->toDateTimeString(),
+                    'completed_at' => optional($return->completed_at)->toDateTimeString(),
+                    'created_at'   => $return->created_at->toDateTimeString(),
+                    'updated_at'   => $return->updated_at->toDateTimeString(),
 
-                    'order_lines_timeline'   => $linesTimeline,
+                    'order_lines_timeline' => $linesTimeline,
 
-                    'refund_info'            => $refund ? [
-                        'id'                => $refund->id,
-                        'amount'            => (float) $refund->amount,
-                        'status'            => $refund->status,
-                        'gateway_reference' => $refund->gateway_reference,
-                        'refund_method'     => $refund->refund_method,
+                    'refund_info' => $refund ? [
+                        'id'                 => $refund->id,
+                        'amount'             => (float) $refund->amount,
+                        'status'             => $refund->status,
+                        'gateway_reference'  => $refund->gateway_reference,
+                        'refund_method'      => $refund->refund_method,
                         'deduction_breakdown' => $refund->deduction_breakdown ?? null,
-                        'notes'             => $refund->notes,
-                        'approved_by'       => $refund->approved_by,
-                        'completed_at'      => optional($refund->completed_at)->toDateTimeString(),
-                        'created_at'        => $refund->created_at->toDateTimeString(),
+                        'notes'              => $refund->notes,
+                        'approved_by'        => $refund->approved_by,
+                        'completed_at'       => optional($refund->completed_at)->toDateTimeString(),
+                        'created_at'         => $refund->created_at->toDateTimeString(),
                     ] : null,
                 ];
             }),
         ];
     }
+
+
+
+
+    // public function getReturnForAdmin(int $returnId): array
+    // {
+    //     $return = OrderReturn::with([
+    //         'order',
+    //         'user',
+    //         'order.lines.product',
+    //         'order.lines.variant',
+    //         'refund',
+    //     ])->findOrFail($returnId);
+
+    //     $refund = $return->refund;
+
+    //     // ----- Decode items JSON safely -----
+    //     $items = $return->items;
+    //     if (is_string($items)) {
+    //         $items = json_decode($items, true) ?: [];
+    //     }
+    //     if (!is_array($items)) {
+    //         $items = [];
+    //     }
+
+    //     $itemLineIds = collect($items)
+    //         ->pluck('order_line_id')
+    //         ->filter()
+    //         ->unique()
+    //         ->values()
+    //         ->all();
+
+    //     if (empty($itemLineIds) && $return->order_line_id) {
+    //         $itemLineIds = [$return->order_line_id];
+    //     }
+
+    //     // ----- SIMPLE FLAT 5% DEDUCTION -----
+    //     $orderPaidAmount = (float) $return->refund_subtotal;
+    //     $deductionAmount = round($orderPaidAmount * 0.05, 2);
+    //     $refundTotal     = round($orderPaidAmount - $deductionAmount, 2);
+
+    //     /* Timeline — ONLY returned order_lines */
+    //     $linesTimeline = [];
+
+    //     if ($return->order && $return->order->lines) {
+    //         $returnedLines = $return->order->lines->whereIn('id', $itemLineIds);
+
+    //         foreach ($returnedLines as $line) {
+    //             $matchedItem = collect($items)->firstWhere('order_line_id', $line->id);
+
+    //             $linesTimeline[] = [
+    //                 'line_id'         => $line->id,
+    //                 'item_reference'  => $line->item_reference_id,
+    //                 'product_id'      => $line->product_id,
+    //                 'product'         => $line->product ? [
+    //                     'id'   => $line->product->id,
+    //                     'name' => $line->product->name,
+    //                 ] : null,
+    //                 'variant_id'      => $line->variant_id,
+    //                 'variant'         => $line->variant ? [
+    //                     'id'   => $line->variant->id,
+    //                     'name' => $line->variant->name ?? null,
+    //                 ] : null,
+    //                 'quantity'        => $line->quantity,
+    //                 'returned_qty'    => $line->returned_quantity,
+    //                 'unit_price'      => (float) $line->unit_price,
+    //                 'line_total'      => (float) $line->line_total,
+    //                 'delivery_status' => $line->delivery_status,
+    //                 'return_status'   => $line->return_status,
+    //                 'timeline'        => $this->buildOrderLineTimeline($line),
+
+    //                 'return_item'     => $matchedItem ? [
+    //                     'product_name'  => $matchedItem['product_name']  ?? null,
+    //                     'quantity'      => $matchedItem['quantity']      ?? null,
+    //                     'unit_price'    => $matchedItem['unit_price']    ?? null,
+    //                     'amount_paid'   => $matchedItem['amount_paid']   ?? null,
+    //                     'reason'        => $matchedItem['reason']        ?? null,
+    //                     'image_paths'   => $matchedItem['image_paths']   ?? [],
+    //                     'return_status' => $matchedItem['return_status'] ?? null,
+    //                 ] : null,
+    //             ];
+    //         }
+    //     }
+
+    //     return [
+    //         'id'              => $return->id,
+    //         'type'            => $return->type,
+    //         'return_method'   => $return->return_method,
+    //         'refunded_amount' => $refund ? (float) $refund->amount : null,
+    //         'tracking_id'     => $return->tracking_id,
+    //         'courier'         => $return->courier,
+
+    //         'order' => $return->order ? [
+    //             'id'              => $return->order->id,
+    //             'order_reference' => $return->order->order_reference,
+    //             'status'          => $return->order->status,
+    //             'return_status'   => $return->order->return_status,
+    //             'payment_gateway' => $return->order->payment_gateway,
+    //             'delivered_at'    => $return->order->delivered_at?->toDateTimeString(),
+    //         ] : null,
+
+    //         'user' => $return->user ? [
+    //             'id'           => $return->user->id,
+    //             'name'         => $return->user->full_name,
+    //             'email'        => $return->user->email,
+    //             'account_type' => $return->user->account_type,
+    //             'phone'        => $return->user->phone ?? null,
+    //         ] : null,
+
+    //         'status' => $return->status,
+    //         'reason' => $return->reason,
+
+    //         'items'                => $return->return_items_with_details,
+    //         'order_lines_timeline' => $linesTimeline,
+    //         'return_items_json'    => $items,
+
+    //         // ----- SIMPLE REFUND DETAILS -----
+    //         'refund_details' => [
+    //             'method'            => $return->return_method ?? null,
+    //             'order_paid_amount' => $orderPaidAmount,
+    //             'deduction_percent' => 5,
+    //             'deduction_amount'  => $deductionAmount,
+    //             'total'             => $refundTotal,
+    //         ],
+
+    //         'admin_notes'      => $return->admin_notes,
+    //         'rejection_reason' => $return->rejection_reason,
+
+    //         'created_at'   => $return->created_at->toDateTimeString(),
+    //         'updated_at'   => $return->updated_at->toDateTimeString(),
+    //         'approved_at'  => $return->approved_at?->toDateTimeString(),
+    //         'received_at'  => $return->received_at?->toDateTimeString(),
+    //         'completed_at' => $return->completed_at?->toDateTimeString(),
+
+    //         'can_approve'       => $return->canApprove(),
+    //         'can_reject'        => $return->canReject(),
+    //         'can_mark_received' => $return->canMarkReceived(),
+    //         'can_complete'      => $return->canComplete(),
+
+    //         'resolution' => $return->resolution,
+
+    //         'refund_info' => $refund ? [
+    //             'id'                => $refund->id,
+    //             'amount'            => (float) $refund->amount,
+    //             'status'            => $refund->status,
+    //             'gateway_reference' => $refund->gateway_reference,
+    //             'refund_method'     => $refund->refund_method,
+    //             'notes'             => $refund->notes,
+    //             'approved_by'       => $refund->approved_by,
+    //             'failure_reason'    => $refund->failure_reason,
+    //             'completed_at'      => optional($refund->completed_at)->toDateTimeString(),
+    //             'created_at'        => $refund->created_at->toDateTimeString(),
+    //         ] : null,
+    //     ];
+    // }
 
 
     public function getReturnForAdmin(int $returnId): array
@@ -1642,14 +2034,72 @@ class ReturnService
 
         $refund = $return->refund;
 
-        // ----- Decode items JSON safely -----
+        // Decode order items JSON
         $items = $return->items;
+
         if (is_string($items)) {
             $items = json_decode($items, true) ?: [];
         }
+
         if (!is_array($items)) {
             $items = [];
         }
+
+        // Decode general_images JSON
+        $generalImagesData = $return->general_images;
+
+        if (is_string($generalImagesData)) {
+            $generalImagesData = json_decode($generalImagesData, true) ?: [];
+        }
+
+        if (!is_array($generalImagesData)) {
+            $generalImagesData = [];
+        }
+
+        // Request item details are stored inside general_images.items
+        $requestItems = $generalImagesData['items'] ?? [];
+
+        if (!is_array($requestItems)) {
+            $requestItems = [];
+        }
+
+        // Merge reason and image_paths with actual order items
+        foreach ($items as $index => &$item) {
+            $requestItem = $requestItems[$index] ?? [];
+
+            $item['reason'] = $requestItem['reason'] ?? null;
+
+            $imagePaths = $requestItem['image_paths'] ?? [];
+
+            if (!is_array($imagePaths)) {
+                $imagePaths = [];
+            }
+
+            $item['image_paths'] = array_map(function ($path) {
+                if (filter_var($path, FILTER_VALIDATE_URL)) {
+                    return $path;
+                }
+
+                return asset('storage/' . ltrim($path, '/'));
+            }, $imagePaths);
+        }
+
+        unset($item);
+
+        // General images only
+        $generalImagePaths = $generalImagesData['general_image_paths'] ?? [];
+
+        if (!is_array($generalImagePaths)) {
+            $generalImagePaths = [];
+        }
+
+        $generalImageUrls = array_map(function ($path) {
+            if (filter_var($path, FILTER_VALIDATE_URL)) {
+                return $path;
+            }
+
+            return asset('storage/' . ltrim($path, '/'));
+        }, $generalImagePaths);
 
         $itemLineIds = collect($items)
             ->pluck('order_line_id')
@@ -1662,12 +2112,12 @@ class ReturnService
             $itemLineIds = [$return->order_line_id];
         }
 
-        // ----- SIMPLE FLAT 5% DEDUCTION -----
+        // SIMPLE FLAT 5% DEDUCTION
         $orderPaidAmount = (float) $return->refund_subtotal;
         $deductionAmount = round($orderPaidAmount * 0.05, 2);
-        $refundTotal     = round($orderPaidAmount - $deductionAmount, 2);
+        $refundTotal = round($orderPaidAmount - $deductionAmount, 2);
 
-        /* Timeline — ONLY returned order_lines */
+        // Timeline — ONLY returned order_lines
         $linesTimeline = [];
 
         if ($return->order && $return->order->lines) {
@@ -1697,13 +2147,13 @@ class ReturnService
                     'return_status'   => $line->return_status,
                     'timeline'        => $this->buildOrderLineTimeline($line),
 
-                    'return_item'     => $matchedItem ? [
-                        'product_name'  => $matchedItem['product_name']  ?? null,
-                        'quantity'      => $matchedItem['quantity']      ?? null,
-                        'unit_price'    => $matchedItem['unit_price']    ?? null,
-                        'amount_paid'   => $matchedItem['amount_paid']   ?? null,
-                        'reason'        => $matchedItem['reason']        ?? null,
-                        'image_paths'   => $matchedItem['image_paths']   ?? [],
+                    'return_item' => $matchedItem ? [
+                        'product_name'  => $matchedItem['product_name'] ?? null,
+                        'quantity'      => $matchedItem['quantity'] ?? null,
+                        'unit_price'    => $matchedItem['unit_price'] ?? null,
+                        'amount_paid'   => $matchedItem['amount_paid'] ?? null,
+                        'reason'        => $matchedItem['reason'] ?? null,
+                        'image_paths'   => $matchedItem['image_paths'] ?? [],
                         'return_status' => $matchedItem['return_status'] ?? null,
                     ] : null,
                 ];
@@ -1738,11 +2188,16 @@ class ReturnService
             'status' => $return->status,
             'reason' => $return->reason,
 
-            'items'                => $return->return_items_with_details,
+            'items'                => $items,
             'order_lines_timeline' => $linesTimeline,
             'return_items_json'    => $items,
 
-            // ----- SIMPLE REFUND DETAILS -----
+            // General images
+            'general_image_paths'  => $generalImageUrls,
+            'general_images'       => $generalImageUrls,
+            'general_image_urls'   => $generalImageUrls,
+
+            // SIMPLE REFUND DETAILS
             'refund_details' => [
                 'method'            => $return->return_method ?? null,
                 'order_paid_amount' => $orderPaidAmount,
@@ -1781,6 +2236,8 @@ class ReturnService
             ] : null,
         ];
     }
+
+
 
 
     protected function resolveDeliveryStatus(string $type, string $stage): string
