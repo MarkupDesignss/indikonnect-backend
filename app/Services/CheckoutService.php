@@ -5687,7 +5687,7 @@ public function saveValidatedIgniteAllocation(
     }
 
     // ============================================================
-    // 7. VALIDATE CV ALLOCATION USING IGNITE SDK RULES
+    // 7. VALIDATE CV ALLOCATION AS PER IGNITE SDK RULES
     // ============================================================
 
     $toMap = static function (array $rows): array {
@@ -5712,7 +5712,9 @@ public function saveValidatedIgniteAllocation(
     $summary = $plan['summary'] ?? [];
     $nodes = $summary['nodes'] ?? [];
 
-    $qualifyCv = (float) ($summary['qualify_cv'] ?? 0);
+    $qualifyCv = (float) (
+        $summary['qualify_cv'] ?? 0
+    );
 
     if (
         $qualifyCv <= 0 ||
@@ -5727,21 +5729,24 @@ public function saveValidatedIgniteAllocation(
     $ba002 = 'ba:' . strtoupper($nodes['002']['ba_id']);
     $ba003 = 'ba:' . strtoupper($nodes['003']['ba_id']);
 
-    $existing001 = (float) ($nodes['001']['cv_allocated'] ?? 0);
-    $existing002 = (float) ($nodes['002']['cv_allocated'] ?? 0);
-    $existing003 = (float) ($nodes['003']['cv_allocated'] ?? 0);
+    $existing001 = (float) (
+        $nodes['001']['cv_allocated'] ?? 0
+    );
+
+    $existing002 = (float) (
+        $nodes['002']['cv_allocated'] ?? 0
+    );
+
+    $existing003 = (float) (
+        $nodes['003']['cv_allocated'] ?? 0
+    );
 
     $selected001 = (float) ($selectedMap[$ba001] ?? 0);
     $selected002 = (float) ($selectedMap[$ba002] ?? 0);
     $selected003 = (float) ($selectedMap[$ba003] ?? 0);
 
     // ------------------------------------------------------------
-    // 7.1 TC-001 QUALIFICATION
-    //
-    // Ignite SDK:
-    // TC-001 must receive exactly its qualification gap,
-    // or the entire order CV when insufficient.
-    // Qualified TC-001 must receive no additional CV.
+    // 7.1 VALIDATE TC-001 QUALIFICATION
     // ------------------------------------------------------------
 
     $is001Qualified = !empty(
@@ -5784,7 +5789,7 @@ public function saveValidatedIgniteAllocation(
 
         if (!in_array($target, $allowedTargets, true)) {
 
-            Log::warning('Ignite invalid CV allocation target', [
+            Log::warning('Ignite invalid allocation target', [
                 'order_id' => $order->id,
                 'target' => $target,
                 'cv' => $cv,
@@ -5799,8 +5804,10 @@ public function saveValidatedIgniteAllocation(
     // ------------------------------------------------------------
     // 7.3 PROTECT FIXED ALLOCATION TARGETS
     //
-    // Allow redistribution between TC-002 and TC-003.
-    // Keep TC-001, Extra TCs and other targets unchanged.
+    // Manual redistribution is allowed between TC-002
+    // and TC-003 only.
+    //
+    // TC-001 and Extra TC allocations remain fixed.
     // ------------------------------------------------------------
 
     $editableTargets = [$ba002, $ba003];
@@ -5821,7 +5828,7 @@ public function saveValidatedIgniteAllocation(
 
         if ($selectedCv !== $expectedCv) {
 
-            Log::warning('Ignite fixed CV allocation changed', [
+            Log::warning('Ignite fixed allocation changed', [
                 'order_id' => $order->id,
                 'target' => $target,
                 'expected_cv' => $expectedCv,
@@ -5853,7 +5860,7 @@ public function saveValidatedIgniteAllocation(
     }
 
     // ------------------------------------------------------------
-    // 7.5 VALIDATE ORIGINAL TC QUALIFICATION
+    // 7.5 PROTECT ORIGINAL TC QUALIFICATION
     // ------------------------------------------------------------
 
     $required002 = max(
@@ -5887,8 +5894,8 @@ public function saveValidatedIgniteAllocation(
 
     } else {
 
-        // Insufficient CV to qualify both original nodes.
-        // Preserve existing planner qualification priority.
+        // Preserve planner priority when available CV
+        // is insufficient to qualify both original TCs.
 
         if (
             $selected002 !==
@@ -5903,7 +5910,7 @@ public function saveValidatedIgniteAllocation(
     }
 
     // ------------------------------------------------------------
-    // 7.6 ORIGINAL TCS MUST QUALIFY BEFORE EXTRA TCS
+    // 7.6 ORIGINAL TCS BEFORE EXTRA TCS OR LATER NODES
     // ------------------------------------------------------------
 
     $hasLaterAllocation = false;
@@ -5975,8 +5982,32 @@ public function saveValidatedIgniteAllocation(
         $fail('Invalid Extra TC entitlement.');
     }
 
+    // Validate Extra TC allocation indexes.
+
+    foreach ($selected['allocations'] as $allocation) {
+
+        if (!isset($allocation['extra_tc'])) {
+            continue;
+        }
+
+        $extraTcIndex = (int) $allocation['extra_tc'];
+
+        if (
+            $extraTcIndex < 0 ||
+            $extraTcIndex >= $selectedExtraTcCount
+        ) {
+            $fail('Invalid Extra TC allocation index.');
+        }
+    }
+
     // ============================================================
-    // 9. VALIDATE EXTRA TC PLACEMENT PARENTS
+    // 9. VALIDATE EXTRA TC PLACEMENT USING IGNITE SDK
+    //
+    // IMPORTANT:
+    // Do not reject placements based on parent level.
+    //
+    // far_left_id  = null means left leg is empty.
+    // far_right_id = null means right leg is empty.
     // ============================================================
 
     if (!empty($selected['extra_tcs'])) {
@@ -5985,15 +6016,24 @@ public function saveValidatedIgniteAllocation(
             \App\Sdks\Partner\IgniteClient::class
         );
 
+        $mainBaId = $plan['main_ba_id'];
+
         $treeRes = $ignite->binaryTree(
-            $plan['main_ba_id'],
-            3
+            $mainBaId,
+            5
         );
 
         if (
             ($treeRes['code'] ?? null) !==
             \App\Sdks\Partner\ResultCode::OK->value
         ) {
+
+            Log::warning('Ignite binary network fetch failed', [
+                'order_id' => $order->id,
+                'main_ba_id' => $mainBaId,
+                'response_code' => $treeRes['code'] ?? null,
+            ]);
+
             $fail('Unable to verify placement network.');
         }
 
@@ -6001,64 +6041,205 @@ public function saveValidatedIgniteAllocation(
             $treeRes['data']['rows'] ?? []
         );
 
+        if ($rows->isEmpty()) {
+            $fail('Ignite placement network is unavailable.');
+        }
+
+        $root = $rows->first(
+            static function ($row) {
+                return isset($row['level']) &&
+                    (int) $row['level'] === 0;
+            }
+        );
+
+        if (!$root || empty($root['member_id'])) {
+            $fail('Unable to verify the buyer binary network.');
+        }
+
+        $rootMemberId = (int) $root['member_id'];
+
         $verifiedPlacements = [];
         $usedSlots = [];
 
-        foreach ($selected['extra_tcs'] as $tc) {
+        foreach ($selected['extra_tcs'] as $index => $tc) {
 
-            $parent = !empty($tc['placement_member_id'])
+            // ----------------------------------------------------
+            // 9.1 GET PLACEMENT DETAILS
+            // ----------------------------------------------------
+
+            $placementMemberId = (int) (
+                $tc['placement_member_id'] ?? 0
+            );
+
+            $placementBaId = trim(
+                (string) ($tc['placement_ba_id'] ?? '')
+            );
+
+            $side = (int) ($tc['side'] ?? 0);
+
+            if (!in_array($side, [1, 2], true)) {
+
+                $fail(
+                    "Invalid placement side for Extra TC {$index}."
+                );
+            }
+
+            if (
+                $placementMemberId <= 0 &&
+                $placementBaId === ''
+            ) {
+
+                $fail(
+                    "Placement parent is required for Extra TC {$index}."
+                );
+            }
+
+            // ----------------------------------------------------
+            // 9.2 VERIFY PARENT IN BUYER'S BINARY NETWORK
+            // ----------------------------------------------------
+
+            $parent = $placementMemberId > 0
                 ? $rows->firstWhere(
                     'member_id',
-                    $tc['placement_member_id']
+                    $placementMemberId
                 )
-                : $rows->firstWhere(
-                    'ba_id',
-                    $tc['placement_ba_id']
+                : $rows->first(
+                    static function ($row) use (
+                        $placementBaId
+                    ) {
+                        return strcasecmp(
+                            (string) ($row['ba_id'] ?? ''),
+                            $placementBaId
+                        ) === 0;
+                    }
                 );
 
             if (!$parent || empty($parent['member_id'])) {
 
-                Log::warning('Ignite invalid placement parent', [
+                Log::warning('Ignite placement parent not found', [
                     'order_id' => $order->id,
-                    'main_ba_id' => $plan['main_ba_id'],
-                    'placement' => $tc,
+                    'main_ba_id' => $mainBaId,
+                    'extra_tc_index' => $index,
+                    'placement_member_id' => $placementMemberId,
+                    'placement_ba_id' => $placementBaId,
+                    'side' => $side,
                 ]);
 
                 $fail(
-                    'Placement parent is outside the verified binary network.'
+                    'Selected placement parent is outside the verified binary network.'
                 );
             }
 
-            // If frontend sends both identifiers,
-            // ensure they identify the same parent.
+            $parentId = (int) $parent['member_id'];
+
+            $parentBaId = trim(
+                (string) ($parent['ba_id'] ?? '')
+            );
+
+            // ----------------------------------------------------
+            // 9.3 VALIDATE PARENT IDENTIFIERS
+            // ----------------------------------------------------
 
             if (
-                !empty($tc['placement_ba_id']) &&
-                strtoupper($tc['placement_ba_id']) !==
-                strtoupper((string) ($parent['ba_id'] ?? ''))
+                $placementBaId !== '' &&
+                strcasecmp(
+                    $placementBaId,
+                    $parentBaId
+                ) !== 0
             ) {
+
                 $fail(
                     'Placement member ID and BA ID do not match.'
                 );
             }
 
-            $parentId = (int) $parent['member_id'];
-            $side = (int) $tc['side'];
+            // The buyer's main TC has reserved original TC sides.
 
-            if (!in_array($side, [1, 2], true)) {
-                $fail('Invalid placement side.');
+            if ($parentId === $rootMemberId) {
+
+                $fail(
+                    'Main tracking centre cannot be used as an Extra TC placement parent.'
+                );
             }
+
+            // ----------------------------------------------------
+            // 9.4 PREVENT DUPLICATE PLACEMENT SLOTS
+            // ----------------------------------------------------
 
             $slotKey = "{$parentId}:{$side}";
 
             if (isset($usedSlots[$slotKey])) {
-                $fail('Duplicate placement slot.');
+
+                Log::warning('Ignite duplicate placement slot', [
+                    'order_id' => $order->id,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBaId,
+                    'side' => $side,
+                    'extra_tc_index' => $index,
+                ]);
+
+                $fail(
+                    'Duplicate placement slot. Please select a different placement.'
+                );
             }
 
-            // Verify whether a direct child occupies this side.
+            // ----------------------------------------------------
+            // 9.5 VERIFY SLOT USING SDK FAR-END FIELDS
+            //
+            // side 1 = Left
+            // side 2 = Right
+            //
+            // No parent-level restriction is required.
+            // ----------------------------------------------------
+
+            $slotField = $side === 1
+                ? 'far_left_id'
+                : 'far_right_id';
+
+            if (!array_key_exists($slotField, $parent)) {
+
+                Log::warning('Ignite placement field missing', [
+                    'order_id' => $order->id,
+                    'main_ba_id' => $mainBaId,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBaId,
+                    'parent_level' => $parent['level'] ?? null,
+                    'required_field' => $slotField,
+                ]);
+
+                $fail(
+                    'Unable to verify selected placement availability.'
+                );
+            }
+
+            $farEndId = $parent[$slotField];
+
+            if ($farEndId !== null) {
+
+                Log::warning('Ignite placement slot occupied', [
+                    'order_id' => $order->id,
+                    'main_ba_id' => $mainBaId,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBaId,
+                    'parent_level' => $parent['level'] ?? null,
+                    'side' => $side,
+                    'far_end_id' => $farEndId,
+                ]);
+
+                $fail(
+                    'Selected placement slot is occupied. Please refresh checkout summary.'
+                );
+            }
+
+            // ----------------------------------------------------
+            // 9.6 ADDITIONAL DIRECT CHILD CONSISTENCY CHECK
+            // ----------------------------------------------------
 
             $occupied = $rows->contains(
-                static function ($row) use ($parentId, $side) {
+                static function ($row) use (
+                    $parentId,
+                    $side
+                ) {
 
                     return
                         (int) ($row['binary_parent_id'] ?? 0)
@@ -6071,50 +6252,43 @@ public function saveValidatedIgniteAllocation(
 
             if ($occupied) {
 
-                Log::warning('Ignite placement slot occupied', [
+                Log::warning('Ignite direct placement occupied', [
                     'order_id' => $order->id,
                     'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBaId,
                     'side' => $side,
                 ]);
 
-                $fail('Selected placement slot is occupied.');
-            }
-
-            // A depth-three boundary cannot prove
-            // that the selected placement slot is free.
-
-            if (
-                !isset($parent['level']) ||
-                (int) $parent['level'] >= 3
-            ) {
                 $fail(
-                    'Placement slot requires further network verification.'
+                    'Selected placement slot is occupied. Please refresh checkout summary.'
                 );
             }
 
-            // Main account sides are reserved for original TCs.
-
-            if (
-                (int) $parent['level'] === 0 ||
-                str_ends_with(
-                    strtoupper((string) ($parent['ba_id'] ?? '')),
-                    '-001'
-                )
-            ) {
-                $fail(
-                    'A main tracking centre cannot be selected as an Extra TC placement parent.'
-                );
-            }
+            // ----------------------------------------------------
+            // 9.7 PREPARE SDK COMPATIBLE PLACEMENT
+            //
+            // Ignite SDK accepts exactly one placement
+            // identifier: member ID OR BA ID.
+            // ----------------------------------------------------
 
             $usedSlots[$slotKey] = true;
-
-            // Ignite SDK requires exactly one placement identifier.
-            // Send member_id only after verification.
 
             $verifiedPlacements[] = [
                 'placement_member_id' => $parentId,
                 'side' => $side,
             ];
+
+            Log::info('Ignite placement slot verified', [
+                'order_id' => $order->id,
+                'main_ba_id' => $mainBaId,
+                'extra_tc_index' => $index,
+                'placement_member_id' => $parentId,
+                'placement_ba_id' => $parentBaId,
+                'parent_level' => $parent['level'] ?? null,
+                'side' => $side,
+                'slot_field' => $slotField,
+                'slot_available' => true,
+            ]);
         }
 
         $selected['extra_tcs'] = $verifiedPlacements;
