@@ -51,37 +51,7 @@ class CartController extends Controller
      * Get or create cart for the authenticated user
      */
 
-    // protected function getCart(Request $request)
-    // {
-    //     $user = auth('sanctum')->user();
 
-    //     if (!$user) {
-    //         abort(response()->json([
-    //             'message' => 'Unauthenticated. Please login to use the cart.'
-    //         ], 401));
-    //     }
-
-    //     $relations = [
-    //         'items.product.primaryImage',
-    //         'items.product.images',
-    //         'items.product.category:id,title,slug',
-    //         'items.product.subcategory:id,category_id,name,slug',
-    //         'items.product.brand:id,category_id,title',
-    //         'items.product.taxCategory',
-    //         'items.variant.images',
-    //     ];
-
-    //     $cart = Cart::with($relations)
-    //         ->where('user_id', $user->id)
-    //         ->first();
-
-    //     if (!$cart) {
-    //         $cart = Cart::create(['user_id' => $user->id]);
-    //         $cart->load($relations);
-    //     }
-
-    //     return $cart;
-    // }
     protected function getCart(Request $request)
     {
         $user = auth('sanctum')->user();
@@ -102,20 +72,11 @@ class CartController extends Controller
             'items.variant.images',
         ];
 
-        $cart = Cart::with($relations)
-            ->where('user_id', $user->id)
-            ->first();
+        $cart = Cart::firstOrCreate([
+            'user_id' => $user->id,
+        ]);
 
-        if (!$cart) {
-            $cart = Cart::create([
-                'user_id' => $user->id
-            ]);
-
-            // Add mandatory products only when cart is created for the first time.
-            $this->ensureMandatoryProductsInCart($cart);
-
-            $cart->load($relations);
-        }
+        $cart->load($relations);
 
         return $cart;
     }
@@ -124,35 +85,6 @@ class CartController extends Controller
      * Get cart items with dynamic pricing
      */
 
-    // public function index(Request $request)
-    // {
-    //     $cart = $this->getCart($request);
-    //     $user = auth('sanctum')->user();
-
-    //     //  ADD: mandatory products sync karo (add/remove)
-    //     $this->ensureMandatoryProductsInCart($cart);
-
-    //     // Reload items (kyunki ensure ne add/remove kiya ho sakta hai)
-    //     $cart->load([
-    //         'items.product.taxCategory',
-    //         'items.product.images',
-    //         'items.product.primaryImage',
-    //         'items.variant.images',
-    //     ]);
-
-    //     $cartProducts = $cart->items
-    //         ->pluck('product')
-    //         ->filter()
-    //         ->unique('id')
-    //         ->values();
-
-    //     $comboChildren = $this->buildComboChildrenMap($cartProducts);
-
-    //     return response()->json([
-    //         'data'      => $this->formatCart($cart, $user, $comboChildren),
-    //         'user_type' => $this->getUserType(),
-    //     ]);
-    // }
 
     public function index(Request $request)
     {
@@ -202,9 +134,43 @@ class CartController extends Controller
      * Has this user already purchased the mandatory product(s)?
      * "Purchased" = paid/confirmed order, non-cancelled line.
      */
-    protected function hasUserPurchasedMandatoryProduct(int $userId, array $mandatoryProductIds): bool
-    {
-        $ids = array_filter(array_map('intval', (array) $mandatoryProductIds));
+    // protected function hasUserPurchasedMandatoryProduct(int $userId, array $mandatoryProductIds): bool
+    // {
+    //     $ids = array_filter(array_map('intval', (array) $mandatoryProductIds));
+
+    //     if (empty($ids)) {
+    //         return false;
+    //     }
+
+    //     return \App\Models\OrderLine::query()
+    //         ->whereIn('product_id', $ids)
+    //         ->whereHas('order', function ($q) use ($userId) {
+    //             $q->where('user_id', $userId)
+    //                 ->where(function ($inner) {
+    //                     $inner->where('amount_paid', '>', 0)
+    //                         ->orWhereIn('status', [
+    //                             'confirmed',
+    //                             'processing',
+    //                             'dispatched',
+    //                             'shipped',
+    //                             'delivered',
+    //                         ]);
+    //                 });
+    //         })
+    //         ->whereNotIn('delivery_status', [
+    //             'cancelled',
+    //             'cancel_pending',
+    //             'cancel_rejected',
+    //             'returned',
+    //             'refunded',
+    //         ])
+    //         ->exists();
+    // }
+    protected function hasUserPurchasedMandatoryProduct(
+        int $userId,
+        array $mandatoryProductIds
+    ): bool {
+        $ids = array_filter(array_map('intval', $mandatoryProductIds));
 
         if (empty($ids)) {
             return false;
@@ -213,110 +179,17 @@ class CartController extends Controller
         return \App\Models\OrderLine::query()
             ->whereIn('product_id', $ids)
             ->whereHas('order', function ($q) use ($userId) {
-                $q->where('user_id', $userId)
-                    ->where(function ($inner) {
-                        $inner->where('amount_paid', '>', 0)
-                            ->orWhereIn('status', [
-                                'confirmed',
-                                'processing',
-                                'dispatched',
-                                'shipped',
-                                'delivered',
-                            ]);
-                    });
+                $q->where('user_id', $userId);
             })
             ->whereNotIn('delivery_status', [
-                'cancelled',
-                'cancel_pending',
-                'cancel_rejected',
-                'returned',
-                'refunded',
+                'pending',
+                'failed',
+                'payment_failed',
             ])
             ->exists();
     }
 
 
-
-    // protected function ensureMandatoryProductsInCart(Cart $cart): void
-    // {
-    //     $user = auth('sanctum')->user();
-
-    //     if (!$user) {
-    //         return;
-    //     }
-
-    //     $mandatoryProducts = Product::where('is_mandatory', true)->get();
-
-    //     if ($mandatoryProducts->isEmpty()) {
-    //         return;
-    //     }
-
-    //     $mandatoryProductIds = $mandatoryProducts->pluck('id')->toArray();
-
-    //     // If user has purchased any mandatory product, do not auto-add again.
-    //     $alreadyPurchased = $this->hasUserPurchasedMandatoryProduct(
-    //         (int) $user->id,
-    //         $mandatoryProductIds
-    //     );
-
-    //     if ($alreadyPurchased) {
-    //         return;
-    //     }
-
-    //     $existingMandatoryIds = CartItem::where('cart_id', $cart->id)
-    //         ->whereIn('product_id', $mandatoryProductIds)
-    //         ->whereNull('variant_id')
-    //         ->pluck('product_id')
-    //         ->toArray();
-
-    //     foreach ($mandatoryProducts as $product) {
-    //         if (in_array($product->id, $existingMandatoryIds)) {
-    //             continue;
-    //         }
-
-    //         CartItem::create([
-    //             'cart_id'         => $cart->id,
-    //             'product_id'      => $product->id,
-    //             'variant_id'      => null,
-    //             'quantity'        => 1,
-    //             'unit_price'      => 0,
-    //             'shipping_charge' => $product->shipping_charge ?? 0,
-    //         ]);
-    //     }
-    // }
-
-    protected function ensureMandatoryProductsInCart(Cart $cart): void
-    {
-        $user = auth('sanctum')->user();
-        if (!$user) return;
-
-        // Only first-time users (no orders yet)
-        if (Order::where('user_id', $user->id)->exists()) {
-            return;
-        }
-
-        $mandatoryProducts = Product::where('is_mandatory', true)->get();
-        if ($mandatoryProducts->isEmpty()) return;
-
-        $existingIds = CartItem::where('cart_id', $cart->id)
-            ->whereIn('product_id', $mandatoryProducts->pluck('id'))
-            ->whereNull('variant_id')
-            ->pluck('product_id')
-            ->toArray();
-
-        foreach ($mandatoryProducts as $product) {
-            if (in_array($product->id, $existingIds)) continue;
-
-            CartItem::create([
-                'cart_id'         => $cart->id,
-                'product_id'      => $product->id,
-                'variant_id'      => null,
-                'quantity'        => 1,
-                'unit_price'      => 0,
-                'shipping_charge' => $product->shipping_charge ?? 0,
-            ]);
-        }
-    }
 
 
 
@@ -396,38 +269,6 @@ class CartController extends Controller
                 ]);
             }
 
-            // ---------- Auto add mandatory products (first-time users) ----------
-            // if ($user) {
-            //     $hasOrdered = Order::where('user_id', $user->id)->exists();
-
-            //     if (!$hasOrdered) {
-            //         $mandatoryProducts = Product::where('is_mandatory', true)->get();
-
-            //         foreach ($mandatoryProducts as $mandatoryProduct) {
-            //             $exists = CartItem::where('cart_id', $cart->id)
-            //                 ->where('product_id', $mandatoryProduct->id)
-            //                 ->whereNull('variant_id')
-            //                 ->exists();
-
-            //             if ($exists) {
-            //                 continue;
-            //             }
-
-            //             CartItem::create([
-            //                 'cart_id'         => $cart->id,
-            //                 'product_id'      => $mandatoryProduct->id,
-            //                 'variant_id'      => null,
-            //                 'quantity'        => 1,
-            //                 'unit_price'      => 0,
-            //                 'shipping_charge' => $mandatoryProduct->shipping_charge ?? 0,
-            //             ]);
-            //         }
-            //     }
-            // }
-            // ---------- Auto add mandatory products (first-time users) ----------
-            // if ($user) {
-            //     $this->ensureMandatoryProductsInCart($cart);
-            // }
 
             // ---------- Remove from wishlist ----------
             if ($fromWishlist && $user) {
@@ -440,8 +281,13 @@ class CartController extends Controller
                     })
                     ->delete();
             }
+            if (!$product->is_mandatory) {
+                $this->ensureMandatoryProductsForNewUser($cart, $product);
+            }
+
 
             DB::commit();
+
 
             $cart->load([
                 'items.product.taxCategory',
@@ -468,96 +314,68 @@ class CartController extends Controller
      * Add item to cart (supports both product and variant)
      */
 
+    /**
+     * Add mandatory products to cart ONLY IF:
+     * - User has never placed any order
+     * - Cart currently does NOT contain the mandatory product(s)
+     * - The product being added is NOT itself a mandatory product (to avoid loops)
+     * - Mandatory product hasn't already been purchased (extra safety)
+     */
+    protected function ensureMandatoryProductsForNewUser(
+        Cart $cart,
+        ?Product $addedProduct = null
+    ): void {
+        $user = auth('sanctum')->user();
+
+        if (!$user || !$addedProduct || $addedProduct->is_mandatory) {
+            return;
+        }
+
+        // Get all mandatory products
+        $mandatoryProducts = Product::where('is_mandatory', true)->get();
+
+        if ($mandatoryProducts->isEmpty()) {
+            return;
+        }
+
+        $mandatoryProductIds = $mandatoryProducts->pluck('id')->toArray();
+
+        // Do not auto-add if the user has already purchased a mandatory product
+        if ($this->hasUserPurchasedMandatoryProduct(
+            $user->id,
+            $mandatoryProductIds
+        )) {
+            return;
+        }
+
+        // Existing mandatory products in cart
+        $existingIds = CartItem::where('cart_id', $cart->id)
+            ->whereIn('product_id', $mandatoryProductIds)
+            ->whereNull('variant_id')
+            ->pluck('product_id')
+            ->toArray();
+
+        foreach ($mandatoryProducts as $mandatory) {
+            if (in_array($mandatory->id, $existingIds)) {
+                continue;
+            }
+
+            CartItem::create([
+                'cart_id'         => $cart->id,
+                'product_id'      => $mandatory->id,
+                'variant_id'      => null,
+                'quantity'        => 1,
+                'unit_price'      => 0,
+                'shipping_charge' => $mandatory->shipping_charge ?? 0,
+            ]);
+        }
+    }
+
 
     /**
      * Update cart item quantity
      */
-    // public function update(Request $request, $itemId)
-    // {
-    //     $validator = Validator::make($request->all(), [
-    //         'quantity' => ['nullable', 'integer', 'min:1'],
-    //         'action' => ['nullable', 'in:increment,decrement,set'],
-    //     ]);
 
-    //     if ($validator->fails()) {
-    //         return response()->json(['errors' => $validator->errors()], 422);
-    //     }
-
-    //     DB::beginTransaction();
-    //     try {
-    //         $cart = $this->getCart($request);
-    //         $cartItem = CartItem::where('cart_id', $cart->id)
-    //             ->where('id', $itemId)
-    //             ->first();
-
-    //         if (!$cartItem) {
-    //             return response()->json(['message' => 'Item not found in cart'], 404);
-    //         }
-
-    //         $action = $request->action ?? 'set';
-    //         $quantity = $request->quantity ?? 1;
-
-    //         switch ($action) {
-    //             case 'increment':
-    //                 $cartItem->quantity += 1;
-    //                 break;
-    //             case 'decrement':
-    //                 $cartItem->quantity -= 1;
-    //                 if ($cartItem->quantity <= 0) {
-    //                     $cartItem->delete();
-    //                     DB::commit();
-    //                     $cart->load(['items.product.images', 'items.variant.images']);
-    //                     $user = auth('sanctum')->user();
-    //                     return response()->json([
-    //                         'message' => 'Item removed from cart',
-    //                         'data' => $this->formatCart($cart, $user),
-    //                         'summary' => $this->getCartSummary($cart, $user),
-    //                         'user_type' => $this->getUserType(),
-    //                     ]);
-    //                 }
-    //                 break;
-    //             case 'set':
-    //                 if ($quantity <= 0) {
-    //                     $cartItem->delete();
-    //                     DB::commit();
-    //                     $cart->load(['items.product.images', 'items.variant.images']);
-    //                     $user = auth('sanctum')->user();
-    //                     return response()->json([
-    //                         'message' => 'Item removed from cart',
-    //                         'data' => $this->formatCart($cart, $user),
-    //                         'summary' => $this->getCartSummary($cart, $user),
-    //                         'user_type' => $this->getUserType(),
-    //                     ]);
-    //                 }
-    //                 $cartItem->quantity = $quantity;
-    //                 break;
-    //             default:
-    //                 return response()->json(['message' => 'Invalid action'], 400);
-    //         }
-
-    //         if (isset($cartItem) && $cartItem->exists) {
-    //             $cartItem->save();
-    //         }
-
-    //         DB::commit();
-
-    //         $cart->load(['items.product.images', 'items.variant.images']);
-    //         $user = auth('sanctum')->user();
-
-    //         return response()->json([
-    //             'message' => 'Cart updated successfully',
-    //             'data' => $this->formatCart($cart, $user),
-    //             'summary' => $this->getCartSummary($cart, $user),
-    //             'user_type' => $this->getUserType(),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         DB::rollBack();
-    //         return response()->json([
-    //             'message' => 'Failed to update cart',
-    //             'error' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
     public function update(Request $request, $itemId)
     {
         $validator = Validator::make($request->all(), [
@@ -655,40 +473,7 @@ class CartController extends Controller
     /**
      * Remove item from cart
      */
-    // public function remove(Request $request, $itemId)
-    // {
-    //     DB::beginTransaction();
-    //     try {
-    //         $cart = $this->getCart($request);
-    //         $cartItem = CartItem::where('cart_id', $cart->id)
-    //             ->where('id', $itemId)
-    //             ->first();
 
-    //         if (!$cartItem) {
-    //             return response()->json(['message' => 'Item not found in cart'], 404);
-    //         }
-
-    //         $cartItem->delete();
-
-    //         DB::commit();
-
-    //         $cart->load(['items.product.images', 'items.variant.images']);
-    //         $user = auth('sanctum')->user();
-
-    //         return response()->json([
-    //             'message' => 'Item removed from cart',
-    //             'data' => $this->formatCart($cart, $user),
-    //             'summary' => $this->getCartSummary($cart, $user),
-    //             'user_type' => $this->getUserType(),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         DB::rollBack();
-    //         return response()->json([
-    //             'message' => 'Failed to remove item from cart',
-    //             'error' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
 
     public function remove(Request $request, $itemId)
     {
@@ -710,93 +495,6 @@ class CartController extends Controller
                     'message' => 'Item not found in cart',
                 ], 404);
             }
-
-            // Check whether user has placed any order
-            // $hasOrdered = $user
-            //     ? Order::where('user_id', $user->id)->exists()
-            //     : true;
-
-            // // Check whether requested item is mandatory
-            // $isMandatoryItem = $cartItem->product
-            //     && (bool) $cartItem->product->is_mandatory;
-
-            // // Apply restriction only for first-time users
-            // if (!$hasOrdered && $isMandatoryItem) {
-
-            //     // Get all other non-mandatory products from cart
-            //     $otherProducts = CartItem::with('product')
-            //         ->where('cart_id', $cart->id)
-            //         ->where('id', '!=', $cartItem->id)
-            //         ->whereHas('product', function ($query) {
-            //             $query->where(function ($q) {
-            //                 $q->where('is_mandatory', false)
-            //                     ->orWhereNull('is_mandatory');
-            //             });
-            //         })
-            //         ->get();
-
-            //     // Block mandatory product removal if other products exist
-            //     if ($otherProducts->isNotEmpty()) {
-
-            //         $productNames = $otherProducts
-            //             ->map(function ($item) {
-            //                 return $item->product->name ?? 'Unknown Product';
-            //             })
-            //             ->unique()
-            //             ->values()
-            //             ->implode(', ');
-
-            //         DB::rollBack();
-
-            //         return response()->json([
-            //             'success' => false,
-            //             'message' => "Please remove {$productNames} first. Mandatory products can only be removed after removing these products.",
-            //         ], 422);
-            //     }
-            // }
-            // Check whether requested item is mandatory
-            // $isMandatoryItem = $cartItem->product
-            //     && (bool) $cartItem->product->is_mandatory;
-
-            // // Restriction only if user has NOT purchased mandatory yet
-            // if ($user && $isMandatoryItem) {
-            //     $mandatoryProducts = Product::where('is_mandatory', true)->get();
-
-            //     $alreadyPurchased = $this->hasUserPurchasedMandatoryProduct(
-            //         (int) $user->id,
-            //         $mandatoryProducts->pluck('id')->toArray()
-            //     );
-
-            //     // Block mandatory removal only if user hasn't purchased it AND
-            //     // other non-mandatory products exist in cart
-            //     if (!$alreadyPurchased) {
-            //         $otherProducts = CartItem::with('product')
-            //             ->where('cart_id', $cart->id)
-            //             ->where('id', '!=', $cartItem->id)
-            //             ->whereHas('product', function ($query) {
-            //                 $query->where(function ($q) {
-            //                     $q->where('is_mandatory', false)
-            //                         ->orWhereNull('is_mandatory');
-            //                 });
-            //             })
-            //             ->get();
-
-            //         if ($otherProducts->isNotEmpty()) {
-            //             $productNames = $otherProducts
-            //                 ->map(fn($item) => $item->product->name ?? 'Unknown Product')
-            //                 ->unique()
-            //                 ->values()
-            //                 ->implode(', ');
-
-            //             DB::rollBack();
-
-            //             return response()->json([
-            //                 'success' => false,
-            //                 'message' => "Please remove {$productNames} first. Mandatory products can only be removed after removing these products.",
-            //             ], 422);
-            //         }
-            //     }
-            // }
 
             // Delete requested cart item
             $deleted = CartItem::where('cart_id', $cart->id)
@@ -845,31 +543,7 @@ class CartController extends Controller
     /**
      * Clear entire cart
      */
-    // public function clear(Request $request)
-    // {
-    //     DB::beginTransaction();
-    //     try {
-    //         $cart = $this->getCart($request);
-    //         $cart->items()->delete();
 
-    //         DB::commit();
-
-    //         $user = auth('sanctum')->user();
-
-    //         return response()->json([
-    //             'message' => 'Cart cleared successfully',
-    //             'data' => $this->formatCart($cart, $user),
-    //             'summary' => $this->getCartSummary($cart, $user),
-    //             'user_type' => $this->getUserType(),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         DB::rollBack();
-    //         return response()->json([
-    //             'message' => 'Failed to clear cart',
-    //             'error' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
 
     public function clear(Request $request)
     {
@@ -926,221 +600,7 @@ class CartController extends Controller
     /**
      * Format cart for response with dynamic pricing
      */
-    // protected function formatCart($cart, $user = null)
-    // {
-    //     $isDistributor = $user && $user->account_type === 'distributor';
 
-    //     $items = $cart->items->map(function ($item) use ($isDistributor) {
-    //         $product = $item->product;
-    //         $variant = $item->variant;
-
-    //         $currentPrice          = 0;
-    //         $variantAttributes     = null;
-    //         $imageUrl              = null;
-    //         $mrp                   = null;
-    //         $discountType          = null;
-    //         $discountValue         = null;
-    //         $discountAmountPerUnit = 0;
-
-    //         // ---------------- variant path ----------------
-    //         if ($variant) {
-    //             $currentPrice = $isDistributor
-    //                 ? ($variant->distributor_price ?? $variant->retail_price)
-    //                 : $variant->retail_price;
-
-    //             $mrp = $isDistributor
-    //                 ? ($variant->distributor_mrp ?? $variant->retail_mrp ?? null)
-    //                 : ($variant->retail_mrp ?? null);
-
-    //             $discountType  = $isDistributor
-    //                 ? ($variant->distributor_discount_type ?? null)
-    //                 : ($variant->retail_discount_type ?? null);
-
-    //             $discountValue = $isDistributor
-    //                 ? ($variant->distributor_discount_value ?? null)
-    //                 : ($variant->retail_discount_value ?? null);
-
-    //             $variantAttributes = $variant->attributes;
-
-    //             $variantImage = $variant->images->where('is_primary', true)->first()
-    //                 ?? $variant->images->first();
-    //             $imageUrl = $variantImage ? asset('storage/' . $variantImage->image) : null;
-    //         }
-    //         // ---------------- product fallback ----------------
-    //         elseif ($product) {
-    //             $currentPrice = $isDistributor
-    //                 ? ($product->distributor_price ?? $product->retail_price)
-    //                 : $product->retail_price;
-
-    //             $mrp = $isDistributor
-    //                 ? ($product->distributor_mrp ?? $product->retail_mrp ?? null)
-    //                 : ($product->retail_mrp ?? null);
-
-    //             $discountType  = $isDistributor
-    //                 ? ($product->distributor_discount_type ?? null)
-    //                 : ($product->retail_discount_type ?? null);
-
-    //             $discountValue = $isDistributor
-    //                 ? ($product->distributor_discount_value ?? null)
-    //                 : ($product->retail_discount_value ?? null);
-
-    //             $imageUrl = $product->primaryImage
-    //                 ? asset('storage/' . $product->primaryImage->image)
-    //                 : null;
-    //         }
-
-    //         if ($mrp !== null && $mrp > $currentPrice) {
-    //             $discountAmountPerUnit = $mrp - $currentPrice;
-    //         }
-
-    //         $subtotal = $currentPrice * $item->quantity;
-
-    //         // Availability = physical stock - reserved (never negative)
-    //         $availableStock = null;
-    //         if ($product && $product->stock_quantity !== null) {
-    //             $availableStock = max(0, (int) $product->stock_quantity - (int) $product->reserved_inventory);
-    //         }
-
-    //         return [
-    //             'id' => $item->id,
-    //             'product_id' => $item->product_id,
-    //             'variant_id' => $item->variant_id,
-
-    //             'product' => $product ? [
-    //                 'id' => $product->id,
-    //                 'name' => $product->name,
-    //                 'allowed_purchsed' => $product->allowed_purchsed,
-    //                 'slug' => $product->slug,
-    //                 'service_charge' => $product->service_charge,
-    //                 'product_code' => $product->product_code,
-    //                 'hsn_code' => $product->hsn_code,
-    //                 'uom' => $product->uom,
-
-    //                 'retail_price' => $product->retail_price,
-    //                 'retail_mrp' => $product->retail_mrp,
-    //                 'retail_discount_type' => $product->retail_discount_type,
-    //                 'retail_discount_value' => $product->retail_discount_value,
-
-    //                 'distributor_price' => $product->distributor_price,
-    //                 'distributor_mrp' => $product->distributor_mrp,
-    //                 'distributor_discount_type' => $product->distributor_discount_type,
-    //                 'distributor_discount_value' => $product->distributor_discount_value,
-
-    //                 'stock_quantity' => $product->stock_quantity,
-    //                 'reserved_inventory' => $product->reserved_inventory,
-    //                 'available_stock' => $availableStock,
-    //                 'low_stock_threshold' => $product->low_stock_threshold,
-    //                 'is_in_stock' => $availableStock !== null ? $availableStock > 0 : null,
-    //                 'is_low_stock' => ($availableStock !== null && $product->low_stock_threshold !== null)
-    //                     ? ($availableStock > 0 && $availableStock <= (int) $product->low_stock_threshold)
-    //                     : false,
-
-    //                 'category' => $product->relationLoaded('category') && $product->category ? [
-    //                     'id' => $product->category->id,
-    //                     'title' => $product->category->title,
-    //                     'slug' => $product->category->slug,
-    //                 ] : null,
-
-    //                 'subcategory' => $product->relationLoaded('subcategory') && $product->subcategory ? [
-    //                     'id' => $product->subcategory->id,
-    //                     'name' => $product->subcategory->name,
-    //                     'slug' => $product->subcategory->slug,
-    //                 ] : null,
-
-    //                 'brand' => $product->relationLoaded('brand') && $product->brand ? [
-    //                     'id' => $product->brand->id,
-    //                     'title' => $product->brand->title,
-    //                     'category_id' => $product->brand->category_id,
-
-    //                 ] : null,
-
-    //                 'tax_category_id' => $product->tax_category_id,
-    //                 'tax_category' => ($product->relationLoaded('taxCategory') && $product->taxCategory) ? [
-    //                     'id' => $product->taxCategory->id,
-    //                     'name' => $product->taxCategory->name ?? null,
-    //                     'rate' => $product->taxCategory->rate ?? null,
-    //                 ] : null,
-
-    //                 'is_published' => (bool) $product->is_published,
-    //                 'sale_type' => $product->sale_type,
-    //                 'is_trending' => (bool) $product->is_trending,
-    //                 'is_best_seller' => (bool) $product->is_best_seller,
-    //                 'is_deal_of_the_day' => (bool) $product->is_deal_of_the_day,
-    //                 'deal_of_the_day_starts_at' => $product->deal_of_the_day_starts_at?->toIso8601String(),
-    //                 'deal_of_the_day_ends_at' => $product->deal_of_the_day_ends_at?->toIso8601String(),
-    //                 'is_deal_active_now' => (bool) (
-    //                     $product->is_deal_of_the_day
-    //                     && (!$product->deal_of_the_day_starts_at || $product->deal_of_the_day_starts_at->isPast())
-    //                     && (!$product->deal_of_the_day_ends_at || $product->deal_of_the_day_ends_at->isFuture())
-    //                 ),
-
-    //                 'shipping_charge' => $product->shipping_charge,
-    //                 'commission_value' => $product->commission_value,
-    //                 'parent_combo_id' => $product->parent_combo_id,
-    //                 'ignite_product_id' => $product->ignite_product_id,
-    //             ] : null,
-
-    //             'variant' => $variant ? [
-    //                 'id' => $variant->id,
-    //                 'sku' => $variant->sku,
-    //                 'attributes' => $variant->attributes,
-    //                 'attribute_string' => $this->getAttributeString($variant->attributes),
-    //                 'retail_price' => $variant->retail_price,
-    //                 'retail_mrp' => $variant->retail_mrp ?? null,
-    //                 'retail_discount_type' => $variant->retail_discount_type ?? null,
-    //                 'retail_discount_value' => $variant->retail_discount_value ?? null,
-    //                 'distributor_price' => $variant->distributor_price,
-    //                 'distributor_mrp' => $variant->distributor_mrp ?? null,
-    //                 'distributor_discount_type' => $variant->distributor_discount_type ?? null,
-    //                 'distributor_discount_value' => $variant->distributor_discount_value ?? null,
-    //                 'stock_quantity' => $variant->stock_quantity ?? null,
-    //             ] : null,
-
-    //             'variant_attributes' => $variantAttributes,
-    //             'quantity' => $item->quantity,
-
-    //             'current_unit_price' => $currentPrice,
-    //             'current_unit_price_formatted' => number_format($currentPrice, 2),
-
-    //             'mrp' => $mrp,
-    //             'mrp_formatted' => $mrp !== null ? number_format($mrp, 2) : null,
-    //             'discount_type' => $discountType,
-    //             'discount_value' => $discountValue,
-    //             'discount_amount_per_unit' => $discountAmountPerUnit,
-    //             'discount_amount_per_unit_formatted' => number_format($discountAmountPerUnit, 2),
-    //             'discount_total' => $discountAmountPerUnit * $item->quantity,
-    //             'discount_total_formatted' => number_format($discountAmountPerUnit * $item->quantity, 2),
-    //             'discount_percentage' => ($mrp !== null && $mrp > 0 && $discountAmountPerUnit > 0)
-    //                 ? round(($discountAmountPerUnit / $mrp) * 100, 2)
-    //                 : 0,
-
-    //             'subtotal' => $subtotal,
-    //             'subtotal_formatted' => number_format($subtotal, 2),
-
-    //             'image_url' => $imageUrl ?? null,
-    //             'current_price_type' => $isDistributor ? 'distributor' : 'retail',
-    //         ];
-    //     })->values()->toArray();
-
-    //     $total = collect($items)->sum('subtotal');
-    //     $totalItems = collect($items)->sum('quantity');
-    //     $totalMrp = collect($items)->sum(fn($i) => ($i['mrp'] ?? 0) * $i['quantity']);
-    //     $totalDiscount = collect($items)->sum(fn($i) => $i['discount_total'] ?? 0);
-
-    //     return [
-    //         'id' => $cart->id,
-    //         'items' => $items,
-    //         'total' => $total,
-    //         'total_formatted' => number_format($total, 2),
-    //         'total_mrp' => $totalMrp,
-    //         'total_mrp_formatted' => number_format($totalMrp, 2),
-    //         'total_discount' => $totalDiscount,
-    //         'total_discount_formatted' => number_format($totalDiscount, 2),
-    //         'total_items' => $totalItems,
-    //         'price_type' => $isDistributor ? 'distributor' : 'retail',
-    //         'price_calculation' => 'dynamic',
-    //     ];
-    // }
 
     protected function resolveComboTaxRate(Product $product): ?float
     {
@@ -1170,567 +630,7 @@ class CartController extends Controller
 
         return $maxRate !== null ? (float) $maxRate : 0.0;
     }
-    // protected function formatCart(
-    //     Cart $cart,
-    //     ?User $user = null,
-    //     array $comboChildren = [],
-    //     $address = null
-    // ): array {
-    //     $isDistributor = $user && $user->account_type === 'distributor';
 
-    //     if (empty($comboChildren)) {
-    //         $comboChildren = $this->buildComboChildrenMap(
-    //             $cart->items->pluck('product')->filter()->unique('id')->values()
-    //         );
-    //     }
-
-    //     $items = $cart->items->map(function ($item) use ($isDistributor, $comboChildren) {
-    //         $product = $item->product;
-    //         $variant = $item->variant;
-
-    //         $currentPrice          = 0;
-    //         $variantAttributes     = null;
-    //         $imageUrl              = null;
-    //         $mrp                   = null;
-    //         $discountType          = null;
-    //         $discountValue         = null;
-    //         $discountAmountPerUnit = 0;
-
-    //         // ---------------- variant path ----------------
-    //         if ($variant) {
-    //             $currentPrice = $isDistributor
-    //                 ? ($variant->distributor_price ?? $variant->retail_price)
-    //                 : $variant->retail_price;
-
-    //             $mrp = $isDistributor
-    //                 ? ($variant->distributor_mrp ?? $variant->retail_mrp ?? null)
-    //                 : ($variant->retail_mrp ?? null);
-
-    //             $discountType  = $isDistributor
-    //                 ? ($variant->distributor_discount_type ?? null)
-    //                 : ($variant->retail_discount_type ?? null);
-
-    //             $discountValue = $isDistributor
-    //                 ? ($variant->distributor_discount_value ?? null)
-    //                 : ($variant->retail_discount_value ?? null);
-
-    //             $variantAttributes = $variant->attributes;
-
-    //             $variantImage = $variant->images->where('is_primary', true)->first()
-    //                 ?? $variant->images->first();
-    //             $imageUrl = $variantImage ? asset('storage/' . $variantImage->image) : null;
-    //         }
-    //         // ---------------- product fallback ----------------
-    //         elseif ($product) {
-    //             $currentPrice = $isDistributor
-    //                 ? ($product->distributor_price ?? $product->retail_price)
-    //                 : $product->retail_price;
-
-    //             $mrp = $isDistributor
-    //                 ? ($product->distributor_mrp ?? $product->retail_mrp ?? null)
-    //                 : ($product->retail_mrp ?? null);
-
-    //             $discountType  = $isDistributor
-    //                 ? ($product->distributor_discount_type ?? null)
-    //                 : ($product->retail_discount_type ?? null);
-
-    //             $discountValue = $isDistributor
-    //                 ? ($product->distributor_discount_value ?? null)
-    //                 : ($product->retail_discount_value ?? null);
-
-    //             $imageUrl = $product->primaryImage
-    //                 ? asset('storage/' . $product->primaryImage->image)
-    //                 : null;
-    //         }
-
-    //         if ($mrp !== null && $mrp > $currentPrice) {
-    //             $discountAmountPerUnit = $mrp - $currentPrice;
-    //         }
-
-    //         $subtotal = $currentPrice * $item->quantity;
-
-    //         $availableStock = null;
-    //         if ($product && $product->stock_quantity !== null) {
-    //             $availableStock = max(0, (int) $product->stock_quantity - (int) $product->reserved_inventory);
-    //         }
-
-    //         // ============================================================
-    //         // GST & PRICING BREAKDOWN
-    //         // NOTE: Admin prices are GST-INCLUSIVE.
-    //         //       We derive EXCL. GST via price / (1 + rate/100).
-    //         // ============================================================
-
-    //         $taxRate = 0;
-    //         if ($product) {
-    //             $taxRate = (float) ($product->taxCategory?->rate ?? 0);
-    //             if ($taxRate === 0 && ($product->product_type ?? 'single') === 'combo') {
-    //                 $taxRate = (float) $this->resolveComboTaxRate($product);
-    //             }
-    //         }
-
-    //         $taxCategoryName = $product?->taxCategory?->name ?? 'No Tax'; // record only
-    //         $qty             = (int) $item->quantity;
-    //         $gstFactor       = 1 + ($taxRate / 100);   // divisor for tax-inclusive prices
-
-    //         // ---------- helper closure: incl → excl ----------
-    //         $splitInclusive = function (float $inclusiveAmount) use ($gstFactor): array {
-    //             if ($gstFactor <= 0) {
-    //                 return ['excl' => $inclusiveAmount, 'gst' => 0.0];
-    //             }
-    //             $excl = round($inclusiveAmount / $gstFactor, 2);
-    //             $gst  = round($inclusiveAmount - $excl, 2);
-    //             return ['excl' => $excl, 'gst' => $gst];
-    //         };
-
-    //         // ---------- SHIPPING (per unit is GST-inclusive) ----------
-    //         $shippingPerUnitIncl = (float) ($product?->shipping_charge ?? 0);
-    //         $shippingTotalIncl   = round($shippingPerUnitIncl * $qty, 2);
-
-    //         $shipSplitPerUnit = $splitInclusive($shippingPerUnitIncl);
-    //         $shipSplitTotal   = $splitInclusive($shippingTotalIncl);
-
-    //         $shippingPerUnitExcl = $shipSplitPerUnit['excl'];
-    //         $shippingGstPerUnit  = $shipSplitPerUnit['gst'];
-    //         $shippingExclTotal   = $shipSplitTotal['excl'];
-    //         $shippingGstTotal    = $shipSplitTotal['gst'];
-
-    //         // ---------- DISTRIBUTOR pricing (GST-inclusive) ----------
-    //         $distPriceIncl        = (float) ($product->distributor_price ?? 0);
-    //         $distMrpIncl          = (float) ($product->distributor_mrp ?? 0);
-    //         $distDiscountType     = $product->distributor_discount_type ?? null;
-    //         $distDiscountValue    = (float) ($product->distributor_discount_value ?? 0);
-
-    //         $distDiscountAmountPerUnit = 0.0;
-    //         if ($distDiscountType === 'percentage' && $distMrpIncl > 0) {
-    //             $distDiscountAmountPerUnit = round(($distMrpIncl * $distDiscountValue) / 100, 2);
-    //         } elseif ($distDiscountType === 'fixed') {
-    //             $distDiscountAmountPerUnit = $distDiscountValue;
-    //         } elseif ($distMrpIncl > 0 && $distMrpIncl > $distPriceIncl) {
-    //             $distDiscountAmountPerUnit = $distMrpIncl - $distPriceIncl;
-    //         }
-
-    //         $distDiscountAmountTotal = round($distDiscountAmountPerUnit * $qty, 2);
-    //         $distDiscountPercent     = ($distMrpIncl > 0 && $distDiscountAmountPerUnit > 0)
-    //             ? round(($distDiscountAmountPerUnit / $distMrpIncl) * 100, 2)
-    //             : 0;
-
-    //         $distPerUnitSplit = $splitInclusive($distPriceIncl);
-    //         $distLineSplit    = $splitInclusive(round($distPriceIncl * $qty, 2));
-
-    //         $distPriceExclPerUnit = $distPerUnitSplit['excl'];
-    //         $distGstPerUnit       = $distPerUnitSplit['gst'];
-    //         $distPriceInclPerUnit = $distPriceIncl;
-
-    //         $distLineExclGst   = $distLineSplit['excl'];
-    //         $distGstAmountLine = $distLineSplit['gst'];
-    //         $distLineInclGst   = round($distPriceIncl * $qty, 2);
-
-    //         // ---------- RETAIL pricing (GST-inclusive) ----------
-    //         $retailPriceIncl        = (float) ($product->retail_price ?? 0);
-    //         $retailMrpIncl          = (float) ($product->retail_mrp ?? 0);
-    //         $retailDiscountType     = $product->retail_discount_type ?? null;
-    //         $retailDiscountValue    = (float) ($product->retail_discount_value ?? 0);
-
-    //         $retailDiscountAmountPerUnit = 0.0;
-    //         if ($retailDiscountType === 'percentage' && $retailMrpIncl > 0) {
-    //             $retailDiscountAmountPerUnit = round(($retailMrpIncl * $retailDiscountValue) / 100, 2);
-    //         } elseif ($retailDiscountType === 'fixed') {
-    //             $retailDiscountAmountPerUnit = $retailDiscountValue;
-    //         } elseif ($retailMrpIncl > 0 && $retailMrpIncl > $retailPriceIncl) {
-    //             $retailDiscountAmountPerUnit = $retailMrpIncl - $retailPriceIncl;
-    //         }
-
-    //         $retailDiscountAmountTotal = round($retailDiscountAmountPerUnit * $qty, 2);
-    //         $retailDiscountPercent     = ($retailMrpIncl > 0 && $retailDiscountAmountPerUnit > 0)
-    //             ? round(($retailDiscountAmountPerUnit / $retailMrpIncl) * 100, 2)
-    //             : 0;
-
-    //         $retailPerUnitSplit = $splitInclusive($retailPriceIncl);
-    //         $retailLineSplit    = $splitInclusive(round($retailPriceIncl * $qty, 2));
-
-    //         $retailPriceExclPerUnit = $retailPerUnitSplit['excl'];
-    //         $retailGstPerUnit       = $retailPerUnitSplit['gst'];
-    //         $retailPriceInclPerUnit = $retailPriceIncl;
-
-    //         $retailLineExclGst   = $retailLineSplit['excl'];
-    //         $retailGstAmountLine = $retailLineSplit['gst'];
-    //         $retailLineInclGst   = round($retailPriceIncl * $qty, 2);
-
-    //         // ---------- TAXABLE AMOUNT (excl. GST) ----------
-    //         $activeLineExclGst   = $isDistributor ? $distLineExclGst : $retailLineExclGst;
-    //         $activeGstAmountLine = $isDistributor ? $distGstAmountLine : $retailGstAmountLine;
-    //         $activeLineInclGst   = $isDistributor ? $distLineInclGst : $retailLineInclGst;
-
-    //         $taxableAmountLine = round($activeLineExclGst + $shippingExclTotal, 2);
-    //         $gstAmountLine     = round($activeGstAmountLine + $shippingGstTotal, 2);
-
-    //         return [
-    //             'id' => $item->id,
-    //             'product_id' => $item->product_id,
-    //             'variant_id' => $item->variant_id,
-
-    //             'product' => $product ? [
-    //                 'id' => $product->id,
-    //                 'name' => $product->name,
-    //                 'allowed_purchsed' => $product->allowed_purchsed,
-    //                 'slug' => $product->slug,
-    //                 'service_charge' => $product->service_charge,
-    //                 'product_code' => $product->product_code,
-    //                 'hsn_code' => $product->hsn_code,
-    //                 'uom' => $product->uom,
-
-    //                 'retail_price' => $product->retail_price,
-    //                 'retail_mrp' => $product->retail_mrp,
-    //                 'retail_discount_type' => $product->retail_discount_type,
-    //                 'retail_discount_value' => $product->retail_discount_value,
-
-    //                 'distributor_price' => $product->distributor_price,
-    //                 'distributor_mrp' => $product->distributor_mrp,
-    //                 'distributor_discount_type' => $product->distributor_discount_type,
-    //                 'distributor_discount_value' => $product->distributor_discount_value,
-
-    //                 'stock_quantity' => $product->stock_quantity,
-    //                 'reserved_inventory' => $product->reserved_inventory,
-    //                 'available_stock' => $availableStock,
-    //                 'low_stock_threshold' => $product->low_stock_threshold,
-    //                 'is_in_stock' => $availableStock !== null ? $availableStock > 0 : null,
-    //                 'is_low_stock' => ($availableStock !== null && $product->low_stock_threshold !== null)
-    //                     ? ($availableStock > 0 && $availableStock <= (int) $product->low_stock_threshold)
-    //                     : false,
-
-    //                 'category' => $product->relationLoaded('category') && $product->category ? [
-    //                     'id' => $product->category->id,
-    //                     'title' => $product->category->title,
-    //                     'slug' => $product->category->slug,
-    //                 ] : null,
-
-    //                 'subcategory' => $product->relationLoaded('subcategory') && $product->subcategory ? [
-    //                     'id' => $product->subcategory->id,
-    //                     'name' => $product->subcategory->name,
-    //                     'slug' => $product->subcategory->slug,
-    //                 ] : null,
-
-    //                 'brand' => $product->relationLoaded('brand') && $product->brand ? [
-    //                     'id' => $product->brand->id,
-    //                     'title' => $product->brand->title,
-    //                     'category_id' => $product->brand->category_id,
-    //                 ] : null,
-
-    //                 'tax_category_id' => $product->tax_category_id,
-    //                 'tax_category' => ($product->relationLoaded('taxCategory') && $product->taxCategory) ? [
-    //                     'id' => $product->taxCategory->id,
-    //                     'name' => $product->taxCategory->name ?? null,
-    //                     'rate' => $product->taxCategory->rate ?? null,
-    //                 ] : null,
-
-    //                 'is_published' => (bool) $product->is_published,
-    //                 'sale_type' => $product->sale_type,
-    //                 'is_trending' => (bool) $product->is_trending,
-    //                 'is_best_seller' => (bool) $product->is_best_seller,
-    //                 'is_deal_of_the_day' => (bool) $product->is_deal_of_the_day,
-    //                 'deal_of_the_day_starts_at' => $product->deal_of_the_day_starts_at?->toIso8601String(),
-    //                 'deal_of_the_day_ends_at' => $product->deal_of_the_day_ends_at?->toIso8601String(),
-    //                 'is_deal_active_now' => (bool) (
-    //                     $product->is_deal_of_the_day
-    //                     && (!$product->deal_of_the_day_starts_at || $product->deal_of_the_day_starts_at->isPast())
-    //                     && (!$product->deal_of_the_day_ends_at || $product->deal_of_the_day_ends_at->isFuture())
-    //                 ),
-
-    //                 'shipping_charge' => $product->shipping_charge,
-    //                 'commission_value' => $product->commission_value,
-    //                 'parent_combo_id' => $product->parent_combo_id,
-    //                 'ignite_product_id' => $product->ignite_product_id,
-
-    //                 'product_type' => $this->isComboProduct($product) ? 'combo' : 'single',
-    //                 'combo_products' => $this->isComboProduct($product)
-    //                     ? ($comboChildren[$product->id] ?? [])
-    //                     : [],
-    //             ] : null,
-
-    //             'variant' => $variant ? [
-    //                 'id' => $variant->id,
-    //                 'sku' => $variant->sku,
-    //                 'attributes' => $variant->attributes,
-    //                 'attribute_string' => $this->getAttributeString($variant->attributes),
-    //                 'retail_price' => $variant->retail_price,
-    //                 'retail_mrp' => $variant->retail_mrp ?? null,
-    //                 'retail_discount_type' => $variant->retail_discount_type ?? null,
-    //                 'retail_discount_value' => $variant->retail_discount_value ?? null,
-    //                 'distributor_price' => $variant->distributor_price,
-    //                 'distributor_mrp' => $variant->distributor_mrp ?? null,
-    //                 'distributor_discount_type' => $variant->distributor_discount_type ?? null,
-    //                 'distributor_discount_value' => $variant->distributor_discount_value ?? null,
-    //                 'stock_quantity' => $variant->stock_quantity ?? null,
-    //             ] : null,
-
-    //             'variant_attributes' => $variantAttributes,
-    //             'quantity' => $item->quantity,
-
-    //             // ============================================================
-    //             // GST METADATA (record-only)
-    //             // ============================================================
-    //             'tax_category'     => $taxCategoryName,
-    //             'gst_rate_percent' => $taxRate,
-
-    //             // ---------- SHIPPING (incl. → excl. breakdown) ----------
-    //             'shipping_charge_per_unit_incl_gst' => round($shippingPerUnitIncl, 2),
-    //             'shipping_charge_per_unit_excl_gst' => $shippingPerUnitExcl,
-    //             'shipping_gst_per_unit'             => $shippingGstPerUnit,
-    //             'shipping_charge_total_incl_gst'    => $shippingTotalIncl,
-    //             'shipping_charge_total_excl_gst'    => $shippingExclTotal,
-    //             'shipping_gst_total'                => $shippingGstTotal,
-
-    //             // ---------- DISTRIBUTOR (incl. → excl. breakdown) ----------
-    //             'distributor_price_incl_gst'             => round($distPriceIncl, 2),
-    //             'distributor_price_excl_gst_per_unit'    => $distPriceExclPerUnit,
-    //             'distributor_gst_amount_per_unit'        => $distGstPerUnit,
-    //             'distributor_line_incl_gst'              => $distLineInclGst,
-    //             'distributor_line_excl_gst'              => $distLineExclGst,
-    //             'distributor_gst_amount_line'            => $distGstAmountLine,
-
-    //             'distributor_mrp'                        => round($distMrpIncl, 2),
-    //             'distributor_discount_type'              => $distDiscountType,
-    //             'distributor_discount_value'             => $distDiscountValue,
-    //             'distributor_discount_percent'           => $distDiscountPercent,
-    //             'distributor_discount_amount_per_unit'   => $distDiscountAmountPerUnit,
-    //             'distributor_discount_amount_total'      => $distDiscountAmountTotal,
-
-    //             // ---------- RETAIL (incl. → excl. breakdown) ----------
-    //             'retail_price_incl_gst'                  => round($retailPriceIncl, 2),
-    //             'retail_price_excl_gst_per_unit'         => $retailPriceExclPerUnit,
-    //             'retail_gst_amount_per_unit'             => $retailGstPerUnit,
-    //             'retail_line_incl_gst'                   => $retailLineInclGst,
-    //             'retail_line_excl_gst'                   => $retailLineExclGst,
-    //             'retail_gst_amount_line'                 => $retailGstAmountLine,
-
-    //             'retail_mrp'                             => round($retailMrpIncl, 2),
-    //             'retail_discount_type'                   => $retailDiscountType,
-    //             'retail_discount_value'                  => $retailDiscountValue,
-    //             'retail_discount_percent'                => $retailDiscountPercent,
-    //             'retail_discount_amount_per_unit'        => $retailDiscountAmountPerUnit,
-    //             'retail_discount_amount_total'           => $retailDiscountAmountTotal,
-
-    //             // ---------- TAXABLE + GST (line) ----------
-    //             'taxable_amount_line' => $taxableAmountLine,
-    //             'gst_amount_line'     => $gstAmountLine,
-
-    //             // ---------- ACTIVE PRICING (based on user type) ----------
-    //             'active_price_type'                => $isDistributor ? 'distributor' : 'retail',
-    //             'active_price_incl_gst_per_unit'   => $isDistributor ? $distPriceIncl : $retailPriceIncl,
-    //             'active_price_excl_gst_per_unit'   => $isDistributor ? $distPriceExclPerUnit : $retailPriceExclPerUnit,
-    //             'active_gst_amount_per_unit'       => $isDistributor ? $distGstPerUnit : $retailGstPerUnit,
-    //             'active_line_incl_gst'             => $activeLineInclGst,
-    //             'active_line_excl_gst'             => $activeLineExclGst,
-    //             'active_gst_amount_line'           => $activeGstAmountLine,
-
-    //             // ---------- EXISTING FIELDS (kept) ----------
-    //             'current_unit_price' => $currentPrice,
-    //             'current_unit_price_formatted' => number_format($currentPrice, 2),
-
-    //             'mrp' => $mrp,
-    //             'mrp_formatted' => $mrp !== null ? number_format($mrp, 2) : null,
-    //             'discount_type' => $discountType,
-    //             'discount_value' => $discountValue,
-    //             'discount_amount_per_unit' => $discountAmountPerUnit,
-    //             'discount_amount_per_unit_formatted' => number_format($discountAmountPerUnit, 2),
-    //             'discount_total' => $discountAmountPerUnit * $item->quantity,
-    //             'discount_total_formatted' => number_format($discountAmountPerUnit * $item->quantity, 2),
-    //             'discount_percentage' => ($mrp !== null && $mrp > 0 && $discountAmountPerUnit > 0)
-    //                 ? round(($discountAmountPerUnit / $mrp) * 100, 2)
-    //                 : 0,
-
-    //             'subtotal' => $subtotal,
-    //             'subtotal_formatted' => number_format($subtotal, 2),
-
-    //             'image_url' => $imageUrl ?? null,
-    //             'current_price_type' => $isDistributor ? 'distributor' : 'retail',
-    //         ];
-    //     })->values()->toArray();
-
-    //     $total         = collect($items)->sum('subtotal');
-    //     $totalItems    = collect($items)->sum('quantity');
-    //     $totalMrp      = collect($items)->sum(fn($i) => ($i['mrp'] ?? 0) * $i['quantity']);
-    //     $totalDiscount = collect($items)->sum(fn($i) => $i['discount_total'] ?? 0);
-
-    //     // ============================================================
-    //     // CART-LEVEL AGGREGATES
-    //     // ============================================================
-    //     $cartTotals = [
-    //         'active_line_incl_gst'   => collect($items)->sum('active_line_incl_gst'),
-    //         'active_line_excl_gst'   => collect($items)->sum('active_line_excl_gst'),
-    //         'active_gst_amount'      => collect($items)->sum('active_gst_amount_line'),
-
-    //         'shipping_incl_gst'      => collect($items)->sum('shipping_charge_total_incl_gst'),
-    //         'shipping_excl_gst'      => collect($items)->sum('shipping_charge_total_excl_gst'),
-    //         'shipping_gst'           => collect($items)->sum('shipping_gst_total'),
-
-    //         'taxable_amount'         => collect($items)->sum('taxable_amount_line'),
-    //         'gst_amount'             => collect($items)->sum('gst_amount_line'),
-
-    //         'retail_line_incl_gst'   => collect($items)->sum('retail_line_incl_gst'),
-    //         'retail_line_excl_gst'   => collect($items)->sum('retail_line_excl_gst'),
-    //         'retail_gst_amount'      => collect($items)->sum('retail_gst_amount_line'),
-
-    //         'dist_line_incl_gst'     => collect($items)->sum('distributor_line_incl_gst'),
-    //         'dist_line_excl_gst'     => collect($items)->sum('distributor_line_excl_gst'),
-    //         'dist_gst_amount'        => collect($items)->sum('distributor_gst_amount_line'),
-    //     ];
-
-    //     $grandTotalInclShipping = round(
-    //         $cartTotals['active_line_incl_gst'] + $cartTotals['shipping_incl_gst'],
-    //         2
-    //     );
-
-    //     // ============================================================
-    //     // CATEGORY-WISE GST BREAKDOWN
-    //     // Groups items by (tax_category, rate) and aggregates
-    //     // taxable + GST + CGST/SGST/IGST splits.
-    //     // ============================================================
-    //     $deliveryState = $address?->state ?? null;
-    //     $supplierState = strtolower(config('app.supplier_state', 'Punjab'));
-
-    //     $isIntraState = $deliveryState
-    //         && strtolower($deliveryState) === $supplierState;
-
-    //     $gstBreakdownMap = [];
-
-    //     foreach ($items as $row) {
-    //         $catName = $row['tax_category'] ?? 'No Tax';
-    //         $rate    = (float) ($row['gst_rate_percent'] ?? 0);
-
-    //         $lineExcl = (float) ($row['active_line_excl_gst'] ?? 0);
-    //         $lineGst  = (float) ($row['active_gst_amount_line'] ?? 0);
-    //         $shipExcl = (float) ($row['shipping_charge_total_excl_gst'] ?? 0);
-    //         $shipGst  = (float) ($row['shipping_gst_total'] ?? 0);
-
-    //         $taxable = $lineExcl + $shipExcl;
-    //         $gst     = $lineGst + $shipGst;
-
-    //         if ($isIntraState) {
-    //             $cgst = round($gst / 2, 2);
-    //             $sgst = round($gst / 2, 2);
-    //             $igst = 0.0;
-    //         } else {
-    //             $cgst = 0.0;
-    //             $sgst = 0.0;
-    //             $igst = $gst;
-    //         }
-
-    //         $key = $catName . '|' . $rate;
-
-    //         if (!isset($gstBreakdownMap[$key])) {
-    //             $gstBreakdownMap[$key] = [
-    //                 'tax_category'   => $catName,
-    //                 'rate'           => $rate,
-    //                 'rate_percent'   => $rate . '%',
-    //                 'taxable_amount' => 0.0,
-    //                 'gst_amount'     => 0.0,
-    //                 'cgst'           => 0.0,
-    //                 'sgst'           => 0.0,
-    //                 'igst'           => 0.0,
-    //             ];
-    //         }
-
-    //         $gstBreakdownMap[$key]['taxable_amount'] += $taxable;
-    //         $gstBreakdownMap[$key]['gst_amount']     += $gst;
-    //         $gstBreakdownMap[$key]['cgst']           += $cgst;
-    //         $gstBreakdownMap[$key]['sgst']           += $sgst;
-    //         $gstBreakdownMap[$key]['igst']           += $igst;
-    //     }
-
-    //     $gstBreakdown = collect($gstBreakdownMap)
-    //         ->map(function ($row) {
-    //             return [
-    //                 'tax_category'   => $row['tax_category'],
-    //                 'rate'           => $row['rate'],
-    //                 'rate_percent'   => $row['rate_percent'],
-    //                 'taxable_amount' => round($row['taxable_amount'], 2),
-    //                 'gst_amount'     => round($row['gst_amount'], 2),
-    //                 'cgst'           => round($row['cgst'], 2),
-    //                 'sgst'           => round($row['sgst'], 2),
-    //                 'igst'           => round($row['igst'], 2),
-    //             ];
-    //         })
-    //         ->sortBy('rate')
-    //         ->values()
-    //         ->all();
-
-    //     //  NEW: effective weighted rate (single number)
-    //     $effectiveRate = $cartTotals['taxable_amount'] > 0
-    //         ? round(($cartTotals['gst_amount'] / $cartTotals['taxable_amount']) * 100, 2)
-    //         : 0;
-
-    //     //  NEW: category-wise rate detail (consistent with gst_breakdown)
-    //     $taxRateOnLineDetail = collect($gstBreakdown)->map(function ($row) {
-    //         return [
-    //             'tax_category'   => $row['tax_category'],
-    //             'rate'           => $row['rate'],
-    //             'rate_percent'   => $row['rate_percent'],
-    //             'taxable_amount' => $row['taxable_amount'],
-    //             'gst_amount'     => $row['gst_amount'],
-    //         ];
-    //     })->values()->all();
-
-    //     return [
-    //         'id' => $cart->id,
-    //         'items' => $items,
-    //         'total' => $total,
-    //         'total_formatted' => number_format($total, 2),
-    //         'total_mrp' => $totalMrp,
-    //         'total_mrp_formatted' => number_format($totalMrp, 2),
-    //         'total_discount' => $totalDiscount,
-    //         'total_discount_formatted' => number_format($totalDiscount, 2),
-    //         'total_items' => $totalItems,
-    //         'price_type' => $isDistributor ? 'distributor' : 'retail',
-    //         'price_calculation' => 'dynamic_inclusive',
-
-    //         // NEW: tax & pricing aggregates
-    //         'tax_and_pricing' => [
-    //             'pricing_mode'          => 'gst_inclusive',
-    //             'gst_rate_source'       => 'product.taxCategory.rate',
-    //             'tax_category_recorded' => true,
-    //             'active_price_type'     => $isDistributor ? 'distributor' : 'retail',
-
-    //             // Product totals (excl. shipping)
-    //             'active_line_incl_gst' => round($cartTotals['active_line_incl_gst'], 2),
-    //             'active_line_excl_gst' => round($cartTotals['active_line_excl_gst'], 2),
-    //             'active_gst_amount'    => round($cartTotals['active_gst_amount'], 2),
-
-    //             // Shipping
-    //             'shipping_incl_gst' => round($cartTotals['shipping_incl_gst'], 2),
-    //             'shipping_excl_gst' => round($cartTotals['shipping_excl_gst'], 2),
-    //             'shipping_gst'      => round($cartTotals['shipping_gst'], 2),
-
-    //             // Taxable + GST (product + shipping)
-    //             'taxable_amount'    => round($cartTotals['taxable_amount'], 2),
-    //             'gst_amount'        => round($cartTotals['gst_amount'], 2),
-
-    //             //  NEW: effective weighted rate (single number)
-    //             'tax_rate_on_line'        => $effectiveRate,
-
-    //             //  NEW: category-wise rate detail
-    //             'tax_rate_on_line_detail' => $taxRateOnLineDetail,
-
-    //             // Category-wise GST breakdown
-    //             'gst_breakdown'     => $gstBreakdown,
-
-    //             // Grand total
-    //             'grand_total'       => $grandTotalInclShipping,
-
-    //             // Both views
-    //             'retail' => [
-    //                 'line_incl_gst' => round($cartTotals['retail_line_incl_gst'], 2),
-    //                 'line_excl_gst' => round($cartTotals['retail_line_excl_gst'], 2),
-    //                 'gst_amount'    => round($cartTotals['retail_gst_amount'], 2),
-    //             ],
-    //             'distributor' => [
-    //                 'line_incl_gst' => round($cartTotals['dist_line_incl_gst'], 2),
-    //                 'line_excl_gst' => round($cartTotals['dist_line_excl_gst'], 2),
-    //                 'gst_amount'    => round($cartTotals['dist_gst_amount'], 2),
-    //             ],
-    //         ],
-    //     ];
-    // }
     protected function formatCart(
         Cart $cart,
         ?User $user = null,
@@ -2285,34 +1185,7 @@ class CartController extends Controller
     /**
      * Get cart summary with dynamic pricing
      */
-    // protected function getCartSummary($cart, $user = null)
-    // {
-    //     $isDistributor = $user && $user->account_type === 'distributor';
 
-    //     $total = 0;
-    //     $totalItems = 0;
-
-    //     foreach ($cart->items as $item) {
-    //         $price = 0;
-    //         if ($item->variant) {
-    //             $price = $isDistributor
-    //                 ? ($item->variant->distributor_price ?? $item->variant->retail_price)
-    //                 : $item->variant->retail_price;
-    //         } elseif ($item->product) {
-    //             $price = $isDistributor
-    //                 ? ($item->product->distributor_price ?? $item->product->retail_price)
-    //                 : $item->product->retail_price;
-    //         }
-    //         $total += $price * $item->quantity;
-    //         $totalItems += $item->quantity;
-    //     }
-
-    //     return [
-    //         'total_items' => $totalItems,
-    //         'total' => $total,
-    //         'total_formatted' => number_format($total, 2),
-    //     ];
-    // }
 
     protected function getCartSummary($cart, $user = null)
     {
