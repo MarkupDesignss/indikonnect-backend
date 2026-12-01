@@ -2636,38 +2636,46 @@ class CheckoutService
     //         ], $gatewayPayload);
     //     });
     // }
+
     public function placeOrder(int $userId, array $data): array
     {
         $address = Address::findOrFail($data['address_id']);
-        $user    = User::findOrFail($userId);
+        $user = User::findOrFail($userId);
 
-        $summary      = $data['summary_data'] ?? [];
+        $summary = $data['summary_data'] ?? [];
         $checkoutType = $data['checkout_type'] ?? 'cart';
+        $isDistributor = $user->isDistributor();
 
         $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
         $deliveryState = $address ? strtolower($address->state) : null;
 
         $cartItems = [];
-        $isBuyNow  = $checkoutType === 'buy_now';
+        $isBuyNow = $checkoutType === 'buy_now';
 
         /** @var StockGuardService $stockGuard */
         $stockGuard = app(StockGuardService::class);
 
         // ---------- Fetch cart / buy-now items ----------
         if ($isBuyNow) {
+
             if (!isset($summary['items']) || empty($summary['items'])) {
                 throw new Exception('No items found for Buy Now');
             }
 
             foreach ($summary['items'] as $itemData) {
-                $product = Product::with('taxCategory')->find($itemData['product_id']);
+
+                $product = Product::with('taxCategory')
+                    ->find($itemData['product_id']);
+
                 if (!$product) {
                     throw new Exception("Product not found: {$itemData['product_id']}");
                 }
 
                 $variant = null;
+
                 if (!empty($itemData['variant_id'])) {
                     $variant = ProductVariant::find($itemData['variant_id']);
+
                     if (!$variant) {
                         throw new Exception("Variant not found: {$itemData['variant_id']}");
                     }
@@ -2677,14 +2685,15 @@ class CheckoutService
 
                 $cartItems[] = (object) [
                     'product_id' => $product->id,
-                    'product'    => $product,
+                    'product' => $product,
                     'variant_id' => $variant?->id,
-                    'variant'    => $variant,
-                    'quantity'   => $itemData['quantity'],
+                    'variant' => $variant,
+                    'quantity' => $itemData['quantity'],
                     'unit_price' => $itemData['unit_price'] ?? 0,
                 ];
             }
         } else {
+
             $cart = Cart::with(['items.product.taxCategory', 'items.variant'])
                 ->where('user_id', $userId)
                 ->firstOrFail();
@@ -2703,16 +2712,13 @@ class CheckoutService
         // ---------- Mandatory product rule ----------
         $mandatoryProductId = Product::where('is_mandatory', 1)->value('id');
 
-        // if ($user->account_type === 'distributor' && $mandatoryProductId > 0) {
-        //     $this->assertMandatoryProductRule($userId, $mandatoryProductId, $cartItems);
-        // }
-
         // ---------- Coin redemption ----------
         $coinRedemption = null;
         $coinsUsed = 0;
         $coinRedeemedAmount = 0;
 
         if (isset($data['redemption_id'])) {
+
             $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
                 ->where('user_id', $userId)
                 ->where('status', 'pending_payment')
@@ -2722,15 +2728,16 @@ class CheckoutService
                 throw new Exception('Invalid or expired coin redemption');
             }
 
-            $coinsUsed          = $coinRedemption->coins_used ?? 0;
+            $coinsUsed = $coinRedemption->coins_used ?? 0;
             $coinRedeemedAmount = $coinRedemption->amount_redeemed ?? 0;
         }
 
         $couponDiscount = $summary['coupon_discount'] ?? 0;
-        $couponCode     = $summary['coupon_code'] ?? null;
+        $couponCode = $summary['coupon_code'] ?? null;
 
         return DB::transaction(function () use (
             $user,
+            $isDistributor,
             $address,
             $coinRedemption,
             $coinsUsed,
@@ -2744,371 +2751,638 @@ class CheckoutService
             $couponDiscount,
             $couponCode
         ) {
-            // ============ PASS 1: Subtotal ============
+
+            // ============================================================
+            // PASS 1: Resolve combo children and calculate actual prices
+            // ============================================================
+
             $itemsWithPrices = [];
             $totalSubtotal = 0;
 
             foreach ($cartItems as $item) {
-                $hasVariant = isset($item->variant) && $item->variant !== null;
 
-                if ($hasVariant) {
-                    $unitPrice = $user->isDistributor()
-                        ? ($item->variant->distributor_price ?? $item->variant->retail_price)
-                        : $item->variant->retail_price;
+                $sourceProduct = $item->product;
+                $isCombo = $this->isComboProduct($sourceProduct);
+
+                $lineProducts = [];
+
+                // ---------- Resolve combo children ----------
+                if ($isCombo) {
+
+                    $childIds = collect(
+                        Product::normalizeComboGroups($sourceProduct->parent_combo_id)
+                    )
+                        ->flatten()
+                        ->map(fn($v) => (int) $v)
+                        ->unique()
+                        ->values()
+                        ->all();
+
+                    if (!empty($childIds)) {
+
+                        $children = Product::with('taxCategory')
+                            ->whereIn('id', $childIds)
+                            ->get()
+                            ->keyBy('id');
+
+                        foreach ($childIds as $childId) {
+
+                            $child = $children->get($childId);
+
+                            if ($child) {
+                                $lineProducts[] = $child;
+                            }
+                        }
+                    }
+
+                    if (empty($lineProducts)) {
+                        $lineProducts[] = $sourceProduct;
+                        $isCombo = false;
+                    }
                 } else {
-                    $unitPrice = $user->isDistributor()
-                        ? ($item->product->distributor_price ?? $item->product->retail_price)
-                        : $item->product->retail_price;
+
+                    $lineProducts[] = $sourceProduct;
                 }
 
-                $lineTotal = $unitPrice * $item->quantity;
-                $totalSubtotal += $lineTotal;
+                // ---------- Parent combo charges ----------
+                $parentShipping = (float) ($sourceProduct->shipping_charge ?? 0);
 
-                $itemsWithPrices[] = [
-                    'item'        => $item,
-                    'has_variant' => $hasVariant,
-                    'unitPrice'   => $unitPrice,
-                    'lineTotal'   => $lineTotal,
-                ];
+                $parentService = $sourceProduct->service_charge !== null
+                    ? (float) $sourceProduct->service_charge
+                    : 0;
+
+                foreach ($lineProducts as $index => $lineProduct) {
+
+                    $hasVariant = !$isCombo
+                        && isset($item->variant)
+                        && $item->variant !== null;
+
+                    // ====================================================
+                    // UNIT PRICE
+                    // ====================================================
+
+                    if ($hasVariant) {
+
+                        $unitPrice = $isDistributor
+                            ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+                            : $item->variant->retail_price;
+                    } else {
+
+                        // Take actual product price from products table.
+                        $unitPrice = $isDistributor
+                            ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
+                            : $lineProduct->retail_price;
+                    }
+
+                    $unitPrice = (float) $unitPrice;
+
+                    $lineTotal = $unitPrice * $item->quantity;
+
+                    $totalSubtotal += $lineTotal;
+
+                    // Combo shipping/service will be applied only to
+                    // the first child line in PASS 2.
+                    $itemsWithPrices[] = [
+                        'product_id' => $lineProduct->id,
+                        'product' => $lineProduct,
+                        'variant_id' => $hasVariant ? $item->variant_id : null,
+                        'variant' => $hasVariant ? $item->variant : null,
+                        'quantity' => $item->quantity,
+                        'unit_price' => $unitPrice,
+                        'line_total' => $lineTotal,
+                        'is_combo_child' => $isCombo,
+                        'source_id' => $sourceProduct->id,
+                        'source_product' => $sourceProduct,
+                        'is_first_child' => $index === 0,
+                        'parent_shipping' => $parentShipping,
+                        'parent_service' => $parentService,
+                    ];
+                }
             }
 
-            // ============ PASS 2: Coupon + Tax + Shipping + Service split ============
+            // ============================================================
+            // PASS 2: Coupon + Tax + Shipping + Service
+            // ============================================================
+
             $itemsWithTaxSplit = [];
+
             $totals = [
-                'subtotal'        => 0,
+                'subtotal' => 0,
                 'coupon_discount' => 0,
-                'tax'             => 0,   // CALCULATION (used in grand total) — stays 0
-                'cgst'            => 0,   // RECORD (actual amount)
-                'sgst'            => 0,   // RECORD (actual amount)
-                'igst'            => 0,   // RECORD (actual amount)
-                'shipping'        => 0,
-                'service_charge'  => 0,
+                'tax' => 0,
+                'cgst' => 0,
+                'sgst' => 0,
+                'igst' => 0,
+                'shipping' => 0,
+                'service_charge' => 0,
             ];
 
             foreach ($itemsWithPrices as $row) {
-                $item       = $row['item'];
-                $hasVariant = $row['has_variant'];
-                $unitPrice  = $row['unitPrice'];
-                $lineTotal  = $row['lineTotal'];
 
-                $proportion   = $totalSubtotal > 0 ? $lineTotal / $totalSubtotal : 0;
+                $product = $row['product'];
+                $unitPrice = $row['unit_price'];
+                $lineTotal = $row['line_total'];
+                $quantity = $row['quantity'];
+
+                // ---------- Coupon distribution ----------
+                $proportion = $totalSubtotal > 0
+                    ? $lineTotal / $totalSubtotal
+                    : 0;
+
                 $itemDiscount = $couponDiscount * $proportion;
+
                 $discountedLineTotal = $lineTotal - $itemDiscount;
 
-                // ---- RECORD: tax category name & actual rate from DB ----
-                $taxCategoryName = $item->product->taxCategory?->name ?? 'Default';
-                $taxCategoryRate = $item->product->taxCategory?->rate;
+                // ---------- Tax category ----------
+                $taxCategoryName = $product->taxCategory?->name ?? 'Default';
+                $taxCategoryRate = $product->taxCategory?->rate;
 
-                // ✅ COMBO FIX: combo ka taxCategory null ho to children se max rate lo
-                if ($taxCategoryRate === null && $this->isComboProduct($item->product)) {
-                    $taxCategoryRate = $this->resolveComboTaxRate($item->product);
+                if (
+                    $taxCategoryRate === null
+                    && $this->isComboProduct($product)
+                ) {
+                    $taxCategoryRate = $this->resolveComboTaxRate($product);
                 }
+
                 $taxCategoryRate = $taxCategoryRate ?? 0;
 
-                // ---- CALCULATION (grand total): tax rate forced to 0 ----
-                $taxRate   = 0;
-                $taxAmount = ($discountedLineTotal * $taxRate) / 100; // = 0
+                // ---------- Calculation tax remains 0 ----------
+                $taxRate = 0;
+                $taxAmount = ($discountedLineTotal * $taxRate) / 100;
 
-                // ---- RECORD amount (DB): derived from ACTUAL rate ----
-                $recordTaxRate   = $taxCategoryRate;
+                // ---------- Actual GST for database recording ----------
+                $recordTaxRate = $taxCategoryRate;
+
                 $recordTaxAmount = ($discountedLineTotal * $recordTaxRate) / 100;
 
-                // ---- State comparison (intra vs inter) ----
+                // ---------- State comparison ----------
                 $supplierStateNorm = strtolower(trim((string) $supplierState));
-                $deliveryStateNorm = $deliveryState ? strtolower(trim((string) $deliveryState)) : null;
+
+                $deliveryStateNorm = $deliveryState
+                    ? strtolower(trim((string) $deliveryState))
+                    : null;
 
                 $isIntraState = $deliveryStateNorm !== null
                     && $deliveryStateNorm === $supplierStateNorm;
 
-                // ---- RECORD: rate split (actual rates) ----
                 $cgstRate = $sgstRate = $igstRate = 0;
                 $cgstAmount = $sgstAmount = $igstAmount = 0;
 
                 if ($deliveryStateNorm !== null) {
+
                     if ($isIntraState) {
-                        $cgstRate   = $sgstRate = $recordTaxRate / 2;
+
+                        $cgstRate = $sgstRate = $recordTaxRate / 2;
+
                         $cgstAmount = $sgstAmount = $recordTaxAmount / 2;
-                        $igstRate   = 0;
-                        $igstAmount = 0;
                     } else {
-                        $igstRate   = $recordTaxRate;
+
+                        $igstRate = $recordTaxRate;
                         $igstAmount = $recordTaxAmount;
-                        $cgstRate   = $sgstRate = 0;
-                        $cgstAmount = $sgstAmount = 0;
                     }
                 } else {
-                    $igstRate   = $recordTaxRate;
+
+                    $igstRate = $recordTaxRate;
                     $igstAmount = $recordTaxAmount;
-                    $cgstRate   = $sgstRate = 0;
-                    $cgstAmount = $sgstAmount = 0;
                 }
 
-                $productShippingCharge = $item->product->shipping_charge ?? 0;
-                $lineShippingCharge    = $productShippingCharge * $item->quantity;
+                // ====================================================
+                // SHIPPING & SERVICE
+                // ====================================================
 
-                // Service charge — CALCULATION ONLY (not persisted)
-                $productServiceCharge = $item->product->service_charge ?? null;
-                $lineServiceCharge    = $productServiceCharge !== null
-                    ? ((float) $productServiceCharge * $item->quantity)
-                    : 0;
+                $productShippingCharge = 0;
+                $productServiceCharge = null;
 
-                // final_line_total uses CALC tax (0) → grand total unaffected
+                $lineShippingCharge = 0;
+                $lineServiceCharge = 0;
+
+                // For combo: apply parent charges only once.
+                // For normal product: apply product charges normally.
+                if (!$row['is_combo_child'] || $row['is_first_child']) {
+
+                    $productShippingCharge = $row['parent_shipping'];
+
+                    $productServiceCharge = $row['parent_service'] > 0
+                        ? $row['parent_service']
+                        : null;
+
+                    $lineShippingCharge = $productShippingCharge * $quantity;
+
+                    $lineServiceCharge = $productServiceCharge !== null
+                        ? $productServiceCharge * $quantity
+                        : 0;
+                }
+
+                // ---------- Final line total ----------
+                // Shipping and service are added separately to grand total.
                 $finalLineTotal = $discountedLineTotal + $taxAmount;
 
-                $totals['subtotal']        += $lineTotal;
+                $totals['subtotal'] += $lineTotal;
                 $totals['coupon_discount'] += $itemDiscount;
-                $totals['tax']             += $taxAmount;    // 0
-                $totals['cgst']            += $cgstAmount;   // actual record
-                $totals['sgst']            += $sgstAmount;   // actual record
-                $totals['igst']            += $igstAmount;   // actual record
-                $totals['shipping']        += $lineShippingCharge;
-                $totals['service_charge']  += $lineServiceCharge;
+                $totals['tax'] += $taxAmount;
+
+                $totals['cgst'] += $cgstAmount;
+                $totals['sgst'] += $sgstAmount;
+                $totals['igst'] += $igstAmount;
+
+                $totals['shipping'] += $lineShippingCharge;
+                $totals['service_charge'] += $lineServiceCharge;
 
                 $itemsWithTaxSplit[] = [
-                    'product_id'              => $item->product_id,
-                    'product'                 => $item->product,
-                    'variant_id'              => $item->variant_id ?? null,
-                    'variant'                 => $item->variant ?? null,
-                    'quantity'                => $item->quantity,
-                    'unit_price'              => $unitPrice,
-                    'line_total'              => $lineTotal,
-                    'discounted_line_total'   => $discountedLineTotal,
-                    'item_discount'           => $itemDiscount,
-                    'tax_category'            => $taxCategoryName,
-                    'tax_category_rate'       => $taxCategoryRate,   // actual rate (record)
-                    'tax_rate'                => $taxRate,           // calculation rate (0)
-                    'cgst_rate'               => $cgstRate,          // actual split (record)
-                    'sgst_rate'               => $sgstRate,          // actual split (record)
-                    'igst_rate'               => $igstRate,          // actual split (record)
-                    'cgst_amount'             => $cgstAmount,        // actual amount (record)
-                    'sgst_amount'             => $sgstAmount,        // actual amount (record)
-                    'igst_amount'             => $igstAmount,        // actual amount (record)
-                    'tax_amount'              => $taxAmount,         // calculation amount (0)
-                    'record_tax_amount'       => $recordTaxAmount,   // actual amount (record)
-                    'final_line_total'        => $finalLineTotal,    // calc (no tax)
+                    'product_id' => $row['product_id'],
+                    'product' => $product,
+                    'variant_id' => $row['variant_id'],
+                    'variant' => $row['variant'],
+                    'quantity' => $quantity,
+
+                    'unit_price' => $unitPrice,
+                    'line_total' => $lineTotal,
+                    'discounted_line_total' => $discountedLineTotal,
+                    'item_discount' => $itemDiscount,
+
+                    'tax_category' => $taxCategoryName,
+                    'tax_category_rate' => $taxCategoryRate,
+                    'tax_rate' => $taxRate,
+
+                    'cgst_rate' => $cgstRate,
+                    'sgst_rate' => $sgstRate,
+                    'igst_rate' => $igstRate,
+
+                    'cgst_amount' => $cgstAmount,
+                    'sgst_amount' => $sgstAmount,
+                    'igst_amount' => $igstAmount,
+
+                    'tax_amount' => $taxAmount,
+                    'record_tax_amount' => $recordTaxAmount,
+
+                    'final_line_total' => $finalLineTotal,
+
                     'product_shipping_charge' => $productShippingCharge,
-                    'line_shipping_charge'    => $lineShippingCharge,
-                    'product_service_charge'  => $productServiceCharge,
-                    'line_service_charge'     => $lineServiceCharge,
-                    'variant_sku'             => $hasVariant ? $item->variant->sku : null,
-                    'variant_attributes'      => $hasVariant ? $item->variant->attributes : null,
+                    'line_shipping_charge' => $lineShippingCharge,
+
+                    'product_service_charge' => $productServiceCharge,
+                    'line_service_charge' => $lineServiceCharge,
+
+                    'variant_sku' => $row['variant']?->sku,
+                    'variant_attributes' => $row['variant']?->attributes,
+
+                    'is_combo_child' => $row['is_combo_child'],
+                    'source_id' => $row['source_id'],
                 ];
             }
 
-            // ============ Grand total (tax NOT added — calculation 0) ============
+            // ============================================================
+            // GRAND TOTAL
+            // ============================================================
+
             $grandTotal = round(
                 $totals['subtotal']
                     - $totals['coupon_discount']
-                    + $totals['tax']          // 0
+                    + $totals['tax']
                     + $totals['shipping']
                     + $totals['service_charge']
                     - $coinRedeemedAmount,
                 2
             );
 
-            // ============ Tax breakdown summary (actual record) ============
+            // ============================================================
+            // TAX BREAKDOWN
+            // ============================================================
+
             $taxBreakdown = [
+
                 'items' => array_map(function ($row) {
+
                     return [
-                        'product_id'                 => $row['product_id'],
-                        'product_name'               => $row['product']->name,
-                        'product_code'               => $row['product']->product_code ?? null,
-                        'variant_id'                 => $row['variant_id'],
-                        'variant_sku'                => $row['variant_sku'],
-                        'variant_attributes'         => $row['variant_attributes'],
-                        'quantity'                   => $row['quantity'],
-                        'unit_price'                 => $row['unit_price'],
+                        'product_id' => $row['product_id'],
+                        'product_name' => $row['product']->name,
+                        'product_code' => $row['product']->product_code ?? null,
+
+                        'variant_id' => $row['variant_id'],
+                        'variant_sku' => $row['variant_sku'],
+                        'variant_attributes' => $row['variant_attributes'],
+
+                        'quantity' => $row['quantity'],
+                        'unit_price' => $row['unit_price'],
+
                         'line_total_before_discount' => round($row['line_total'], 2),
-                        'line_total_after_discount'  => round($row['discounted_line_total'], 2),
-                        'tax_category'               => $row['tax_category'],
-                        'tax_rate'                   => $row['tax_category_rate'],   // actual
-                        'cgst_rate'                  => round($row['cgst_rate'], 2),
-                        'sgst_rate'                  => round($row['sgst_rate'], 2),
-                        'igst_rate'                  => round($row['igst_rate'], 2),
-                        'cgst_amount'                => round($row['cgst_amount'], 2),       // actual
-                        'sgst_amount'                => round($row['sgst_amount'], 2),       // actual
-                        'igst_amount'                => round($row['igst_amount'], 2),       // actual
-                        'tax_amount'                 => round($row['record_tax_amount'], 2), // actual
-                        'line_total_after_tax'       => round($row['discounted_line_total'] + $row['tax_amount'], 2), // calc (no tax)
-                        'shipping_charge_per_unit'   => round($row['product_shipping_charge'], 2),
-                        'shipping_charge'            => round($row['line_shipping_charge'], 2),
-                        'service_charge_per_unit'    => $row['product_service_charge'] !== null
-                            ? round((float) $row['product_service_charge'], 2) : null,
-                        'total_service_charge'       => $row['product_service_charge'] !== null
-                            ? round($row['line_service_charge'], 2) : null,
+                        'line_total_after_discount' => round($row['discounted_line_total'], 2),
+
+                        'tax_category' => $row['tax_category'],
+                        'tax_rate' => $row['tax_category_rate'],
+
+                        'cgst_rate' => round($row['cgst_rate'], 2),
+                        'sgst_rate' => round($row['sgst_rate'], 2),
+                        'igst_rate' => round($row['igst_rate'], 2),
+
+                        'cgst_amount' => round($row['cgst_amount'], 2),
+                        'sgst_amount' => round($row['sgst_amount'], 2),
+                        'igst_amount' => round($row['igst_amount'], 2),
+
+                        'tax_amount' => round($row['record_tax_amount'], 2),
+
+                        'line_total_after_tax' => round(
+                            $row['discounted_line_total'] + $row['tax_amount'],
+                            2
+                        ),
+
+                        'shipping_charge_per_unit' => round(
+                            $row['product_shipping_charge'],
+                            2
+                        ),
+
+                        'shipping_charge' => round(
+                            $row['line_shipping_charge'],
+                            2
+                        ),
+
+                        'service_charge_per_unit' => $row['product_service_charge'] !== null
+                            ? round((float) $row['product_service_charge'], 2)
+                            : null,
+
+                        'total_service_charge' => $row['product_service_charge'] !== null
+                            ? round($row['line_service_charge'], 2)
+                            : null,
+
+                        'is_combo_child' => $row['is_combo_child'],
                     ];
                 }, $itemsWithTaxSplit),
+
                 'summary' => [
-                    'subtotal'                => round($totals['subtotal'], 2),
-                    'coupon_discount'         => round($totals['coupon_discount'], 2),
-                    'subtotal_after_discount' => round($totals['subtotal'] - $totals['coupon_discount'], 2),
-                    'total_tax'               => round($totals['cgst'] + $totals['sgst'] + $totals['igst'], 2), // actual
-                    'total_cgst'              => round($totals['cgst'], 2), // actual
-                    'total_sgst'              => round($totals['sgst'], 2), // actual
-                    'total_igst'              => round($totals['igst'], 2), // actual
-                    'shipping_charge'         => round($totals['shipping'], 2),
-                    'service_charge'          => round($totals['service_charge'], 2),
-                    'coin_redeemed'           => $coinsUsed,
-                    'coin_redeemed_amount'    => round($coinRedeemedAmount, 2),
-                    'grand_total'             => $grandTotal,
+                    'subtotal' => round($totals['subtotal'], 2),
+                    'coupon_discount' => round($totals['coupon_discount'], 2),
+
+                    'subtotal_after_discount' => round(
+                        $totals['subtotal'] - $totals['coupon_discount'],
+                        2
+                    ),
+
+                    'total_tax' => round(
+                        $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+                        2
+                    ),
+
+                    'total_cgst' => round($totals['cgst'], 2),
+                    'total_sgst' => round($totals['sgst'], 2),
+                    'total_igst' => round($totals['igst'], 2),
+
+                    'shipping_charge' => round($totals['shipping'], 2),
+                    'service_charge' => round($totals['service_charge'], 2),
+
+                    'coin_redeemed' => $coinsUsed,
+                    'coin_redeemed_amount' => round($coinRedeemedAmount, 2),
+
+                    'grand_total' => $grandTotal,
                 ],
+
                 'tax_by_category' => $this->calculateTaxByCategory(
                     array_map(fn($r) => [
-                        'product_name'              => $r['product']->name,
-                        'tax_category'              => $r['tax_category'],
-                        'tax_rate'                  => $r['tax_category_rate'],
+                        'product_name' => $r['product']->name,
+                        'tax_category' => $r['tax_category'],
+                        'tax_rate' => $r['tax_category_rate'],
                         'line_total_after_discount' => $r['discounted_line_total'],
-                        'tax_amount'                => $r['record_tax_amount'],  // actual
-                        'cgst_amount'               => $r['cgst_amount'],        // actual
-                        'sgst_amount'               => $r['sgst_amount'],        // actual
-                        'igst_amount'               => $r['igst_amount'],        // actual
+                        'tax_amount' => $r['record_tax_amount'],
+                        'cgst_amount' => $r['cgst_amount'],
+                        'sgst_amount' => $r['sgst_amount'],
+                        'igst_amount' => $r['igst_amount'],
                     ], $itemsWithTaxSplit)
                 ),
+
                 'delivery_state' => $deliveryState,
                 'supplier_state' => $supplierState,
             ];
 
-            // ============ CREATE SINGLE ORDER ============
+            // ============================================================
+            // CREATE SINGLE ORDER
+            // ============================================================
+
             $order = Order::create([
-                'order_reference'      => 'ORD' . strtoupper(uniqid()),
-                'user_id'              => $user->id,
-                'billing_address_id'   => $data['address_id'],
-                'delivery_address_id'  => $data['address_id'],
-                'order_type'           => $user->isDistributor() ? 'distributor' : 'retail',
-                'subtotal'             => round($totals['subtotal'], 2),
-                'total_gst'            => round($totals['cgst'] + $totals['sgst'] + $totals['igst'], 2), // actual
-                'total_cgst'           => round($totals['cgst'], 2),   // actual
-                'total_sgst'           => round($totals['sgst'], 2),   // actual
-                'total_igst'           => round($totals['igst'], 2),   // actual
-                'shipping_charge'      => round($totals['shipping'], 2),
-                'shipping_method_id'   => null,
-                'coupon_code'          => $couponCode,
-                'coupon_discount'      => round($totals['coupon_discount'], 2),
-                'coin_redeemed'        => $coinsUsed,
+
+                'order_reference' => 'ORD' . strtoupper(uniqid()),
+                'user_id' => $user->id,
+
+                'billing_address_id' => $data['address_id'],
+                'delivery_address_id' => $data['address_id'],
+
+                'order_type' => $isDistributor ? 'distributor' : 'retail',
+
+                'subtotal' => round($totals['subtotal'], 2),
+
+                'total_gst' => round(
+                    $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+                    2
+                ),
+
+                'total_cgst' => round($totals['cgst'], 2),
+                'total_sgst' => round($totals['sgst'], 2),
+                'total_igst' => round($totals['igst'], 2),
+
+                'shipping_charge' => round($totals['shipping'], 2),
+
+                'shipping_method_id' => null,
+
+                'coupon_code' => $couponCode,
+                'coupon_discount' => round($totals['coupon_discount'], 2),
+
+                'coin_redeemed' => $coinsUsed,
                 'coin_redeemed_amount' => round($coinRedeemedAmount, 2),
-                'total_payable'        => $grandTotal, // includes service charge, tax = 0
-                'amount_paid'          => 0,
-                'status'               => 'pending',
-                'tax_breakdown'        => json_encode($taxBreakdown),
-                'summary_data'         => json_encode($summary),
-                'payment_gateway'      => $data['payment_gateway'] ?? null,
-                'checkout_type'        => $isBuyNow ? 'buy_now' : 'cart',
+
+                'total_payable' => $grandTotal,
+                'amount_paid' => 0,
+
+                'status' => 'pending',
+
+                'tax_breakdown' => json_encode($taxBreakdown),
+                'summary_data' => json_encode($summary),
+
+                'payment_gateway' => $data['payment_gateway'] ?? null,
+                'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
             ]);
 
-            // ============ CREATE ORDER LINES (actual rates + amounts) ============
+            // ============================================================
+            // CREATE ORDER LINES
+            // ============================================================
+
             foreach ($itemsWithTaxSplit as $row) {
+
                 OrderLine::create([
-                    'order_id'              => $order->id,
-                    'item_reference_id'     => $this->generateItemReference(),
-                    'product_id'            => $row['product_id'],
-                    'variant_id'            => $row['variant_id'],
-                    'quantity'              => $row['quantity'],
-                    'unit_price'            => round($row['unit_price'], 2),
-                    'shipping_charge'       => round($row['product_shipping_charge'], 2),
-                    'gst_rate'              => $row['tax_category_rate'],            // actual rate
-                    'cgst_rate'             => round($row['cgst_rate'], 2),          // actual split
-                    'sgst_rate'             => round($row['sgst_rate'], 2),          // actual split
-                    'igst_rate'             => round($row['igst_rate'], 2),          // actual split
-                    'gst_amount'            => round($row['record_tax_amount'], 2),  // actual amount
-                    'cgst_amount'           => round($row['cgst_amount'], 2),        // actual amount
-                    'sgst_amount'           => round($row['sgst_amount'], 2),        // actual amount
-                    'igst_amount'           => round($row['igst_amount'], 2),        // actual amount
-                    'line_total'            => round($row['final_line_total'], 2),   // calc (no tax)
-                    'commissionable_volume' => $row['product']->commissionable_volume ?? 0,
+
+                    'order_id' => $order->id,
+
+                    'item_reference_id' => $this->generateItemReference(),
+
+                    'product_id' => $row['product_id'],
+                    'variant_id' => $row['variant_id'],
+
+                    'quantity' => $row['quantity'],
+
+                    // Actual individual product distributor/retail price.
+                    'unit_price' => round($row['unit_price'], 2),
+
+                    // Combo shipping is saved only on the first child line.
+                    'shipping_charge' => round(
+                        $row['product_shipping_charge'],
+                        2
+                    ),
+
+                    'gst_rate' => $row['tax_category_rate'],
+
+                    'cgst_rate' => round($row['cgst_rate'], 2),
+                    'sgst_rate' => round($row['sgst_rate'], 2),
+                    'igst_rate' => round($row['igst_rate'], 2),
+
+                    'gst_amount' => round($row['record_tax_amount'], 2),
+
+                    'cgst_amount' => round($row['cgst_amount'], 2),
+                    'sgst_amount' => round($row['sgst_amount'], 2),
+                    'igst_amount' => round($row['igst_amount'], 2),
+
+                    'line_total' => round($row['final_line_total'], 2),
+
+                    'commissionable_volume' =>
+                    $row['product']->commissionable_volume ?? 0,
                 ]);
             }
 
-            // ============ VALIDATE AND SAVE IGNITE CV ALLOCATION ============
+            // ============================================================
+            // IGNITE CV ALLOCATION
+            // ============================================================
+
             if ($order->order_type === 'distributor') {
+
                 $cacheKey = "ignite_manual_alloc:{$order->user_id}";
+
                 $manualAllocation = Cache::get($cacheKey);
 
-                $this->saveValidatedIgniteAllocation($order, $manualAllocation);
+                $this->saveValidatedIgniteAllocation(
+                    $order,
+                    $manualAllocation
+                );
 
                 DB::afterCommit(function () use ($cacheKey) {
                     Cache::forget($cacheKey);
                 });
             }
 
-            // ============ RESERVE INVENTORY (atomic) ============
+        // ============================================================
+        // RESERVE INVENTORY
+        // ============================================================
+
             /** @var InventoryReservationService $reservationService */
             $reservationService = app(InventoryReservationService::class);
 
             $reservationItems = [];
+
             foreach ($order->lines()->get() as $line) {
+
                 $reservationItems[] = [
-                    'product_id'        => $line->product_id,
-                    'variant_id'        => $line->variant_id,
-                    'quantity'          => $line->quantity,
+                    'product_id' => $line->product_id,
+                    'variant_id' => $line->variant_id,
+                    'quantity' => $line->quantity,
                     'item_reference_id' => $line->item_reference_id,
                 ];
             }
 
-            $reservation = $reservationService->reserve($order->id, $reservationItems, 1);
+            $reservation = $reservationService->reserve(
+                $order->id,
+                $reservationItems,
+                1
+            );
 
             $order->update([
-                'reservation_token'      => $reservation['token'],
+                'reservation_token' => $reservation['token'],
                 'reservation_expires_at' => $reservation['expires_at'],
             ]);
 
-            // Update coin redemption
+            // ---------- Update coin redemption ----------
             if ($coinRedemption) {
-                $coinRedemption->update(['order_id' => $order->id]);
+                $coinRedemption->update([
+                    'order_id' => $order->id
+                ]);
             }
 
-            // ---------- Gateway order creation ----------
+            // ============================================================
+            // PAYMENT GATEWAY
+            // ============================================================
+
             $gateway = $data['payment_gateway'] ?? null;
+
             $gatewayPayload = [];
 
             if ($gateway === 'razorpay') {
-                $razorpayService = app(\App\Services\PaymentGateway\RazorpayService::class);
-                $razorpayOrder   = $razorpayService->createOrder($order);
-                $gatewayPayload  = [
+
+                $razorpayService = app(
+                    \App\Services\PaymentGateway\RazorpayService::class
+                );
+
+                $razorpayOrder = $razorpayService->createOrder($order);
+
+                $gatewayPayload = [
                     'razorpay_order_id' => $razorpayOrder['id'],
-                    'razorpay_key'      => config('services.razorpay.key_id'),
+                    'razorpay_key' => config('services.razorpay.key_id'),
                 ];
             } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
+
                 $gatewayPayload = [
-                    'payment_status'               => 'pending',
-                    'hdfc_gateway_key'             => $gateway,
-                    'payment_initiation_required'  => true,
+                    'payment_status' => 'pending',
+                    'hdfc_gateway_key' => $gateway,
+                    'payment_initiation_required' => true,
                 ];
             } elseif ($gateway === 'axispg') {
+
                 $axispg = new \App\Services\PaymentGateway\AxisPgService(
                     config('services.axispg')
                 );
+
                 $checkoutData = $axispg->createCheckoutPayload($order);
 
                 $gatewayPayload = [
-                    'payment_status'               => 'pending',
-                    'axispg_gateway_key'           => 'axispg',
-                    'payment_initiation_required'  => true,
-                    'axispg_checkout'              => $checkoutData,
+                    'payment_status' => 'pending',
+                    'axispg_gateway_key' => 'axispg',
+                    'payment_initiation_required' => true,
+                    'axispg_checkout' => $checkoutData,
                 ];
             } else {
-                throw new \Exception('Unsupported payment gateway: ' . $gateway);
+
+                throw new \Exception(
+                    'Unsupported payment gateway: ' . $gateway
+                );
             }
 
+            // ============================================================
+            // RESPONSE
+            // ============================================================
+
             return array_merge([
-                'order_id'               => $order->id,
-                'order_reference'        => $order->order_reference,
-                'total_items'            => count($itemsWithTaxSplit),
-                'total_amount'           => $grandTotal, // calc (no tax)
-                'status'                 => 'pending',
-                'checkout_type'          => $isBuyNow ? 'buy_now' : 'cart',
-                'gateway'                => $gateway,
-                'reservation_expires_at' => $reservation['expires_at']->toIso8601String(),
-                'service_charge'         => round($totals['service_charge'], 2),
-                'tax_split'              => [
+
+                'order_id' => $order->id,
+                'order_reference' => $order->order_reference,
+
+                'total_items' => count($itemsWithTaxSplit),
+                'total_amount' => $grandTotal,
+
+                'status' => 'pending',
+                'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+                'gateway' => $gateway,
+
+                'reservation_expires_at' =>
+                $reservation['expires_at']->toIso8601String(),
+
+                'service_charge' => round($totals['service_charge'], 2),
+
+                'tax_split' => [
                     'delivery_state' => $deliveryState,
                     'supplier_state' => $supplierState,
-                    'total_cgst'     => round($totals['cgst'], 2), // actual
-                    'total_sgst'     => round($totals['sgst'], 2), // actual
-                    'total_igst'     => round($totals['igst'], 2), // actual
+
+                    'total_cgst' => round($totals['cgst'], 2),
+                    'total_sgst' => round($totals['sgst'], 2),
+                    'total_igst' => round($totals['igst'], 2),
                 ],
+
             ], $gatewayPayload);
         });
     }
+
 
     // public function placeOrder(int $userId, array $data): array
     // {
@@ -5954,851 +6228,847 @@ class CheckoutService
     // }
 
     public function saveValidatedIgniteAllocation(
-    Order $order,
-    ?array $manualAllocation = null
-): void {
+        Order $order,
+        ?array $manualAllocation = null
+    ): void {
 
-    // ============================================================
-    // 1. DISTRIBUTOR ORDER CHECK
-    // ============================================================
+        // ============================================================
+        // 1. DISTRIBUTOR ORDER CHECK
+        // ============================================================
 
-    if ($order->order_type !== 'distributor') {
-        return;
-    }
+        if ($order->order_type !== 'distributor') {
+            return;
+        }
 
-    $fail = static function (string $message): void {
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'allocations' => [$message],
+        $fail = static function (string $message): void {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'allocations' => [$message],
+            ]);
+        };
+
+        $order->load(['lines.product', 'user']);
+
+
+        // ============================================================
+        // 2. GENERATE LATEST IGNITE ALLOCATION PLAN
+        // ============================================================
+
+        $planner = app(
+            \App\Services\Ignite\CvAllocationPlanner::class
+        );
+
+        $plan = $planner->plan($order);
+
+        if (!isset($plan['total_cv'])) {
+            $fail('Unable to calculate order CV.');
+        }
+
+        $totalCv = (float) $plan['total_cv'];
+
+        Log::info('Ignite CV allocation plan generated', [
+            'order_id' => $order->id,
+            'user_id' => $order->user_id,
+            'main_ba_id' => $plan['main_ba_id'] ?? null,
+            'total_cv' => $totalCv,
+            'is_manual' => $manualAllocation !== null,
+            'skipped_lines' => $plan['skipped_lines'] ?? [],
         ]);
-    };
-
-    $order->load(['lines.product', 'user']);
 
 
-    // ============================================================
-    // 2. GENERATE LATEST IGNITE ALLOCATION PLAN
-    // ============================================================
+        // ============================================================
+        // 3. ZERO CV ORDER HANDLING
+        // ============================================================
 
-    $planner = app(
-        \App\Services\Ignite\CvAllocationPlanner::class
-    );
+        if ($totalCv <= 0) {
 
-    $plan = $planner->plan($order);
+            foreach ($order->lines as $line) {
 
-    if (!isset($plan['total_cv'])) {
-        $fail('Unable to calculate order CV.');
-    }
+                if ((float) ($line->commissionable_volume ?? 0) > 0) {
 
-    $totalCv = (float) $plan['total_cv'];
+                    $fail(
+                        "Ignite catalog mapping is missing for product "
+                            . $line->product_id . "."
+                    );
+                }
+            }
 
-    Log::info('Ignite CV allocation plan generated', [
-        'order_id' => $order->id,
-        'user_id' => $order->user_id,
-        'main_ba_id' => $plan['main_ba_id'] ?? null,
-        'total_cv' => $totalCv,
-        'is_manual' => $manualAllocation !== null,
-        'skipped_lines' => $plan['skipped_lines'] ?? [],
-    ]);
+            if (
+                !empty($manualAllocation['allocations']) ||
+                !empty($manualAllocation['extra_tcs'])
+            ) {
+                $fail('Allocation provided for a zero CV order.');
+            }
+
+            Log::info('Ignite allocation skipped for zero CV order', [
+                'order_id' => $order->id,
+            ]);
+
+            return;
+        }
 
 
-    // ============================================================
-    // 3. ZERO CV ORDER HANDLING
-    // ============================================================
+        // ============================================================
+        // 4. VALIDATE GENERATED PLAN
+        // ============================================================
 
-    if ($totalCv <= 0) {
+        if (
+            !empty($plan['error']) ||
+            !empty($plan['blocking']) ||
+            empty($plan['validations']['sum_match'])
+        ) {
+
+            $message = implode(' ', $plan['blocking'] ?? []);
+
+            $fail(
+                $message ?: 'CV allocation validation failed.'
+            );
+        }
+
+
+        // ============================================================
+        // 5. VALIDATE PRODUCT CATALOG MAPPING
+        // ============================================================
+
+        $skippedIds = collect($plan['skipped_lines'] ?? [])
+            ->pluck('product_id')
+            ->all();
 
         foreach ($order->lines as $line) {
 
-            if ((float) ($line->commissionable_volume ?? 0) > 0) {
+            if (
+                in_array($line->product_id, $skippedIds) &&
+                (float) ($line->commissionable_volume ?? 0) > 0
+            ) {
 
                 $fail(
-                    "Ignite catalog mapping is missing for product "
-                    . $line->product_id . "."
+                    "Ignite mapping missing for product "
+                        . $line->product_id . "."
                 );
             }
         }
 
+
+        // ============================================================
+        // 6. NORMALIZE DEFAULT AND MANUAL ALLOCATIONS
+        // ============================================================
+
+        $expected = $this->normalizeIgniteAllocation(
+            $plan['allocations'],
+            $plan['extra_tcs'] ?? []
+        );
+
+        $selected = $manualAllocation !== null
+            ? $this->normalizeIgniteAllocation(
+                $manualAllocation['allocations'] ?? [],
+                $manualAllocation['extra_tcs'] ?? []
+            )
+            : $expected;
+
         if (
-            !empty($manualAllocation['allocations']) ||
-            !empty($manualAllocation['extra_tcs'])
+            abs((float) $selected['total_cv'] - $totalCv) > 0.0001
         ) {
-            $fail('Allocation provided for a zero CV order.');
+
+            $fail(
+                "Allocated CV {$selected['total_cv']} "
+                    . "does not match order CV {$totalCv}."
+            );
         }
 
-        Log::info('Ignite allocation skipped for zero CV order', [
+        Log::info('Ignite allocation comparison', [
             'order_id' => $order->id,
+            'total_cv' => $totalCv,
+            'expected_allocations' => $expected['allocations'],
+            'selected_allocations' => $selected['allocations'],
+            'expected_extra_tcs' => $expected['extra_tcs'],
+            'selected_extra_tcs' => $selected['extra_tcs'],
         ]);
 
-        return;
-    }
+
+        // ============================================================
+        // 7. VALIDATE CV ALLOCATION RULES
+        // ============================================================
+
+        $toMap = static function (array $rows): array {
+
+            $map = [];
+
+            foreach ($rows as $row) {
+
+                $key = isset($row['extra_tc'])
+                    ? 'extra_tc:' . $row['extra_tc']
+                    : 'ba:' . strtoupper($row['ba_id']);
+
+                $map[$key] = (float) $row['cv'];
+            }
+
+            return $map;
+        };
+
+        $selectedMap = $toMap($selected['allocations']);
+
+        $expectedMap = $toMap($expected['allocations']);
+
+        $summary = $plan['summary'] ?? [];
+
+        $nodes = $summary['nodes'] ?? [];
+
+        $qualifyCv = (float) ($summary['qualify_cv'] ?? 0);
 
 
-    // ============================================================
-    // 4. VALIDATE GENERATED PLAN
-    // ============================================================
-
-    if (
-        !empty($plan['error']) ||
-        !empty($plan['blocking']) ||
-        empty($plan['validations']['sum_match'])
-    ) {
-
-        $message = implode(' ', $plan['blocking'] ?? []);
-
-        $fail(
-            $message ?: 'CV allocation validation failed.'
-        );
-    }
-
-
-    // ============================================================
-    // 5. VALIDATE PRODUCT CATALOG MAPPING
-    // ============================================================
-
-    $skippedIds = collect($plan['skipped_lines'] ?? [])
-        ->pluck('product_id')
-        ->all();
-
-    foreach ($order->lines as $line) {
+        // ============================================================
+        // 7.1. VALIDATE ORIGINAL TRACKING CENTRES
+        // ============================================================
 
         if (
-            in_array($line->product_id, $skippedIds) &&
-            (float) ($line->commissionable_volume ?? 0) > 0
+            $qualifyCv <= 0 ||
+            empty($nodes['001']['ba_id']) ||
+            empty($nodes['002']['ba_id']) ||
+            empty($nodes['003']['ba_id'])
         ) {
+            $fail('Unable to verify Ignite qualification details.');
+        }
+
+        $ba001 = 'ba:' . strtoupper($nodes['001']['ba_id']);
+
+        $ba002 = 'ba:' . strtoupper($nodes['002']['ba_id']);
+
+        $ba003 = 'ba:' . strtoupper($nodes['003']['ba_id']);
+
+        $existing001 = (float) (
+            $nodes['001']['cv_allocated'] ?? 0
+        );
+
+        $existing002 = (float) (
+            $nodes['002']['cv_allocated'] ?? 0
+        );
+
+        $existing003 = (float) (
+            $nodes['003']['cv_allocated'] ?? 0
+        );
+
+        $selected001 = (float) ($selectedMap[$ba001] ?? 0);
+
+        $selected002 = (float) ($selectedMap[$ba002] ?? 0);
+
+        $selected003 = (float) ($selectedMap[$ba003] ?? 0);
+
+        $is001Qualified =
+            !empty($nodes['001']['already_qualified']) ||
+            !empty($nodes['001']['qualified_at']);
+
+
+        // ============================================================
+        // 7.2. TC-001 FIXED QUALIFICATION ALLOCATION
+        // ============================================================
+
+        $required001 = $is001Qualified
+            ? 0.0
+            : min(
+                $totalCv,
+                max(0.0, $qualifyCv - $existing001)
+            );
+
+        if (abs($selected001 - $required001) > 0.0001) {
 
             $fail(
-                "Ignite mapping missing for product "
-                . $line->product_id . "."
-            );
-        }
-    }
-
-
-    // ============================================================
-    // 6. NORMALIZE DEFAULT AND MANUAL ALLOCATIONS
-    // ============================================================
-
-    $expected = $this->normalizeIgniteAllocation(
-        $plan['allocations'],
-        $plan['extra_tcs'] ?? []
-    );
-
-    $selected = $manualAllocation !== null
-        ? $this->normalizeIgniteAllocation(
-            $manualAllocation['allocations'] ?? [],
-            $manualAllocation['extra_tcs'] ?? []
-        )
-        : $expected;
-
-    if (
-        abs((float) $selected['total_cv'] - $totalCv) > 0.0001
-    ) {
-
-        $fail(
-            "Allocated CV {$selected['total_cv']} "
-            . "does not match order CV {$totalCv}."
-        );
-    }
-
-    Log::info('Ignite allocation comparison', [
-        'order_id' => $order->id,
-        'total_cv' => $totalCv,
-        'expected_allocations' => $expected['allocations'],
-        'selected_allocations' => $selected['allocations'],
-        'expected_extra_tcs' => $expected['extra_tcs'],
-        'selected_extra_tcs' => $selected['extra_tcs'],
-    ]);
-
-
-    // ============================================================
-    // 7. VALIDATE CV ALLOCATION RULES
-    // ============================================================
-
-    $toMap = static function (array $rows): array {
-
-        $map = [];
-
-        foreach ($rows as $row) {
-
-            $key = isset($row['extra_tc'])
-                ? 'extra_tc:' . $row['extra_tc']
-                : 'ba:' . strtoupper($row['ba_id']);
-
-            $map[$key] = (float) $row['cv'];
-        }
-
-        return $map;
-    };
-
-    $selectedMap = $toMap($selected['allocations']);
-
-    $expectedMap = $toMap($expected['allocations']);
-
-    $summary = $plan['summary'] ?? [];
-
-    $nodes = $summary['nodes'] ?? [];
-
-    $qualifyCv = (float) ($summary['qualify_cv'] ?? 0);
-
-
-    // ============================================================
-    // 7.1. VALIDATE ORIGINAL TRACKING CENTRES
-    // ============================================================
-
-    if (
-        $qualifyCv <= 0 ||
-        empty($nodes['001']['ba_id']) ||
-        empty($nodes['002']['ba_id']) ||
-        empty($nodes['003']['ba_id'])
-    ) {
-        $fail('Unable to verify Ignite qualification details.');
-    }
-
-    $ba001 = 'ba:' . strtoupper($nodes['001']['ba_id']);
-
-    $ba002 = 'ba:' . strtoupper($nodes['002']['ba_id']);
-
-    $ba003 = 'ba:' . strtoupper($nodes['003']['ba_id']);
-
-    $existing001 = (float) (
-        $nodes['001']['cv_allocated'] ?? 0
-    );
-
-    $existing002 = (float) (
-        $nodes['002']['cv_allocated'] ?? 0
-    );
-
-    $existing003 = (float) (
-        $nodes['003']['cv_allocated'] ?? 0
-    );
-
-    $selected001 = (float) ($selectedMap[$ba001] ?? 0);
-
-    $selected002 = (float) ($selectedMap[$ba002] ?? 0);
-
-    $selected003 = (float) ($selectedMap[$ba003] ?? 0);
-
-    $is001Qualified =
-        !empty($nodes['001']['already_qualified']) ||
-        !empty($nodes['001']['qualified_at']);
-
-
-    // ============================================================
-    // 7.2. TC-001 FIXED QUALIFICATION ALLOCATION
-    // ============================================================
-
-    $required001 = $is001Qualified
-        ? 0.0
-        : min(
-            $totalCv,
-            max(0.0, $qualifyCv - $existing001)
-        );
-
-    if (abs($selected001 - $required001) > 0.0001) {
-
-        $fail(
-            "TC-001 must receive exactly {$required001} CV."
-        );
-    }
-
-
-    // ============================================================
-    // 7.3. VALIDATE ALLOWED AND EDITABLE TARGETS
-    // ============================================================
-
-    $allowedTargets = array_unique(
-        array_merge(
-            [$ba001, $ba002, $ba003],
-            array_keys($expectedMap)
-        )
-    );
-
-    foreach ($selectedMap as $target => $cv) {
-
-        if (!in_array($target, $allowedTargets, true)) {
-
-            $fail(
-                "Invalid CV allocation target: {$target}."
-            );
-        }
-    }
-
-    // Original editable targets.
-
-    $editableTargets = [$ba002, $ba003];
-
-    // NEW: Allow manual CV redistribution between Extra TCs.
-
-    $extraTcTargets = [];
-
-    foreach (array_keys($expectedMap) as $target) {
-
-        if (str_starts_with($target, 'extra_tc:')) {
-
-            $editableTargets[] = $target;
-
-            $extraTcTargets[] = $target;
-        }
-    }
-
-    // Prevent changes to non-editable targets.
-
-    foreach ($allowedTargets as $target) {
-
-        if (in_array($target, $editableTargets, true)) {
-            continue;
-        }
-
-        $selectedCv = (float) (
-            $selectedMap[$target] ?? 0
-        );
-
-        $expectedCv = (float) (
-            $expectedMap[$target] ?? 0
-        );
-
-        if (abs($selectedCv - $expectedCv) > 0.0001) {
-
-            $fail(
-                "CV allocation cannot be changed for {$target}."
-            );
-        }
-    }
-
-
-    // ============================================================
-    // 7.4. VALIDATE TC-002 AND TC-003 REDISTRIBUTION
-    // ============================================================
-
-    $expectedCombinedCv =
-        (float) ($expectedMap[$ba002] ?? 0) +
-        (float) ($expectedMap[$ba003] ?? 0);
-
-    $selectedCombinedCv =
-        $selected002 + $selected003;
-
-    if (
-        abs($selectedCombinedCv - $expectedCombinedCv) > 0.0001
-    ) {
-
-        $fail(
-            'Combined TC-002 and TC-003 CV cannot be changed.'
-        );
-    }
-
-    $required002 = max(
-        0.0,
-        $qualifyCv - $existing002
-    );
-
-    $required003 = max(
-        0.0,
-        $qualifyCv - $existing003
-    );
-
-    $requiredOriginalCv =
-        $required002 + $required003;
-
-    if (
-        $selectedCombinedCv + 0.0001 >= $requiredOriginalCv
-    ) {
-
-        if ($selected002 + 0.0001 < $required002) {
-
-            $fail(
-                "TC-002 requires at least {$required002} CV."
+                "TC-001 must receive exactly {$required001} CV."
             );
         }
 
-        if ($selected003 + 0.0001 < $required003) {
 
-            $fail(
-                "TC-003 requires at least {$required003} CV."
-            );
-        }
+        // ============================================================
+        // 7.3. VALIDATE ALLOWED AND EDITABLE TARGETS
+        // ============================================================
 
-    } else {
-
-        $expected002 = (float) (
-            $expectedMap[$ba002] ?? 0
-        );
-
-        $expected003 = (float) (
-            $expectedMap[$ba003] ?? 0
-        );
-
-        if (
-            abs($selected002 - $expected002) > 0.0001 ||
-            abs($selected003 - $expected003) > 0.0001
-        ) {
-
-            $fail(
-                'Insufficient CV for manual redistribution '
-                . 'between original TCs.'
-            );
-        }
-    }
-
-
-    // ============================================================
-    // 7.5. NEW: VALIDATE EXTRA TC CV REDISTRIBUTION
-    // ============================================================
-
-    // Individual Extra TC CV can increase or decrease.
-    // Combined Extra TC CV must remain unchanged.
-    // Every planned Extra TC must retain positive CV.
-    // No hardcoded maximum of 600 CV per Extra TC.
-
-    $expectedExtraCv = 0.0;
-
-    $selectedExtraCv = 0.0;
-
-    foreach ($extraTcTargets as $target) {
-
-        $expectedCv = (float) (
-            $expectedMap[$target] ?? 0
-        );
-
-        $allocatedCv = (float) (
-            $selectedMap[$target] ?? 0
-        );
-
-        $expectedExtraCv += $expectedCv;
-
-        if ($allocatedCv <= 0) {
-
-            $extraTcIndex = (int) str_replace(
-                'extra_tc:',
-                '',
-                $target
-            );
-
-            $fail(
-                "CV must be greater than zero for Extra TC "
-                . ($extraTcIndex + 1) . "."
-            );
-        }
-
-        $selectedExtraCv += $allocatedCv;
-    }
-
-    if (
-        abs($selectedExtraCv - $expectedExtraCv) > 0.0001
-    ) {
-
-        $fail(
-            "Total Extra TC CV must remain {$expectedExtraCv}. "
-            . "Currently allocated {$selectedExtraCv}."
-        );
-    }
-
-    Log::info('Ignite Extra TC CV redistribution validated', [
-        'order_id' => $order->id,
-        'expected_extra_cv' => $expectedExtraCv,
-        'selected_extra_cv' => $selectedExtraCv,
-        'extra_tc_targets' => $extraTcTargets,
-        'is_manual' => $manualAllocation !== null,
-    ]);
-
-
-    // ============================================================
-    // 7.6. ORIGINAL TCS MUST BE QUALIFIED FIRST
-    // ============================================================
-
-    $hasLaterAllocation = false;
-
-    foreach ($selectedMap as $target => $cv) {
-
-        if (
-            $cv > 0 &&
-            !in_array(
-                $target,
+        $allowedTargets = array_unique(
+            array_merge(
                 [$ba001, $ba002, $ba003],
-                true
+                array_keys($expectedMap)
             )
-        ) {
+        );
 
-            $hasLaterAllocation = true;
+        foreach ($selectedMap as $target => $cv) {
 
-            break;
+            if (!in_array($target, $allowedTargets, true)) {
+
+                $fail(
+                    "Invalid CV allocation target: {$target}."
+                );
+            }
         }
-    }
 
-    if (
-        $hasLaterAllocation ||
-        !empty($selected['extra_tcs'])
-    ) {
+        // Original editable targets.
+
+        $editableTargets = [$ba002, $ba003];
+
+        // NEW: Allow manual CV redistribution between Extra TCs.
+
+        $extraTcTargets = [];
+
+        foreach (array_keys($expectedMap) as $target) {
+
+            if (str_starts_with($target, 'extra_tc:')) {
+
+                $editableTargets[] = $target;
+
+                $extraTcTargets[] = $target;
+            }
+        }
+
+        // Prevent changes to non-editable targets.
+
+        foreach ($allowedTargets as $target) {
+
+            if (in_array($target, $editableTargets, true)) {
+                continue;
+            }
+
+            $selectedCv = (float) (
+                $selectedMap[$target] ?? 0
+            );
+
+            $expectedCv = (float) (
+                $expectedMap[$target] ?? 0
+            );
+
+            if (abs($selectedCv - $expectedCv) > 0.0001) {
+
+                $fail(
+                    "CV allocation cannot be changed for {$target}."
+                );
+            }
+        }
+
+
+        // ============================================================
+        // 7.4. VALIDATE TC-002 AND TC-003 REDISTRIBUTION
+        // ============================================================
+
+        $expectedCombinedCv =
+            (float) ($expectedMap[$ba002] ?? 0) +
+            (float) ($expectedMap[$ba003] ?? 0);
+
+        $selectedCombinedCv =
+            $selected002 + $selected003;
 
         if (
-            ($existing002 + $selected002) + 0.0001 < $qualifyCv ||
-            ($existing003 + $selected003) + 0.0001 < $qualifyCv
+            abs($selectedCombinedCv - $expectedCombinedCv) > 0.0001
         ) {
 
             $fail(
-                'TC-002 and TC-003 must hold the required '
-                . 'qualification CV before allocating CV '
-                . 'to Extra TCs or later nodes.'
+                'Combined TC-002 and TC-003 CV cannot be changed.'
             );
         }
-    }
 
-    Log::info('Ignite CV allocation validated', [
-        'order_id' => $order->id,
-        'qualify_cv' => $qualifyCv,
-        'tc001' => [
-            'existing_cv' => $existing001,
-            'allocated_cv' => $selected001,
-            'final_cv' => $existing001 + $selected001,
-        ],
-        'tc002' => [
-            'existing_cv' => $existing002,
-            'allocated_cv' => $selected002,
-            'final_cv' => $existing002 + $selected002,
-        ],
-        'tc003' => [
-            'existing_cv' => $existing003,
-            'allocated_cv' => $selected003,
-            'final_cv' => $existing003 + $selected003,
-        ],
-        'extra_tc_cv' => $selectedExtraCv,
-    ]);
-
-
-    // ============================================================
-    // 8. VALIDATE EXTRA TC ENTITLEMENT AND INDEXES
-    // ============================================================
-
-    $selectedExtraTcCount = count(
-        $selected['extra_tcs']
-    );
-
-    $expectedExtraTcCount = count(
-        $expected['extra_tcs']
-    );
-
-    if ($selectedExtraTcCount !== $expectedExtraTcCount) {
-
-        $fail(
-            "Invalid Extra TC entitlement. "
-            . "Expected {$expectedExtraTcCount}, "
-            . "received {$selectedExtraTcCount}."
+        $required002 = max(
+            0.0,
+            $qualifyCv - $existing002
         );
-    }
 
-    foreach ($selected['allocations'] as $allocation) {
+        $required003 = max(
+            0.0,
+            $qualifyCv - $existing003
+        );
 
-        if (!isset($allocation['extra_tc'])) {
-            continue;
-        }
-
-        $extraTcIndex = (int) $allocation['extra_tc'];
+        $requiredOriginalCv =
+            $required002 + $required003;
 
         if (
-            $extraTcIndex < 0 ||
-            $extraTcIndex >= $selectedExtraTcCount
+            $selectedCombinedCv + 0.0001 >= $requiredOriginalCv
         ) {
 
-            $fail('Invalid Extra TC allocation index.');
-        }
-    }
-
-
-    // ============================================================
-    // 9. VALIDATE EXTRA TC PLACEMENT NETWORK
-    // ============================================================
-
-    if (!empty($selected['extra_tcs'])) {
-
-        $ignite = app(
-            \App\Sdks\Partner\IgniteClient::class
-        );
-
-        $mainBaId = $plan['main_ba_id'] ?? null;
-
-        if (empty($mainBaId)) {
-
-            $fail('Main BA ID is missing.');
-        }
-
-        $treeRes = $ignite->binaryTree(
-            $mainBaId,
-            5
-        );
-
-        if (
-            ($treeRes['code'] ?? null) !==
-            \App\Sdks\Partner\ResultCode::OK->value
-        ) {
-
-            Log::warning('Ignite placement network failed', [
-                'order_id' => $order->id,
-                'main_ba_id' => $mainBaId,
-                'code' => $treeRes['code'] ?? null,
-            ]);
-
-            $fail('Unable to verify placement network.');
-        }
-
-        $rows = collect(
-            $treeRes['data']['rows'] ?? []
-        );
-
-        if ($rows->isEmpty()) {
-
-            $fail('Ignite placement network is unavailable.');
-        }
-
-        $root = $rows->first(
-            static function ($row) {
-
-                return isset($row['level']) &&
-                    (int) $row['level'] === 0;
-            }
-        );
-
-        if (!$root || empty($root['member_id'])) {
-
-            $fail('Unable to verify the buyer binary network.');
-        }
-
-        $rootMemberId = (int) $root['member_id'];
-
-        $verifiedPlacements = [];
-
-        $usedSlots = [];
-
-
-        // ========================================================
-        // 9.1. VALIDATE EACH EXTRA TC PLACEMENT
-        // ========================================================
-
-        foreach ($selected['extra_tcs'] as $index => $tc) {
-
-            $placementMemberId = (int) (
-                $tc['placement_member_id'] ?? 0
-            );
-
-            $placementBaId = trim(
-                (string) ($tc['placement_ba_id'] ?? '')
-            );
-
-            $side = (int) ($tc['side'] ?? 0);
-
-            if (!in_array($side, [1, 2], true)) {
+            if ($selected002 + 0.0001 < $required002) {
 
                 $fail(
-                    "Invalid placement side for Extra TC {$index}."
+                    "TC-002 requires at least {$required002} CV."
                 );
             }
 
+            if ($selected003 + 0.0001 < $required003) {
+
+                $fail(
+                    "TC-003 requires at least {$required003} CV."
+                );
+            }
+        } else {
+
+            $expected002 = (float) (
+                $expectedMap[$ba002] ?? 0
+            );
+
+            $expected003 = (float) (
+                $expectedMap[$ba003] ?? 0
+            );
+
             if (
-                $placementMemberId <= 0 &&
-                $placementBaId === ''
+                abs($selected002 - $expected002) > 0.0001 ||
+                abs($selected003 - $expected003) > 0.0001
             ) {
 
                 $fail(
-                    "Placement parent is required "
-                    . "for Extra TC {$index}."
+                    'Insufficient CV for manual redistribution '
+                        . 'between original TCs.'
+                );
+            }
+        }
+
+
+        // ============================================================
+        // 7.5. NEW: VALIDATE EXTRA TC CV REDISTRIBUTION
+        // ============================================================
+
+        // Individual Extra TC CV can increase or decrease.
+        // Combined Extra TC CV must remain unchanged.
+        // Every planned Extra TC must retain positive CV.
+        // No hardcoded maximum of 600 CV per Extra TC.
+
+        $expectedExtraCv = 0.0;
+
+        $selectedExtraCv = 0.0;
+
+        foreach ($extraTcTargets as $target) {
+
+            $expectedCv = (float) (
+                $expectedMap[$target] ?? 0
+            );
+
+            $allocatedCv = (float) (
+                $selectedMap[$target] ?? 0
+            );
+
+            $expectedExtraCv += $expectedCv;
+
+            if ($allocatedCv <= 0) {
+
+                $extraTcIndex = (int) str_replace(
+                    'extra_tc:',
+                    '',
+                    $target
+                );
+
+                $fail(
+                    "CV must be greater than zero for Extra TC "
+                        . ($extraTcIndex + 1) . "."
                 );
             }
 
+            $selectedExtraCv += $allocatedCv;
+        }
 
-            // ====================================================
-            // 9.2. FIND PLACEMENT PARENT
-            // ====================================================
+        if (
+            abs($selectedExtraCv - $expectedExtraCv) > 0.0001
+        ) {
 
-            $parent = $placementMemberId > 0
+            $fail(
+                "Total Extra TC CV must remain {$expectedExtraCv}. "
+                    . "Currently allocated {$selectedExtraCv}."
+            );
+        }
 
-                ? $rows->firstWhere(
-                    'member_id',
-                    $placementMemberId
+        Log::info('Ignite Extra TC CV redistribution validated', [
+            'order_id' => $order->id,
+            'expected_extra_cv' => $expectedExtraCv,
+            'selected_extra_cv' => $selectedExtraCv,
+            'extra_tc_targets' => $extraTcTargets,
+            'is_manual' => $manualAllocation !== null,
+        ]);
+
+
+        // ============================================================
+        // 7.6. ORIGINAL TCS MUST BE QUALIFIED FIRST
+        // ============================================================
+
+        $hasLaterAllocation = false;
+
+        foreach ($selectedMap as $target => $cv) {
+
+            if (
+                $cv > 0 &&
+                !in_array(
+                    $target,
+                    [$ba001, $ba002, $ba003],
+                    true
                 )
+            ) {
 
-                : $rows->first(
-                    static function ($row) use ($placementBaId) {
+                $hasLaterAllocation = true;
 
-                        return strcasecmp(
-                            (string) ($row['ba_id'] ?? ''),
-                            $placementBaId
-                        ) === 0;
-                    }
-                );
-
-            if (!$parent || empty($parent['member_id'])) {
-
-                $fail(
-                    'Selected placement parent is outside '
-                    . 'the verified binary network.'
-                );
+                break;
             }
+        }
 
-            $parentId = (int) $parent['member_id'];
-
-            $parentBaId = trim(
-                (string) ($parent['ba_id'] ?? '')
-            );
+        if (
+            $hasLaterAllocation ||
+            !empty($selected['extra_tcs'])
+        ) {
 
             if (
-                $placementBaId !== '' &&
-                strcasecmp(
-                    $placementBaId,
-                    $parentBaId
-                ) !== 0
+                ($existing002 + $selected002) + 0.0001 < $qualifyCv ||
+                ($existing003 + $selected003) + 0.0001 < $qualifyCv
             ) {
 
                 $fail(
-                    'Placement member ID and BA ID do not match.'
+                    'TC-002 and TC-003 must hold the required '
+                        . 'qualification CV before allocating CV '
+                        . 'to Extra TCs or later nodes.'
                 );
             }
+        }
+
+        Log::info('Ignite CV allocation validated', [
+            'order_id' => $order->id,
+            'qualify_cv' => $qualifyCv,
+            'tc001' => [
+                'existing_cv' => $existing001,
+                'allocated_cv' => $selected001,
+                'final_cv' => $existing001 + $selected001,
+            ],
+            'tc002' => [
+                'existing_cv' => $existing002,
+                'allocated_cv' => $selected002,
+                'final_cv' => $existing002 + $selected002,
+            ],
+            'tc003' => [
+                'existing_cv' => $existing003,
+                'allocated_cv' => $selected003,
+                'final_cv' => $existing003 + $selected003,
+            ],
+            'extra_tc_cv' => $selectedExtraCv,
+        ]);
 
 
-            // ====================================================
-            // 9.3. PREVENT MAIN TC PLACEMENT
-            // ====================================================
+        // ============================================================
+        // 8. VALIDATE EXTRA TC ENTITLEMENT AND INDEXES
+        // ============================================================
 
-            if ($parentId === $rootMemberId) {
+        $selectedExtraTcCount = count(
+            $selected['extra_tcs']
+        );
 
-                $fail(
-                    'Main tracking centre cannot be used '
-                    . 'as an Extra TC placement parent.'
-                );
+        $expectedExtraTcCount = count(
+            $expected['extra_tcs']
+        );
+
+        if ($selectedExtraTcCount !== $expectedExtraTcCount) {
+
+            $fail(
+                "Invalid Extra TC entitlement. "
+                    . "Expected {$expectedExtraTcCount}, "
+                    . "received {$selectedExtraTcCount}."
+            );
+        }
+
+        foreach ($selected['allocations'] as $allocation) {
+
+            if (!isset($allocation['extra_tc'])) {
+                continue;
             }
 
+            $extraTcIndex = (int) $allocation['extra_tc'];
 
-            // ====================================================
-            // 9.4. PREVENT DUPLICATE PLACEMENT SLOTS
-            // ====================================================
+            if (
+                $extraTcIndex < 0 ||
+                $extraTcIndex >= $selectedExtraTcCount
+            ) {
 
-            $slotKey = "{$parentId}:{$side}";
+                $fail('Invalid Extra TC allocation index.');
+            }
+        }
 
-            if (isset($usedSlots[$slotKey])) {
 
-                $fail(
-                    'Duplicate placement slot. '
-                    . 'Please select a different placement.'
-                );
+        // ============================================================
+        // 9. VALIDATE EXTRA TC PLACEMENT NETWORK
+        // ============================================================
+
+        if (!empty($selected['extra_tcs'])) {
+
+            $ignite = app(
+                \App\Sdks\Partner\IgniteClient::class
+            );
+
+            $mainBaId = $plan['main_ba_id'] ?? null;
+
+            if (empty($mainBaId)) {
+
+                $fail('Main BA ID is missing.');
             }
 
+            $treeRes = $ignite->binaryTree(
+                $mainBaId,
+                5
+            );
 
-            // ====================================================
-            // 9.5. VALIDATE FAR LEFT / FAR RIGHT SLOT
-            // ====================================================
+            if (
+                ($treeRes['code'] ?? null) !==
+                \App\Sdks\Partner\ResultCode::OK->value
+            ) {
 
-            $slotField = $side === 1
-                ? 'far_left_id'
-                : 'far_right_id';
+                Log::warning('Ignite placement network failed', [
+                    'order_id' => $order->id,
+                    'main_ba_id' => $mainBaId,
+                    'code' => $treeRes['code'] ?? null,
+                ]);
 
-            if (!array_key_exists($slotField, $parent)) {
-
-                $fail(
-                    'Unable to verify selected placement availability.'
-                );
+                $fail('Unable to verify placement network.');
             }
 
-            $farEndId = $parent[$slotField];
+            $rows = collect(
+                $treeRes['data']['rows'] ?? []
+            );
 
-            if ($farEndId !== null) {
+            if ($rows->isEmpty()) {
 
-                $fail(
-                    'Selected placement slot is occupied. '
-                    . 'Please refresh checkout summary.'
-                );
+                $fail('Ignite placement network is unavailable.');
             }
 
+            $root = $rows->first(
+                static function ($row) {
 
-            // ====================================================
-            // 9.6. ADDITIONAL OCCUPIED SLOT CHECK
-            // ====================================================
-
-            $occupied = $rows->contains(
-                static function ($row) use ($parentId, $side) {
-
-                    return
-                        (int) ($row['binary_parent_id'] ?? 0)
-                            === $parentId
-                        &&
-                        (int) ($row['binary_side'] ?? 0)
-                            === $side;
+                    return isset($row['level']) &&
+                        (int) $row['level'] === 0;
                 }
             );
 
-            if ($occupied) {
+            if (!$root || empty($root['member_id'])) {
 
-                $fail(
-                    'Selected placement slot is occupied. '
-                    . 'Please refresh checkout summary.'
-                );
+                $fail('Unable to verify the buyer binary network.');
             }
 
+            $rootMemberId = (int) $root['member_id'];
 
-            // ====================================================
-            // 9.7. NORMALIZE VERIFIED PLACEMENT
-            // ====================================================
+            $verifiedPlacements = [];
 
-            $usedSlots[$slotKey] = true;
+            $usedSlots = [];
 
-            // Ignite requires exactly one parent identifier.
 
-            $verifiedPlacements[] = [
-                'placement_member_id' => $parentId,
-                'side' => $side,
-            ];
+            // ========================================================
+            // 9.1. VALIDATE EACH EXTRA TC PLACEMENT
+            // ========================================================
 
-            Log::info('Ignite placement slot verified', [
-                'order_id' => $order->id,
-                'extra_tc_index' => $index,
-                'placement_member_id' => $parentId,
-                'placement_ba_id' => $parentBaId,
-                'parent_level' => $parent['level'] ?? null,
-                'side' => $side,
-                'slot_field' => $slotField,
-                'slot_available' => true,
-                'allocated_cv' => $selectedMap[
-                    'extra_tc:' . $index
-                ] ?? 0,
-            ]);
+            foreach ($selected['extra_tcs'] as $index => $tc) {
+
+                $placementMemberId = (int) (
+                    $tc['placement_member_id'] ?? 0
+                );
+
+                $placementBaId = trim(
+                    (string) ($tc['placement_ba_id'] ?? '')
+                );
+
+                $side = (int) ($tc['side'] ?? 0);
+
+                if (!in_array($side, [1, 2], true)) {
+
+                    $fail(
+                        "Invalid placement side for Extra TC {$index}."
+                    );
+                }
+
+                if (
+                    $placementMemberId <= 0 &&
+                    $placementBaId === ''
+                ) {
+
+                    $fail(
+                        "Placement parent is required "
+                            . "for Extra TC {$index}."
+                    );
+                }
+
+
+                // ====================================================
+                // 9.2. FIND PLACEMENT PARENT
+                // ====================================================
+
+                $parent = $placementMemberId > 0
+
+                    ? $rows->firstWhere(
+                        'member_id',
+                        $placementMemberId
+                    )
+
+                    : $rows->first(
+                        static function ($row) use ($placementBaId) {
+
+                            return strcasecmp(
+                                (string) ($row['ba_id'] ?? ''),
+                                $placementBaId
+                            ) === 0;
+                        }
+                    );
+
+                if (!$parent || empty($parent['member_id'])) {
+
+                    $fail(
+                        'Selected placement parent is outside '
+                            . 'the verified binary network.'
+                    );
+                }
+
+                $parentId = (int) $parent['member_id'];
+
+                $parentBaId = trim(
+                    (string) ($parent['ba_id'] ?? '')
+                );
+
+                if (
+                    $placementBaId !== '' &&
+                    strcasecmp(
+                        $placementBaId,
+                        $parentBaId
+                    ) !== 0
+                ) {
+
+                    $fail(
+                        'Placement member ID and BA ID do not match.'
+                    );
+                }
+
+
+                // ====================================================
+                // 9.3. PREVENT MAIN TC PLACEMENT
+                // ====================================================
+
+                if ($parentId === $rootMemberId) {
+
+                    $fail(
+                        'Main tracking centre cannot be used '
+                            . 'as an Extra TC placement parent.'
+                    );
+                }
+
+
+                // ====================================================
+                // 9.4. PREVENT DUPLICATE PLACEMENT SLOTS
+                // ====================================================
+
+                $slotKey = "{$parentId}:{$side}";
+
+                if (isset($usedSlots[$slotKey])) {
+
+                    $fail(
+                        'Duplicate placement slot. '
+                            . 'Please select a different placement.'
+                    );
+                }
+
+
+                // ====================================================
+                // 9.5. VALIDATE FAR LEFT / FAR RIGHT SLOT
+                // ====================================================
+
+                $slotField = $side === 1
+                    ? 'far_left_id'
+                    : 'far_right_id';
+
+                if (!array_key_exists($slotField, $parent)) {
+
+                    $fail(
+                        'Unable to verify selected placement availability.'
+                    );
+                }
+
+                $farEndId = $parent[$slotField];
+
+                if ($farEndId !== null) {
+
+                    $fail(
+                        'Selected placement slot is occupied. '
+                            . 'Please refresh checkout summary.'
+                    );
+                }
+
+
+                // ====================================================
+                // 9.6. ADDITIONAL OCCUPIED SLOT CHECK
+                // ====================================================
+
+                $occupied = $rows->contains(
+                    static function ($row) use ($parentId, $side) {
+
+                        return
+                            (int) ($row['binary_parent_id'] ?? 0)
+                            === $parentId
+                            &&
+                            (int) ($row['binary_side'] ?? 0)
+                            === $side;
+                    }
+                );
+
+                if ($occupied) {
+
+                    $fail(
+                        'Selected placement slot is occupied. '
+                            . 'Please refresh checkout summary.'
+                    );
+                }
+
+
+                // ====================================================
+                // 9.7. NORMALIZE VERIFIED PLACEMENT
+                // ====================================================
+
+                $usedSlots[$slotKey] = true;
+
+                // Ignite requires exactly one parent identifier.
+
+                $verifiedPlacements[] = [
+                    'placement_member_id' => $parentId,
+                    'side' => $side,
+                ];
+
+                Log::info('Ignite placement slot verified', [
+                    'order_id' => $order->id,
+                    'extra_tc_index' => $index,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBaId,
+                    'parent_level' => $parent['level'] ?? null,
+                    'side' => $side,
+                    'slot_field' => $slotField,
+                    'slot_available' => true,
+                    'allocated_cv' => $selectedMap['extra_tc:' . $index] ?? 0,
+                ]);
+            }
+
+            $selected['extra_tcs'] = $verifiedPlacements;
         }
 
-        $selected['extra_tcs'] = $verifiedPlacements;
-    }
 
+        // ============================================================
+        // 10. SAVE FINAL VALIDATED ALLOCATION SNAPSHOT
+        // ============================================================
 
-    // ============================================================
-    // 10. SAVE FINAL VALIDATED ALLOCATION SNAPSHOT
-    // ============================================================
+        $order->update([
 
-    $order->update([
+            'ignite_cv_allocations' => [
 
-        'ignite_cv_allocations' => [
+                'main_ba_id' => $plan['main_ba_id'],
 
+                'total_cv' => $totalCv,
+
+                'allocations' => $selected['allocations'],
+
+                'lines' => $plan['lines'],
+
+                'leftover' => '0',
+
+                'snapshot_at' => now()->toIso8601String(),
+
+                'is_manual' => $manualAllocation !== null,
+            ],
+
+            'ignite_extra_tcs' => $selected['extra_tcs'],
+        ]);
+
+        Log::info('Ignite CV allocation snapshot saved', [
+            'order_id' => $order->id,
+            'user_id' => $order->user_id,
             'main_ba_id' => $plan['main_ba_id'],
-
             'total_cv' => $totalCv,
-
             'allocations' => $selected['allocations'],
-
-            'lines' => $plan['lines'],
-
-            'leftover' => '0',
-
-            'snapshot_at' => now()->toIso8601String(),
-
+            'extra_tcs' => $selected['extra_tcs'],
+            'extra_tc_count' => count($selected['extra_tcs']),
             'is_manual' => $manualAllocation !== null,
-        ],
-
-        'ignite_extra_tcs' => $selected['extra_tcs'],
-    ]);
-
-    Log::info('Ignite CV allocation snapshot saved', [
-        'order_id' => $order->id,
-        'user_id' => $order->user_id,
-        'main_ba_id' => $plan['main_ba_id'],
-        'total_cv' => $totalCv,
-        'allocations' => $selected['allocations'],
-        'extra_tcs' => $selected['extra_tcs'],
-        'extra_tc_count' => count($selected['extra_tcs']),
-        'is_manual' => $manualAllocation !== null,
-    ]);
-}
-
+        ]);
+    }
 }
