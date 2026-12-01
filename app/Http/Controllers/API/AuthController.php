@@ -6030,11 +6030,17 @@ class AuthController extends Controller
             $preferredId
         )->first();
 
+        $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
+
+        $distributorName = $preferredId === $sponsorId
+            ? $sponsorName
+            : ($preferredMember['fullname_masked'] ?? $distributor?->full_name);
+
         return [
             'sponsor_id' => $sponsorId,
-            'fullname_masked' => $sponsorResponse['data']['fullname_masked'] ?? null,
             'preferred_placement_ba_id' => $preferredId,
-            'distributor_name' => $distributor?->full_name,
+            'fullname_masked' => $sponsorName,
+            'distributor_name' => $distributorName,
             'tracking_centres' => $trackingCentres,
         ];
     }
