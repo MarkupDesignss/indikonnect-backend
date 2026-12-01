@@ -2610,6 +2610,7 @@ class AuthController extends Controller
                     'ba_id'      => $sponsorData['ba_id']      ?? $sponsorId,
                     'member_id'  => $sponsorData['member_id']  ?? null,
                     'full_name'  => $sponsorData['name']       ?? null,
+                    'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
                     'plan'       => $sponsorData['plan']       ?? null,
                 ],
                 'user' => $user->fresh(),
@@ -6029,10 +6030,17 @@ class AuthController extends Controller
             $preferredId
         )->first();
 
+        $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
+
+        $distributorName = $preferredId === $sponsorId
+            ? $sponsorName
+            : ($preferredMember['fullname_masked'] ?? $distributor?->full_name);
+
         return [
             'sponsor_id' => $sponsorId,
             'preferred_placement_ba_id' => $preferredId,
-            'distributor_name' => $distributor?->full_name,
+            'fullname_masked' => $sponsorName,
+            'distributor_name' => $distributorName,
             'tracking_centres' => $trackingCentres,
         ];
     }
