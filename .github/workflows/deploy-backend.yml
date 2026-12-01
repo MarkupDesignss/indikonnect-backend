@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
+
   pull_request:
     branches:
       - main
+
   workflow_dispatch:
 
 permissions:
@@ -24,7 +26,7 @@ jobs:
       - name: Setup PHP 8.3
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: "8.3"
           extensions: mbstring, dom, curl, zip, gd, pdo_mysql, fileinfo
           tools: composer:v2
           coverage: none
@@ -34,6 +36,8 @@ jobs:
 
       - name: PHP Syntax Check
         run: |
+          set -euo pipefail
+
           git ls-files -z -- '*.php' |
           xargs -0 -r -n 1 php -l
 
@@ -52,28 +56,80 @@ jobs:
   release:
     name: Prepare Production Deployment
     needs: validate
+
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
     runs-on: ubuntu-latest
 
     permissions:
       contents: write
 
+    concurrency:
+      group: backend-production-release
+      cancel-in-progress: false
+
     steps:
       - name: Checkout Validated Commit
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Synchronize Remote Branches
+        run: |
+          set -euo pipefail
+
+          git fetch --prune origin
+
+          echo "Validated commit: $GITHUB_SHA"
+          echo "Latest main commit: $(git rev-parse origin/main)"
 
       - name: Publish Validated Release
         run: |
           set -euo pipefail
 
-          LATEST=$(git ls-remote origin refs/heads/main | cut -f1)
+          LATEST=$(git rev-parse origin/main)
 
           if [ "$LATEST" != "$GITHUB_SHA" ]; then
-            echo "Newer commit available. Skipping old release."
+            echo "::notice::Newer commit available. Skipping old release."
             exit 0
+          fi
+
+          if git show-ref --verify --quiet refs/remotes/origin/deploy-ready; then
+
+            CURRENT=$(git rev-parse origin/deploy-ready)
+
+            echo "Current release: $CURRENT"
+            echo "New release: $GITHUB_SHA"
+
+            if [ "$CURRENT" = "$GITHUB_SHA" ]; then
+              echo "Release already published."
+              exit 0
+            fi
+
+            if ! git merge-base --is-ancestor "$CURRENT" "$GITHUB_SHA"; then
+              echo "::error::Release branch history diverged. Manual review required."
+
+              git log --oneline --left-right \
+                "$CURRENT...$GITHUB_SHA"
+
+              exit 1
+            fi
+
           fi
 
           git push origin "${GITHUB_SHA}:refs/heads/deploy-ready"
 
           echo "Validated release ready for production."
 
+      - name: Release Summary
+        run: |
+          {
+            echo "## Backend Release"
+            echo ""
+            echo "- Validated commit: $GITHUB_SHA"
+            echo "- Release branch: deploy-ready"
+            echo "- Deployment method: cPanel Cron"
+            echo "- Cron frequency: Every 1 minute"
+            echo "- Production deployment: Verified separately through server logs"
+          } >> "$GITHUB_STEP_SUMMARY"
