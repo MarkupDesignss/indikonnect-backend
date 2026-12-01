@@ -45,8 +45,8 @@ return [
     ],
 
     'hdfc' => [
-        'customer_frontend_url' => env('CUSTOMER_FRONTEND_URL', 'https://www.markupdesigns.net/indiekonnect-web/'),
-        'distributor_frontend_url' => env('DISTRIBUTOR_FRONTEND_URL', 'https://www.markupdesigns.net/indiekonnect-distributor/'),
+        'customer_frontend_url' => env('CUSTOMER_FRONTEND_URL', 'https://indiekonnect.com/'),
+        'distributor_frontend_url' => env('DISTRIBUTOR_FRONTEND_URL', 'https://indiekonnect.com/'),
         // Common frontend result URL
         'frontend_result_url' => env('HDFC_FRONTEND_RESULT_URL'),
 

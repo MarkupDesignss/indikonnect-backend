@@ -256,99 +256,201 @@ class AuthController extends Controller
     //     }
     // }
 
+    // public function sendOtp(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|min:10|max:15'
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         $user = User::where('phone', $request->phone)->first();
+
+    //         // Block new registration only
+    //         if (!$user || (int) $user->is_registered !== 1) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'New registration is temporarily unavailable. Please try again later.',
+    //                 'registration_disabled' => true,
+    //             ], 403);
+    //         }
+
+    //         // Check if user exists and is a registered distributor
+    //         if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
+    //                 'account_type' => 'distributor',
+    //                 'is_registered' => true,
+    //                 'phone' => $request->phone
+    //             ], 403);
+    //         }
+
+    //         // ========== STATIC OTP MAPPING ==========
+    //         $staticOtps = app()->environment('testing') ? [
+    //             '+919980980980' => '111111',   // Customer
+    //             '+918800880088' => '222222',   // Distributor (phone)
+    //         ] : [];
+
+    //         // Generate OTP: static if in mapping, else random
+    //         if (array_key_exists($request->phone, $staticOtps)) {
+    //             $otp = $staticOtps[$request->phone];
+    //         } else {
+    //             $otp = random_int(100000, 999999);
+    //         }
+    //         // ========================================
+
+    //         if ($user) {
+    //             // Existing user (customer or unregistered distributor)
+    //             $user->update([
+    //                 'otp' => $otp,
+    //                 'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //             ]);
+
+    //             $message = $user->account_type == 'distributor'
+    //                 ? 'OTP sent successfully. Please complete your distributor registration.'
+    //                 : 'OTP sent successfully. Please verify to login.';
+    //         } else {
+    //             // New user
+    //             $user = User::create([
+    //                 'phone' => $request->phone,
+    //                 'otp' => $otp,
+    //                 'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                 'is_registered' => 0,
+    //                 'account_type' => 'customer',
+    //             ]);
+
+    //             $message = 'OTP sent successfully. Please verify to complete registration.';
+    //         }
+
+    //         $this->deliverRegistrationSms($request->phone, $otp);
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => $message,
+    //             'phone' => $request->phone,
+    //             'is_registered' => $user->is_registered,
+    //             'account_type' => $user->account_type,
+    //             // Remove this in production
+    //             ...(app()->environment('testing') ? ['otp' => $otp] : []),
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         Log::error('Send OTP error: ' . $e->getMessage());
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Something went wrong. Please try again later.'
+    //         ], 500);
+    //     }
+    // }
     public function sendOtp(Request $request)
-    {
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15'
-            ]);
+{
+    try {
+        $validator = Validator::make($request->all(), [
+            'phone' => 'required|min:10|max:15'
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
-            }
-
-            $user = User::where('phone', $request->phone)->first();
-
-            // Block new registration only
-            if (!$user || (int) $user->is_registered !== 1) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'New registration is temporarily unavailable. Please try again later.',
-                    'registration_disabled' => true,
-                ], 403);
-            }
-
-            // Check if user exists and is a registered distributor
-            if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
-                    'account_type' => 'distributor',
-                    'is_registered' => true,
-                    'phone' => $request->phone
-                ], 403);
-            }
-
-            // ========== STATIC OTP MAPPING ==========
-            $staticOtps = app()->environment('testing') ? [
-                '+919980980980' => '111111',   // Customer
-                '+918800880088' => '222222',   // Distributor (phone)
-            ] : [];
-
-            // Generate OTP: static if in mapping, else random
-            if (array_key_exists($request->phone, $staticOtps)) {
-                $otp = $staticOtps[$request->phone];
-            } else {
-                $otp = random_int(100000, 999999);
-            }
-            // ========================================
-
-            if ($user) {
-                // Existing user (customer or unregistered distributor)
-                $user->update([
-                    'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                ]);
-
-                $message = $user->account_type == 'distributor'
-                    ? 'OTP sent successfully. Please complete your distributor registration.'
-                    : 'OTP sent successfully. Please verify to login.';
-            } else {
-                // New user
-                $user = User::create([
-                    'phone' => $request->phone,
-                    'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    'is_registered' => 0,
-                    'account_type' => 'customer',
-                ]);
-
-                $message = 'OTP sent successfully. Please verify to complete registration.';
-            }
-
-            $this->deliverRegistrationSms($request->phone, $otp);
-
-            return response()->json([
-                'status' => true,
-                'message' => $message,
-                'phone' => $request->phone,
-                'is_registered' => $user->is_registered,
-                'account_type' => $user->account_type,
-                // Remove this in production
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
-            ]);
-        } catch (\Exception $e) {
-            Log::error('Send OTP error: ' . $e->getMessage());
-
+        if ($validator->fails()) {
             return response()->json([
                 'status' => false,
-                'message' => 'Something went wrong. Please try again later.'
-            ], 500);
+                'errors' => $validator->errors()
+            ], 422);
         }
+
+        $user = User::where('phone', $request->phone)->first();
+
+        // Allow registration for test customer only
+        $isTestNumber = app()->environment('testing')
+            && $request->phone === '+919980980980';
+
+        // Block other new registrations
+        if (
+            (!$user || (int) $user->is_registered !== 1)
+            && !$isTestNumber
+        ) {
+            return response()->json([
+                'status' => false,
+                'message' => 'New registration is temporarily unavailable. Please try again later.',
+                'registration_disabled' => true,
+            ], 403);
+        }
+
+        // Registered distributor protection
+        if (
+            $user &&
+            $user->is_registered == 1 &&
+            $user->account_type == 'distributor'
+        ) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
+                'account_type' => 'distributor',
+                'is_registered' => true,
+                'phone' => $request->phone
+            ], 403);
+        }
+
+        // Static OTP mapping
+        $staticOtps = app()->environment('testing') ? [
+            '+919980980980' => '111111',
+            '+918800880088' => '222222',
+        ] : [];
+
+        $otp = $staticOtps[$request->phone]
+            ?? random_int(100000, 999999);
+
+        if ($user) {
+            $user->update([
+                'otp' => $otp,
+                'otp_expires_at' => now()->addMinutes(
+                    (int) setting('otp_expiry_minutes', 5)
+                ),
+            ]);
+
+            $message = $user->account_type == 'distributor'
+                ? 'OTP sent successfully. Please complete your distributor registration.'
+                : 'OTP sent successfully. Please verify to login.';
+
+        } else {
+            $user = User::create([
+                'phone' => $request->phone,
+                'otp' => $otp,
+                'otp_expires_at' => now()->addMinutes(
+                    (int) setting('otp_expiry_minutes', 5)
+                ),
+                'is_registered' => 0,
+                'account_type' => 'customer',
+            ]);
+
+            $message = 'OTP sent successfully. Please verify to complete registration.';
+        }
+
+        $this->deliverRegistrationSms($request->phone, $otp);
+
+        return response()->json([
+            'status' => true,
+            'message' => $message,
+            'phone' => $request->phone,
+            'is_registered' => $user->is_registered,
+            'account_type' => $user->account_type,
+            ...(app()->environment('testing') ? ['otp' => $otp] : []),
+        ]);
+
+    } catch (\Exception $e) {
+        Log::error('Send OTP error: ' . $e->getMessage());
+
+        return response()->json([
+            'status' => false,
+            'message' => 'Something went wrong. Please try again later.'
+        ], 500);
     }
+}
 
     /**
      * STEP 2: Verify OTP
@@ -733,14 +835,182 @@ class AuthController extends Controller
     //     }
     // }
 
+    // public function completeCustomerRegistration(Request $request)
+    // {
+    //     return response()->json([
+    //         'status' => false,
+    //         'message' => 'New registration is temporarily unavailable. Please try again later.',
+    //         'registration_disabled' => true,
+    //     ], 403);
+    // }
+
     public function completeCustomerRegistration(Request $request)
-    {
+{
+    try {
+        // Allow registration for test customer only
+        if (
+            !app()->environment('testing') ||
+            $request->phone !== '+919980980980'
+        ) {
+            return response()->json([
+                'status' => false,
+                'message' => 'New registration is temporarily unavailable. Please try again later.',
+                'registration_disabled' => true,
+            ], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'phone' => 'required|min:10|max:15',
+            'temp_token' => 'required|string',
+            'full_name' => 'required|string|max:255',
+            'email' => 'required|email',
+            'country' => 'nullable|string|max:255',
+            'password' => 'nullable|string|min:8',
+            'terms_condition' => 'required|in:0,1',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors()
+            ], 422);
+        }
+
+        $user = User::where('phone', $request->phone)->first();
+
+        if (!$user) {
+            return response()->json([
+                'status' => false,
+                'message' => 'User not found. Please request OTP first.'
+            ], 422);
+        }
+
+        if ((int) $user->is_registered === 1) {
+            return response()->json([
+                'status' => false,
+                'message' => 'User already registered. Please login.'
+            ], 422);
+        }
+
+        if ($user->account_type !== 'customer') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Invalid account type.'
+            ], 422);
+        }
+
+        // Verify temporary token
+        if (!$this->verifyTempToken(
+            $user,
+            $request->temp_token,
+            $request->phone
+        )) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Invalid verification token. Please verify OTP again.'
+            ], 422);
+        }
+
+        $emailExists = User::where('email', $request->email)
+            ->where('is_registered', 1)
+            ->where('id', '!=', $user->id)
+            ->exists();
+
+        if ($emailExists) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Email is already registered. Please use a different email.'
+            ], 422);
+        }
+
+        // Complete registration
+        $user->update([
+            'full_name' => $request->full_name,
+            'email' => $request->email,
+            'country' => $request->country,
+            'account_type' => 'customer',
+            'terms_condition' => $request->terms_condition,
+            'phone_verified_at' => now(),
+            'otp' => null,
+            'otp_expires_at' => null,
+            'temp_verification_token' => null,
+            'otp_verified_at' => null,
+            'is_registered' => 1,
+            'distributor_status' => 'active',
+            'password' => $request->filled('password')
+                ? Hash::make($request->password)
+                : null
+        ]);
+
+        $user->refresh();
+
+        Cache::forget('registration_token_' . $request->phone);
+
+        UserNotificationSetting::updateOrCreate(
+            ['user_id' => $user->id],
+            [
+                'email_notifications' => true,
+                'order_updates' => true,
+                'payment_alerts' => true,
+                'promotional_emails' => true,
+                'security_alerts' => true,
+            ]
+        );
+
+        // Assign role
+        $this->assignRoleToUser($user);
+
+        // Generate tokens
+        $token = $user->createToken('auth_token')->plainTextToken;
+        $refreshToken = Str::random(100);
+
+        RefreshToken::create([
+            'user_id' => $user->id,
+            'token' => hash('sha256', $refreshToken),
+            'expires_at' => now()->addDays(7),
+            'last_used_at' => now()
+        ]);
+
+        $role = $this->getUserRole($user);
+
+        // Send welcome SMS
+        if ($user->phone) {
+            try {
+                $this->airtelSmsService->sendWelcomeSms(
+                    $user->phone,
+                    $user->full_name
+                );
+            } catch (\Throwable $e) {
+                Log::error('Customer registration SMS failed', [
+                    'user_id' => $user->id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Customer account created successfully',
+            'token' => $token,
+            'expires_in' => 3600,
+            'refresh_token' => $refreshToken,
+            'user' => $user,
+            'role' => $role ? [
+                'id' => $role->id,
+                'name' => $role->name,
+                'slug' => $role->slug
+            ] : null
+        ]);
+
+    } catch (\Exception $e) {
+        Log::error('Customer registration error: ' . $e->getMessage());
+
         return response()->json([
             'status' => false,
-            'message' => 'New registration is temporarily unavailable. Please try again later.',
-            'registration_disabled' => true,
-        ], 403);
+            'message' => 'Something went wrong. Please try again later.'
+        ], 500);
     }
+}
 
     // ============ DISTRIBUTOR REGISTRATION (Multi-step) ============
     /**
@@ -5053,7 +5323,8 @@ class AuthController extends Controller
 
             if ($user->account_type === 'distributor') {
                 $extra['distributor_link'] =
-                    'https://www.markupdesigns.net/indikonnect/distributor/'
+                    //'https://www.markupdesigns.net/indikonnect/distributor/'
+                    'https://www.indikonnect.com/distributor/'
                     . $user->distributor_id;
             }
 
