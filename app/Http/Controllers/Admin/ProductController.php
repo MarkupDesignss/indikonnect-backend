@@ -1432,6 +1432,8 @@ class ProductController extends Controller
                 'is_mandatory' => $product->is_mandatory ?? null,
                 'ignite_product_id' => $product->ignite_product_id ?? null,
                 'is_best_seller' => $product->is_best_seller ?? null,
+                'distributor_combo_discount' => $product->distributor_combo_discount ?? '0',
+                'retail_combo_discount' => $product->retail_combo_discount ?? '0',
                 'green_coin' => $product->green_coin ?? 0,
                 'blue_coin' => $product->blue_coin ?? 0,
                 'product_code' => $product->product_code,
@@ -3513,6 +3515,8 @@ class ProductController extends Controller
             'service_charge' => ['nullable'],
             'marketed_by' => ['nullable'],
             'manufacturer' => ['nullable'],
+            'retail_combo_discount' => ['nullable'],
+            'distributor_combo_discount' => ['nullable'],
             'hsn_code' => ['nullable', 'string', 'max:50'],
             'uom' => ['nullable', 'string', 'max:50'],
             'category_id' => ['required', 'exists:categories,id'],
@@ -3620,6 +3624,8 @@ class ProductController extends Controller
             $productData['commission_value'] = $productData['commission_value'] ?? 0;
             $productData['green_coin'] = $productData['green_coin'] ?? 0;
             $productData['blue_coin']  = $productData['blue_coin'] ?? 0;
+            $productData['distributor_combo_discount']  = $productData['distributor_combo_discount'] ?? 0;
+            $productData['retail_combo_discount']  = $productData['retail_combo_discount'] ?? 0;
 
             unset($productData['parent_combo_id']);
             $productData['parent_combo_id'] = [];
@@ -4820,7 +4826,8 @@ class ProductController extends Controller
             'hsn_code' => ['nullable', 'string', 'max:50'],
             'uom' => ['nullable', 'string', 'max:50'],
             'category_id' => ['sometimes', 'required', 'exists:categories,id'],
-
+            'retail_combo_discount' => ['nullable'],
+            'distributor_combo_discount' => ['nullable'],
             'product_type' => ['sometimes', 'required', 'string', 'in:single,combo'],
             'tax_category_id' => [
                 'nullable',
@@ -4924,6 +4931,8 @@ class ProductController extends Controller
                 'product_type' => $product->product_type,
                 'brand_id' => $product->brand_id,
                 'category_id' => $product->category_id,
+                'distributor_combo_discount' => $product->distributor_combo_discount,
+                'retail_combo_discount' => $product->retail_combo_discount,
                 'tax_category_id' => $product->tax_category_id,
                 'subcategory_id' => $product->subcategory_id,
                 'ignite_product_id' => $product->ignite_product_id,
@@ -5345,6 +5354,8 @@ class ProductController extends Controller
                 'marketed_by' => $product->marketed_by,
                 'distributor_mrp' => $product->distributor_mrp,
                 'distributor_price' => $product->distributor_price,
+                'distributor_combo_discount' => $product->distributor_combo_discount,
+                'retail_combo_discount' => $product->retail_combo_discount,
                 'distributor_discount_type' => $product->distributor_discount_type,
                 'stock_quantity' => $product->stock_quantity,
                 'service_charge' => $product->service_charge,

@@ -2201,11 +2201,27 @@ class OrderController extends Controller
             // Single search parameter
             $search = trim((string) $request->query('search', ''));
 
-            // NOTE: per_page / page are IGNORED now (frontend may still send them)
-            // No pagination — we fetch everything
+            // ── Pagination params ──────────────────────────────
+            // Agar frontend ne page ya per_page bheja hai to paginate karo,
+            // warna (legacy behaviour) sab data return karo.
+            $page    = $request->query('page');
+            $perPage = $request->query('per_page');
+
+            $usePagination = ($page !== null || $perPage !== null);
+
+            $page    = $page !== null ? max(1, (int) $page) : 1;
+            $perPage = $perPage !== null ? (int) $perPage : 20;
+
+            // Safety cap so a bad request can't pull a million rows
+            if ($perPage < 1) {
+                $perPage = 20;
+            }
+            if ($perPage > 200) {
+                $perPage = 200;
+            }
 
             // ============================================================
-            // TOP CARDS STATS (Calculated before listing)
+            // TOP CARDS STATS (Calculated before listing — NOT paginated)
             // ============================================================
             $statsQuery = Order::query();
             $this->applyOrderFilters($statsQuery, $request);
@@ -2226,7 +2242,7 @@ class OrderController extends Controller
             ];
 
             // ============================================================
-            // MAIN QUERY FOR LISTING (NO PAGINATION)
+            // MAIN QUERY FOR LISTING
             // ============================================================
             $ordersQuery = Order::with([
                 'user',
@@ -2246,8 +2262,32 @@ class OrderController extends Controller
 
             $this->applyOrderFilters($ordersQuery, $request);
 
-            // CHANGED: get() instead of paginate()
-            $ordersCollection = $ordersQuery->latest('id')->get();
+            // ── Paginate OR fetch all (legacy) ──
+            if ($usePagination) {
+                $paginator = $ordersQuery->latest('id')->paginate($perPage, ['*'], 'page', $page);
+
+                $ordersCollection = collect($paginator->items());
+
+                $paginationMeta = [
+                    'current_page' => $paginator->currentPage(),
+                    'per_page'     => $paginator->perPage(),
+                    'total'        => $paginator->total(),
+                    'last_page'    => $paginator->lastPage(),
+                    'from'         => $paginator->firstItem(),
+                    'to'           => $paginator->lastItem(),
+                ];
+            } else {
+                $ordersCollection = $ordersQuery->latest('id')->get();
+
+                $paginationMeta = [
+                    'current_page' => 1,
+                    'per_page'     => $ordersCollection->count(),
+                    'total'        => $ordersCollection->count(),
+                    'last_page'    => 1,
+                    'from'         => $ordersCollection->isEmpty() ? null : 1,
+                    'to'           => $ordersCollection->isEmpty() ? null : $ordersCollection->count(),
+                ];
+            }
 
             // ============================================================
             // FETCH COMBO MAP
@@ -2403,33 +2443,94 @@ class OrderController extends Controller
                     continue;
                 }
 
+                // ============================================================
+                // RETURNS — safe normalization of items + general_images
+                // ============================================================
                 $returns = $order->returns->map(function ($return) {
-                    $returnItems = [];
-                    if ($return->items) {
-                        $items = is_string($return->items) ? json_decode($return->items, true) : $return->items;
-                        foreach ($items as $item) {
-                            $imagePaths = $item['image_paths'] ?? [];
-                            $fullImageUrls = [];
-                            foreach ($imagePaths as $path) {
-                                $fullImageUrls[] = asset('storage/' . $path);
-                            }
-                            $returnItems[] = [
-                                'order_line_id' => $item['order_line_id'] ?? null,
-                                'product_id'    => $item['product_id'] ?? null,
-                                'product_name'  => $item['product_name'] ?? 'Unknown',
-                                'quantity'      => $item['quantity'] ?? 0,
-                                'unit_price'    => (float) ($item['unit_price'] ?? 0),
-                                'gst_rate'      => (float) ($item['gst_rate'] ?? 0),
-                                'subtotal'      => (float) ($item['subtotal'] ?? 0),
-                                'tax'           => (float) ($item['tax'] ?? 0),
-                                'line_total'    => (float) ($item['line_total'] ?? 0),
-                                'reason'        => $item['reason'] ?? null,
-                                'image_paths'   => $imagePaths,
-                                'image_urls'    => $fullImageUrls,
-                                'return_status' => $item['return_status'] ?? 'pending',
-                            ];
-                        }
+                    // ── items ──
+                    $rawItems = $return->items;
+                    if (is_string($rawItems)) {
+                        $decoded = json_decode($rawItems, true);
+                        $rawItems = is_array($decoded) ? $decoded : [];
                     }
+                    if (!is_array($rawItems)) {
+                        $rawItems = [];
+                    }
+
+                    $returnItems = [];
+                    foreach ($rawItems as $item) {
+                        if (!is_array($item)) continue;
+
+                        $imagePaths = $item['image_paths'] ?? [];
+                        if (!is_array($imagePaths)) $imagePaths = [];
+                        $imagePaths = array_values(array_filter(
+                            $imagePaths,
+                            fn($p) => is_string($p) && $p !== ''
+                        ));
+
+                        $fullImageUrls = array_map(
+                            fn($p) => asset('storage/' . $p),
+                            $imagePaths
+                        );
+
+                        $returnItems[] = [
+                            'order_line_id' => $item['order_line_id'] ?? null,
+                            'product_id'    => $item['product_id'] ?? null,
+                            'product_name'  => $item['product_name'] ?? 'Unknown',
+                            'quantity'      => $item['quantity'] ?? 0,
+                            'unit_price'    => (float) ($item['unit_price'] ?? 0),
+                            'gst_rate'      => (float) ($item['gst_rate'] ?? 0),
+                            'subtotal'      => (float) ($item['subtotal'] ?? 0),
+                            'tax'           => (float) ($item['tax'] ?? 0),
+                            'line_total'    => (float) ($item['line_total'] ?? 0),
+                            'reason'        => $item['reason'] ?? null,
+                            'image_paths'   => $imagePaths,
+                            'image_urls'    => $fullImageUrls,
+                            'return_status' => $item['return_status'] ?? 'pending',
+                        ];
+                    }
+
+                    // ── general_images (structured OR legacy flat) ──
+                    $rawGeneral = $return->general_images;
+                    if (is_string($rawGeneral)) {
+                        $decoded = json_decode($rawGeneral, true);
+                        $rawGeneral = is_array($decoded) ? $decoded : [];
+                    }
+                    if (!is_array($rawGeneral)) {
+                        $rawGeneral = [];
+                    }
+
+                    $generalImagePaths = [];
+                    $generalItems      = [];
+                    $orderReference    = null;
+
+                    if (
+                        array_key_exists('general_image_paths', $rawGeneral)
+                        || array_key_exists('items', $rawGeneral)
+                        || array_key_exists('order_reference', $rawGeneral)
+                    ) {
+                        $orderReference = $rawGeneral['order_reference'] ?? null;
+
+                        $paths = $rawGeneral['general_image_paths'] ?? [];
+                        if (!is_array($paths)) $paths = [];
+                        $generalImagePaths = array_values(array_filter(
+                            $paths,
+                            fn($p) => is_string($p) && $p !== ''
+                        ));
+
+                        $generalItems = is_array($rawGeneral['items'] ?? null) ? $rawGeneral['items'] : [];
+                    } else {
+                        // legacy flat array of strings
+                        $generalImagePaths = array_values(array_filter(
+                            $rawGeneral,
+                            fn($p) => is_string($p) && $p !== ''
+                        ));
+                    }
+
+                    $generalImageUrls = array_map(
+                        fn($p) => asset('storage/' . $p),
+                        $generalImagePaths
+                    );
 
                     return [
                         'id'                  => $return->id,
@@ -2447,6 +2548,14 @@ class OrderController extends Controller
                         'refund_processed_at' => $return->refund_processed_at?->toDateTimeString(),
                         'admin_notes'         => $return->admin_notes,
                         'rejection_reason'    => $return->rejection_reason,
+
+                        // ── NEW / safe general images ──
+                        'general_images' => [
+                            'order_reference'     => $orderReference,
+                            'general_image_paths' => $generalImagePaths,
+                            'general_image_urls'  => $generalImageUrls,
+                            'items'               => $generalItems,
+                        ],
                     ];
                 })->values()->toArray();
 
@@ -2496,12 +2605,12 @@ class OrderController extends Controller
                 ];
             }
 
-            // ── esponse WITHOUT pagination meta ──
             return response()->json([
-                'success' => true,
-                'stats'   => $stats,
-                'data'    => $formattedOrders,
-                'total'   => count($formattedOrders), // helpful for frontend counters
+                'success'     => true,
+                'stats'       => $stats,
+                'data'        => $formattedOrders,
+                'total'       => count($formattedOrders), // count on current page (backwards compat)
+                'pagination'  => $paginationMeta,         // full pagination meta
             ]);
         } catch (\Exception $e) {
             return response()->json([
@@ -2510,6 +2619,7 @@ class OrderController extends Controller
             ], 500);
         }
     }
+
 
 
     /**
