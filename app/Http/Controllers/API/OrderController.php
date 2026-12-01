@@ -2222,12 +2222,17 @@ class OrderController extends Controller
     }
 
 
+
     // public function allOrder(Request $request)
     // {
     //     try {
     //         // ── Read filters from request ──────────────────────
-    //         $categoryId = $request->get('category_id');
-    //         $brandId    = $request->get('brand_id');
+    //         $categoryId  = $request->get('category_id');
+    //         $brandId     = $request->get('brand_id');
+    //         $status      = $request->get('status'); // e.g., confirmed, delivered, pending
+    //         $accountType = $request->get('account_type'); // customer, distributor
+    //         $fromDate    = $request->get('from_date');
+    //         $toDate      = $request->get('to_date');
 
     //         // Single search parameter
     //         $search = trim((string) $request->query('search', ''));
@@ -2236,6 +2241,29 @@ class OrderController extends Controller
     //         $perPage = (int) $request->query('per_page', 20);
     //         $perPage = $perPage > 0 ? min($perPage, 100) : 20;
 
+    //         // ============================================================
+    //         // TOP CARDS STATS (Calculated before pagination)
+    //         // ============================================================
+    //         $statsQuery = Order::query();
+    //         $this->applyOrderFilters($statsQuery, $request); // Helper to apply all filters
+
+    //         $totalItems = $statsQuery->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
+    //             ->sum('order_lines.quantity');
+
+    //         $confirmedCount = (clone $statsQuery)->where('status', 'confirmed')->count();
+    //         $deliveredCount = (clone $statsQuery)->where('status', 'delivered')->count();
+    //         $netCollections = (clone $statsQuery)->sum('amount_paid');
+
+    //         $stats = [
+    //             'total_items'     => (int) $totalItems,
+    //             'confirmed'       => $confirmedCount,
+    //             'delivered'       => $deliveredCount,
+    //             'net_collections' => (float) $netCollections,
+    //         ];
+
+    //         // ============================================================
+    //         // MAIN QUERY FOR LISTING
+    //         // ============================================================
     //         $ordersQuery = Order::with([
     //             'user',
     //             'billingAddress',
@@ -2252,69 +2280,10 @@ class OrderController extends Controller
     //             'lines.invoice',
     //         ]);
 
-    //         // ── Apply Category & Brand Filters ──
-    //         if ($categoryId || $brandId) {
-    //             $ordersQuery->whereHas('lines.product', function ($p) use ($categoryId, $brandId) {
-    //                 if ($categoryId) {
-    //                     $p->where('category_id', $categoryId);
-    //                 }
-    //                 if ($brandId) {
-    //                     $p->where('brand_id', $brandId);
-    //                 }
-    //             });
-    //         }
+    //         // Apply all filters to the listing query
+    //         $this->applyOrderFilters($ordersQuery, $request);
 
-    //         // ── Apply Global Search (Finds the Order) ──
-    //         if ($search !== '') {
-    //             $ordersQuery->where(function ($q) use ($search) {
-
-    //                 // 1. Order Reference
-    //                 $q->where('order_reference', 'LIKE', "%{$search}%")
-
-    //                     // 2. Order-Level Invoice
-    //                     ->orWhereHas('invoice', function ($inv) use ($search) {
-    //                         $inv->where('invoice_number', 'LIKE', "%{$search}%");
-    //                     })
-
-    //                     // 3. User Phone, Distributor ID, or Full Name
-    //                     ->orWhereHas('user', function ($u) use ($search) {
-    //                         $u->where('phone', 'LIKE', "%{$search}%")
-    //                             ->orWhere('distributor_id', 'LIKE', "%{$search}%")
-    //                             ->orWhere('full_name', 'LIKE', "%{$search}%");
-    //                     })
-
-    //                     // 4. Search inside Order Lines (Items)
-    //                     ->orWhereHas('lines', function ($line) use ($search) {
-    //                         // a) Item Reference
-    //                         $line->where('item_reference_id', 'LIKE', "%{$search}%")
-
-    //                             // b) Line-Level Invoice Number
-    //                             ->orWhereHas('invoice', function ($lineInv) use ($search) {
-    //                                 $lineInv->where('invoice_number', 'LIKE', "%{$search}%");
-    //                             })
-
-    //                             // c) Courier Tracking Number & Company
-    //                             ->orWhereHas('shippingDetails', function ($sd) use ($search) {
-    //                                 $sd->where('courier_tracking_number', 'LIKE', "%{$search}%")
-    //                                     ->orWhere('courier_company', 'LIKE', "%{$search}%");
-    //                             })
-
-    //                             // d) Search inside Product (Name, Code, Brand, Category)
-    //                             ->orWhereHas('product', function ($p) use ($search) {
-    //                                 $p->where('name', 'LIKE', "%{$search}%")
-    //                                     ->orWhere('product_code', 'LIKE', "%{$search}%")
-    //                                     ->orWhereHas('brand', function ($b) use ($search) {
-    //                                         $b->where('title', 'LIKE', "%{$search}%");
-    //                                     })
-    //                                     ->orWhereHas('category', function ($c) use ($search) {
-    //                                         $c->where('title', 'LIKE', "%{$search}%");
-    //                                     });
-    //                             });
-    //                     });
-    //             });
-    //         }
-
-    //         // ── PAGINATE (20 per page default) ──
+    //         // ── PAGINATE ──
     //         $orders = $ordersQuery->latest('id')->paginate($perPage);
 
     //         // Work on the paginated collection
@@ -2332,12 +2301,8 @@ class OrderController extends Controller
 
     //         // Helper to safely format any date value
     //         $formatDate = function ($date) {
-    //             if (!$date) {
-    //                 return null;
-    //             }
-    //             if ($date instanceof \Carbon\Carbon) {
-    //                 return $date->toDateTimeString();
-    //             }
+    //             if (!$date) return null;
+    //             if ($date instanceof \Carbon\Carbon) return $date->toDateTimeString();
     //             if (is_string($date)) {
     //                 try {
     //                     return \Carbon\Carbon::parse($date)->toDateTimeString();
@@ -2358,9 +2323,7 @@ class OrderController extends Controller
     //             $isOrderLevelMatch = false;
     //             if ($search !== '') {
     //                 if (str_contains(strtolower($order->order_reference ?? ''), $searchLower)) $isOrderLevelMatch = true;
-
     //                 if ($order->invoice && str_contains(strtolower($order->invoice->invoice_number ?? ''), $searchLower)) $isOrderLevelMatch = true;
-
     //                 if ($order->user) {
     //                     if (str_contains(strtolower($order->user->phone ?? ''), $searchLower)) $isOrderLevelMatch = true;
     //                     if (str_contains(strtolower($order->user->distributor_id ?? ''), $searchLower)) $isOrderLevelMatch = true;
@@ -2371,24 +2334,12 @@ class OrderController extends Controller
     //             foreach ($order->lines as $line) {
     //                 $product = $line->product;
 
-    //                 // ── Skip lines that don't match the category/brand filter ──
-    //                 if (($categoryId || $brandId) && $product) {
-    //                     if ($categoryId && $product->category_id != $categoryId) {
-    //                         continue;
-    //                     }
-    //                     if ($brandId && $product->brand_id != $brandId) {
-    //                         continue;
-    //                     }
-    //                 }
-
     //                 // ── 2. IF IT'S NOT AN ORDER-LEVEL MATCH, CHECK IF ITEM MATCHES SEARCH ──
     //                 if ($search !== '' && !$isOrderLevelMatch) {
     //                     $matchesItem = false;
 
     //                     if (str_contains(strtolower($line->item_reference_id ?? ''), $searchLower)) $matchesItem = true;
-
     //                     if ($line->invoice && str_contains(strtolower($line->invoice->invoice_number ?? ''), $searchLower)) $matchesItem = true;
-
     //                     if ($line->shippingDetails) {
     //                         if (str_contains(strtolower($line->shippingDetails->courier_tracking_number ?? ''), $searchLower)) $matchesItem = true;
     //                         if (str_contains(strtolower($line->shippingDetails->courier_company ?? ''), $searchLower)) $matchesItem = true;
@@ -2401,9 +2352,7 @@ class OrderController extends Controller
     //                         if (str_contains(strtolower($product->category?->title ?? ''), $searchLower)) $matchesItem = true;
     //                     }
 
-    //                     if (!$matchesItem) {
-    //                         continue;
-    //                     }
+    //                     if (!$matchesItem) continue; // Skip this line if it doesn't match
     //                 }
 
     //                 // Get product images
@@ -2416,31 +2365,20 @@ class OrderController extends Controller
     //                             'image_url'  => asset('storage/' . $image->image),
     //                             'is_primary' => $image->is_primary,
     //                         ];
-
     //                         if ($image->is_primary) {
     //                             $primaryImage = asset('storage/' . $image->image);
     //                         }
     //                     }
-
     //                     if (!$primaryImage && !empty($images)) {
     //                         $primaryImage = $images[0]['image_url'];
     //                     }
     //                 }
 
     //                 // ── SERVICE CHARGE + SHIPPING + LINE TOTAL ──
-    //                 $serviceChargePerUnit = $product && $product->service_charge !== null
-    //                     ? (float) $product->service_charge
-    //                     : null;
-
-    //                 $totalServiceCharge = $serviceChargePerUnit !== null
-    //                     ? round($serviceChargePerUnit * (int) $line->quantity, 2)
-    //                     : 0.0;
-
+    //                 $serviceChargePerUnit = $product && $product->service_charge !== null ? (float) $product->service_charge : null;
+    //                 $totalServiceCharge = $serviceChargePerUnit !== null ? round($serviceChargePerUnit * (int) $line->quantity, 2) : 0.0;
     //                 $totalShippingCharge = (float) $line->shipping_charge * (int) $line->quantity;
-
-    //                 $lineTotalWithCharges = (float) $line->line_total
-    //                     + $totalShippingCharge
-    //                     + $totalServiceCharge;
+    //                 $lineTotalWithCharges = (float) $line->line_total + $totalShippingCharge + $totalServiceCharge;
 
     //                 $isReviewed = \App\Models\ProductReview::where('user_id', auth()->id())
     //                     ->where('product_id', $line->product_id)
@@ -2454,44 +2392,31 @@ class OrderController extends Controller
     //                     'product_code'      => $product?->product_code ?? 'N/A',
     //                     'quantity'          => $line->quantity,
     //                     'unit_price'        => (float) $line->unit_price,
-
     //                     'service_charge'       => $serviceChargePerUnit,
     //                     'total_service_charge' => round($totalServiceCharge, 2),
-
     //                     'gst_rate'   => (float) $line->gst_rate,
     //                     'gst_amount' => (float) $line->gst_amount,
-
     //                     'line_total'       => round($lineTotalWithCharges, 2),
     //                     'delivery_charges' => round($totalShippingCharge, 2),
-
     //                     'is_cancel_return_allowed' => (bool) $line->is_cancel_return_allowed,
     //                     'courier_tracking_id'  => $line->shippingDetails->courier_tracking_number ?? null,
-
     //                     'category_name' => $product?->category?->title,
     //                     'brand_name'    => $product?->brand?->title,
-
     //                     'delivery_status'      => $line->delivery_status ?? 'pending',
     //                     'return_status'        => $line->return_status ?? 'none',
     //                     'returned_quantity'    => (int) ($line->returned_quantity ?? 0),
     //                     'available_for_return' => $line->getAvailableForReturnAttribute(),
     //                     'is_returnable'        => $line->is_returnable ?? true,
-
     //                     'is_reviewed' => $isReviewed,
-
     //                     'images'         => $images,
     //                     'primary_image'  => $primaryImage,
     //                     'product_type'   => ($product && $this->isComboProduct($product)) ? 'combo' : 'single',
-    //                     'combo_products' => ($product && $this->isComboProduct($product))
-    //                         ? ($comboChildren[$product->id] ?? [])
-    //                         : [],
-
+    //                     'combo_products' => ($product && $this->isComboProduct($product)) ? ($comboChildren[$product->id] ?? []) : [],
     //                     'timeline' => [
     //                         'shipped_at'           => $formatDate($line->shipped_at),
     //                         'cancelled_at'         => $formatDate($line->cancelled_at),
     //                         'dispatched_at'        => $formatDate($line->dispatched_at),
-    //                         'return_applicable_till' => $line->dispatched_at
-    //                             ? $formatDate(\Carbon\Carbon::parse($line->dispatched_at)->addDays($returnWindowDays))
-    //                             : null,
+    //                         'return_applicable_till' => $line->dispatched_at ? $formatDate(\Carbon\Carbon::parse($line->dispatched_at)->addDays($returnWindowDays)) : null,
     //                         'delivered_at'         => $formatDate($line->delivered_at),
     //                         'return_requested_at'  => $formatDate($line->return_requested_at),
     //                         'return_approved_at'   => $formatDate($line->return_approved_at),
@@ -2502,7 +2427,6 @@ class OrderController extends Controller
     //                         'buyback_rejected_at'  => $formatDate($line->buyback_rejected_at),
     //                         'buyback_refunded_at'  => $formatDate($line->buyback_refunded_at),
     //                     ],
-
     //                     'shipping_details' => $line->shippingDetails ? [
     //                         'courier_tracking_id'     => $line->shippingDetails->courier_tracking_number ?? null,
     //                         'courier_company'         => $line->shippingDetails->courier_company,
@@ -2510,7 +2434,6 @@ class OrderController extends Controller
     //                         'courier_delivery_date'   => $line->shippingDetails->courier_delivery_date,
     //                         'status'                  => $line->shippingDetails->status,
     //                     ] : null,
-
     //                     'invoice' => $line->invoice ? [
     //                         'invoice_number' => $line->invoice->invoice_number,
     //                     ] : null,
@@ -2526,18 +2449,13 @@ class OrderController extends Controller
     //             $returns = $order->returns->map(function ($return) {
     //                 $returnItems = [];
     //                 if ($return->items) {
-    //                     $items = is_string($return->items)
-    //                         ? json_decode($return->items, true)
-    //                         : $return->items;
-
+    //                     $items = is_string($return->items) ? json_decode($return->items, true) : $return->items;
     //                     foreach ($items as $item) {
     //                         $imagePaths = $item['image_paths'] ?? [];
     //                         $fullImageUrls = [];
-
     //                         foreach ($imagePaths as $path) {
     //                             $fullImageUrls[] = asset('storage/' . $path);
     //                         }
-
     //                         $returnItems[] = [
     //                             'order_line_id' => $item['order_line_id'] ?? null,
     //                             'product_id'    => $item['product_id'] ?? null,
@@ -2583,9 +2501,7 @@ class OrderController extends Controller
     //                 'order_type'             => $order->order_type,
     //                 'order_date'             => $formatDate($order->created_at),
     //                 'confirmed_date'         => $formatDate($order->confirmed_at),
-
     //                 'is_cancel_return_allowed' => (bool) $order->is_cancel_return_allowed,
-
     //                 'payment_gateway'        => $order->payment_gateway ?? 'Razorpay',
     //                 'gateway_transaction_id' => $order->gateway_transaction_id,
     //                 'amount_paid'            => (float) $order->amount_paid,
@@ -2596,12 +2512,10 @@ class OrderController extends Controller
     //                 'coin_redeemed'          => (int) $order->coin_redeemed,
     //                 'coin_redeemed_amount'   => (float) $order->coin_redeemed_amount,
     //                 'total_payable'          => (float) $order->total_payable,
-
     //                 'timeline' => [
     //                     'order_placed'    => $formatDate($order->created_at),
     //                     'order_confirmed' => $formatDate($order->confirmed_at),
     //                 ],
-
     //                 'user' => $order->user ? [
     //                     'name'           => $order->user->full_name,
     //                     'email'          => $order->user->email,
@@ -2609,7 +2523,6 @@ class OrderController extends Controller
     //                     'ba_id'          => $order->user->distributor_id ?? null,
     //                     'is_distributor' => $order->user->isDistributor(),
     //                 ] : null,
-
     //                 'shipping_address' => $order->deliveryAddress ? [
     //                     'address_line_1' => $order->deliveryAddress->address_line_1,
     //                     'address_line_2' => $order->deliveryAddress->address_line_2,
@@ -2619,13 +2532,10 @@ class OrderController extends Controller
     //                     'country'        => $order->deliveryAddress->country ?? 'India',
     //                     'full_address'   => $this->formatAddress($order->deliveryAddress),
     //                 ] : null,
-
     //                 'invoice' => $order->invoice ? [
     //                     'invoice_number' => $order->invoice->invoice_number,
     //                 ] : null,
-
     //                 'items' => $formattedItems,
-
     //                 'returns' => $returns,
     //             ];
     //         }
@@ -2633,6 +2543,7 @@ class OrderController extends Controller
     //         // ── Response with pagination meta ──
     //         return response()->json([
     //             'success' => true,
+    //             'stats'   => $stats, // TOP CARDS DATA
     //             'data'    => $formattedOrders,
     //             'pagination' => [
     //                 'current_page' => $orders->currentPage(),
@@ -2659,25 +2570,25 @@ class OrderController extends Controller
             // ── Read filters from request ──────────────────────
             $categoryId  = $request->get('category_id');
             $brandId     = $request->get('brand_id');
-            $status      = $request->get('status'); // e.g., confirmed, delivered, pending
-            $accountType = $request->get('account_type'); // customer, distributor
+            $status      = $request->get('status');
+            $accountType = $request->get('account_type');
             $fromDate    = $request->get('from_date');
             $toDate      = $request->get('to_date');
 
             // Single search parameter
             $search = trim((string) $request->query('search', ''));
 
-            // Per-page (default 20, capped)
-            $perPage = (int) $request->query('per_page', 20);
-            $perPage = $perPage > 0 ? min($perPage, 100) : 20;
+            // NOTE: per_page / page are IGNORED now (frontend may still send them)
+            // No pagination — we fetch everything
 
             // ============================================================
-            // TOP CARDS STATS (Calculated before pagination)
+            // TOP CARDS STATS (Calculated before listing)
             // ============================================================
             $statsQuery = Order::query();
-            $this->applyOrderFilters($statsQuery, $request); // Helper to apply all filters
+            $this->applyOrderFilters($statsQuery, $request);
 
-            $totalItems = $statsQuery->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
+            $totalItems = (clone $statsQuery)
+                ->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
                 ->sum('order_lines.quantity');
 
             $confirmedCount = (clone $statsQuery)->where('status', 'confirmed')->count();
@@ -2692,7 +2603,7 @@ class OrderController extends Controller
             ];
 
             // ============================================================
-            // MAIN QUERY FOR LISTING
+            // MAIN QUERY FOR LISTING (NO PAGINATION)
             // ============================================================
             $ordersQuery = Order::with([
                 'user',
@@ -2710,15 +2621,14 @@ class OrderController extends Controller
                 'lines.invoice',
             ]);
 
-            // Apply all filters to the listing query
             $this->applyOrderFilters($ordersQuery, $request);
 
-            // ── PAGINATE ──
-            $orders = $ordersQuery->latest('id')->paginate($perPage);
+            // CHANGED: get() instead of paginate()
+            $ordersCollection = $ordersQuery->latest('id')->get();
 
-            // Work on the paginated collection
-            $ordersCollection = collect($orders->items());
-
+            // ============================================================
+            // FETCH COMBO MAP
+            // ============================================================
             $allOrderProducts = $ordersCollection
                 ->flatMap(fn($order) => $order->lines->pluck('product'))
                 ->filter()
@@ -2729,7 +2639,6 @@ class OrderController extends Controller
 
             $returnWindowDays = (int) setting('return_window_days', 30);
 
-            // Helper to safely format any date value
             $formatDate = function ($date) {
                 if (!$date) return null;
                 if ($date instanceof \Carbon\Carbon) return $date->toDateTimeString();
@@ -2749,7 +2658,7 @@ class OrderController extends Controller
             foreach ($ordersCollection as $order) {
                 $formattedItems = [];
 
-                // ── 1. CHECK IF SEARCH MATCHED ORDER-LEVEL FIELDS ──
+                // ── 1. ORDER-LEVEL SEARCH MATCH ──
                 $isOrderLevelMatch = false;
                 if ($search !== '') {
                     if (str_contains(strtolower($order->order_reference ?? ''), $searchLower)) $isOrderLevelMatch = true;
@@ -2764,7 +2673,7 @@ class OrderController extends Controller
                 foreach ($order->lines as $line) {
                     $product = $line->product;
 
-                    // ── 2. IF IT'S NOT AN ORDER-LEVEL MATCH, CHECK IF ITEM MATCHES SEARCH ──
+                    // ── 2. ITEM-LEVEL SEARCH MATCH ──
                     if ($search !== '' && !$isOrderLevelMatch) {
                         $matchesItem = false;
 
@@ -2774,7 +2683,6 @@ class OrderController extends Controller
                             if (str_contains(strtolower($line->shippingDetails->courier_tracking_number ?? ''), $searchLower)) $matchesItem = true;
                             if (str_contains(strtolower($line->shippingDetails->courier_company ?? ''), $searchLower)) $matchesItem = true;
                         }
-
                         if ($product) {
                             if (str_contains(strtolower($product->name ?? ''), $searchLower)) $matchesItem = true;
                             if (str_contains(strtolower($product->product_code ?? ''), $searchLower)) $matchesItem = true;
@@ -2782,10 +2690,9 @@ class OrderController extends Controller
                             if (str_contains(strtolower($product->category?->title ?? ''), $searchLower)) $matchesItem = true;
                         }
 
-                        if (!$matchesItem) continue; // Skip this line if it doesn't match
+                        if (!$matchesItem) continue;
                     }
 
-                    // Get product images
                     $images = [];
                     $primaryImage = null;
 
@@ -2804,7 +2711,6 @@ class OrderController extends Controller
                         }
                     }
 
-                    // ── SERVICE CHARGE + SHIPPING + LINE TOTAL ──
                     $serviceChargePerUnit = $product && $product->service_charge !== null ? (float) $product->service_charge : null;
                     $totalServiceCharge = $serviceChargePerUnit !== null ? round($serviceChargePerUnit * (int) $line->quantity, 2) : 0.0;
                     $totalShippingCharge = (float) $line->shipping_charge * (int) $line->quantity;
@@ -2870,12 +2776,10 @@ class OrderController extends Controller
                     ];
                 }
 
-                // ── Skip orders that have no matching lines ──
                 if (($categoryId || $brandId || $search !== '') && empty($formattedItems)) {
                     continue;
                 }
 
-                // Format returns with full image URLs (order-level)
                 $returns = $order->returns->map(function ($return) {
                     $returnItems = [];
                     if ($return->items) {
@@ -2923,7 +2827,6 @@ class OrderController extends Controller
                     ];
                 })->values()->toArray();
 
-                // ── ORDER block ──
                 $formattedOrders[] = [
                     'id'                     => $order->id,
                     'order_reference'        => $order->order_reference,
@@ -2970,22 +2873,12 @@ class OrderController extends Controller
                 ];
             }
 
-            // ── Response with pagination meta ──
+            // ── esponse WITHOUT pagination meta ──
             return response()->json([
                 'success' => true,
-                'stats'   => $stats, // TOP CARDS DATA
+                'stats'   => $stats,
                 'data'    => $formattedOrders,
-                'pagination' => [
-                    'current_page' => $orders->currentPage(),
-                    'per_page'     => $orders->perPage(),
-                    'total'        => $orders->total(),
-                    'last_page'    => $orders->lastPage(),
-                    'from'         => $orders->firstItem(),
-                    'to'           => $orders->lastItem(),
-                    'has_more'     => $orders->hasMorePages(),
-                    'next_page_url' => $orders->nextPageUrl(),
-                    'prev_page_url' => $orders->previousPageUrl(),
-                ],
+                'total'   => count($formattedOrders), // helpful for frontend counters
             ]);
         } catch (\Exception $e) {
             return response()->json([
@@ -2994,6 +2887,7 @@ class OrderController extends Controller
             ], 500);
         }
     }
+
 
     /**
      * Helper to apply all filters from ?filter= and ?search=
