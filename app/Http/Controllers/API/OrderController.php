@@ -3004,7 +3004,7 @@ class OrderController extends Controller
         $search = trim((string) $request->query('search', ''));
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
-                $q->where('order_reference', 'LIKE', "%{$search}%")
+                $q->where('orders.order_reference', 'LIKE', "%{$search}%")
                     ->orWhereHas('invoice', fn($inv) => $inv->where('invoice_number', 'LIKE', "%{$search}%"))
                     ->orWhereHas('user', function ($u) use ($search) {
                         $u->where('phone', 'LIKE', "%{$search}%")
@@ -3032,44 +3032,37 @@ class OrderController extends Controller
         $filterString = trim((string) $request->query('filter', ''));
 
         if ($filterString !== '') {
-            // Parse the string into an associative array
             $filters = [];
-            $pairs = explode(',', $filterString);
-            foreach ($pairs as $pair) {
+            foreach (explode(',', $filterString) as $pair) {
                 if (str_contains($pair, ':')) {
                     [$key, $value] = explode(':', $pair, 2);
                     $filters[trim(strtolower($key))] = trim($value);
                 }
             }
 
-            // Apply Status (e.g., status:confirmed)
             if (!empty($filters['status']) && strtolower($filters['status']) !== 'all') {
-                $query->where('status', $filters['status']);
+                $query->where('orders.status', $filters['status']);           // ✅ qualified
             }
 
-            // Apply Account Type (e.g., account_type:distributor)
             if (!empty($filters['account_type']) && strtolower($filters['account_type']) !== 'all') {
                 $query->whereHas('user', function ($u) use ($filters) {
                     $u->where('account_type', $filters['account_type']);
                 });
             }
 
-            // Apply Date Range (e.g., from:2026-05-01, to:2026-05-31)
             if (!empty($filters['from'])) {
-                $query->whereDate('created_at', '>=', $filters['from']);
+                $query->whereDate('orders.created_at', '>=', $filters['from']); // ✅ qualified
             }
             if (!empty($filters['to'])) {
-                $query->whereDate('created_at', '<=', $filters['to']);
+                $query->whereDate('orders.created_at', '<=', $filters['to']);   // ✅ qualified
             }
 
-            // Apply Category by Name (e.g., category:Electronics)
             if (!empty($filters['category'])) {
                 $query->whereHas('lines.product.category', function ($c) use ($filters) {
                     $c->where('title', 'LIKE', "%{$filters['category']}%");
                 });
             }
 
-            // Apply Brand by Name (e.g., brand:Samsung)
             if (!empty($filters['brand'])) {
                 $query->whereHas('lines.product.brand', function ($b) use ($filters) {
                     $b->where('title', 'LIKE', "%{$filters['brand']}%");
@@ -3077,6 +3070,85 @@ class OrderController extends Controller
             }
         }
     }
+    // private function applyOrderFilters($query, Request $request)
+    // {
+    //     // 1. Global Search (?search=)
+    //     $search = trim((string) $request->query('search', ''));
+    //     if ($search !== '') {
+    //         $query->where(function ($q) use ($search) {
+    //             $q->where('order_reference', 'LIKE', "%{$search}%")
+    //                 ->orWhereHas('invoice', fn($inv) => $inv->where('invoice_number', 'LIKE', "%{$search}%"))
+    //                 ->orWhereHas('user', function ($u) use ($search) {
+    //                     $u->where('phone', 'LIKE', "%{$search}%")
+    //                         ->orWhere('distributor_id', 'LIKE', "%{$search}%")
+    //                         ->orWhere('full_name', 'LIKE', "%{$search}%");
+    //                 })
+    //                 ->orWhereHas('lines', function ($line) use ($search) {
+    //                     $line->where('item_reference_id', 'LIKE', "%{$search}%")
+    //                         ->orWhereHas('invoice', fn($lineInv) => $lineInv->where('invoice_number', 'LIKE', "%{$search}%"))
+    //                         ->orWhereHas('shippingDetails', function ($sd) use ($search) {
+    //                             $sd->where('courier_tracking_number', 'LIKE', "%{$search}%")
+    //                                 ->orWhere('courier_company', 'LIKE', "%{$search}%");
+    //                         })
+    //                         ->orWhereHas('product', function ($p) use ($search) {
+    //                             $p->where('name', 'LIKE', "%{$search}%")
+    //                                 ->orWhere('product_code', 'LIKE', "%{$search}%")
+    //                                 ->orWhereHas('brand', fn($b) => $b->where('title', 'LIKE', "%{$search}%"))
+    //                                 ->orWhereHas('category', fn($c) => $c->where('title', 'LIKE', "%{$search}%"));
+    //                         });
+    //                 });
+    //         });
+    //     }
+
+    //     // 2. Custom Filters (?filter=key:value, key2:value2)
+    //     $filterString = trim((string) $request->query('filter', ''));
+
+    //     if ($filterString !== '') {
+    //         // Parse the string into an associative array
+    //         $filters = [];
+    //         $pairs = explode(',', $filterString);
+    //         foreach ($pairs as $pair) {
+    //             if (str_contains($pair, ':')) {
+    //                 [$key, $value] = explode(':', $pair, 2);
+    //                 $filters[trim(strtolower($key))] = trim($value);
+    //             }
+    //         }
+
+    //         // Apply Status (e.g., status:confirmed)
+    //         if (!empty($filters['status']) && strtolower($filters['status']) !== 'all') {
+    //             $query->where('status', $filters['status']);
+    //         }
+
+    //         // Apply Account Type (e.g., account_type:distributor)
+    //         if (!empty($filters['account_type']) && strtolower($filters['account_type']) !== 'all') {
+    //             $query->whereHas('user', function ($u) use ($filters) {
+    //                 $u->where('account_type', $filters['account_type']);
+    //             });
+    //         }
+
+    //         // Apply Date Range (e.g., from:2026-05-01, to:2026-05-31)
+    //         if (!empty($filters['from'])) {
+    //             $query->whereDate('created_at', '>=', $filters['from']);
+    //         }
+    //         if (!empty($filters['to'])) {
+    //             $query->whereDate('created_at', '<=', $filters['to']);
+    //         }
+
+    //         // Apply Category by Name (e.g., category:Electronics)
+    //         if (!empty($filters['category'])) {
+    //             $query->whereHas('lines.product.category', function ($c) use ($filters) {
+    //                 $c->where('title', 'LIKE', "%{$filters['category']}%");
+    //             });
+    //         }
+
+    //         // Apply Brand by Name (e.g., brand:Samsung)
+    //         if (!empty($filters['brand'])) {
+    //             $query->whereHas('lines.product.brand', function ($b) use ($filters) {
+    //                 $b->where('title', 'LIKE', "%{$filters['brand']}%");
+    //             });
+    //         }
+    //     }
+    // }
 
     public function getOrderDetails(int $id)
     {

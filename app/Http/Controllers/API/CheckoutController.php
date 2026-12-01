@@ -28,7 +28,7 @@ class CheckoutController extends Controller
     /**
      * Get cart summary
      */
-    
+
     // public function summary(Request $request)
     // {
     //     try {
@@ -402,13 +402,11 @@ class CheckoutController extends Controller
     //     $validated = $request->validate([
     //         'address_id' => 'required|exists:addresses,id,user_id,' . auth()->id(),
     //         'grand_total' => 'required|numeric|min:0',
-    //         'payment_gateway' => 'required|in:razorpay,hdfc_sg,hdfc_ie',
+    //         'payment_gateway' => 'required|in:razorpay,hdfc_sg,hdfc_ie,axispg',
 
-    //         'redemption_id' => 'nullable|exists:coin_redemptions,id,user_id,' . auth()->id() . ',status,authorized',
-
+    //         'redemption_id' => 'nullable|exists:coin_redemptions,id,user_id,' . auth()->id(),
     //         'checkout_type' => 'nullable|in:cart,buy_now',
 
-    //         // Buy Now items
     //         'summary_data' => 'required|array',
     //         'summary_data.items' => 'required_if:checkout_type,buy_now|array|min:1',
     //         'summary_data.items.*.product_id' => 'required_if:checkout_type,buy_now|integer|exists:products,id',
@@ -439,8 +437,13 @@ class CheckoutController extends Controller
 
     //         return response()->json([
     //             'success' => true,
-    //             'data' => $result,
+    //             'data' => array_merge($result, [
+    //                 'reservation_expires_at'  => $result['reservation_expires_at'] ?? null,
+    //                 'reservation_ttl_seconds' => 300,
+    //             ]),
     //         ]);
+    //     } catch (\ValidationException $e) {
+    //         throw $e;
     //     } catch (\Exception $e) {
     //         return response()->json([
     //             'success' => false,
@@ -448,14 +451,15 @@ class CheckoutController extends Controller
     //         ], 400);
     //     }
     // }
+
     public function placeOrder(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'address_id' => 'required|exists:addresses,id,user_id,' . auth()->id(),
+            'address_id' => 'required|exists:addresses,id,user_id,' . Auth::id(),
             'grand_total' => 'required|numeric|min:0',
             'payment_gateway' => 'required|in:razorpay,hdfc_sg,hdfc_ie,axispg',
 
-            'redemption_id' => 'nullable|exists:coin_redemptions,id,user_id,' . auth()->id(),
+            'redemption_id' => 'nullable|exists:coin_redemptions,id,user_id,' . Auth::id(),
             'checkout_type' => 'nullable|in:cart,buy_now',
 
             'summary_data' => 'required|array',
@@ -477,12 +481,12 @@ class CheckoutController extends Controller
             'summary_data.tax_breakdown' => 'sometimes|array',
             'summary_data.tax_breakdown.*.product_name' => 'required_with:summary_data.tax_breakdown|string|max:255',
             'summary_data.tax_breakdown.*.tax_category' => 'required_with:summary_data.tax_breakdown|string|max:100',
-            'summary_data.tax_breakdown.*.rate' => 'required_with:summary_data.tax_breakdown|min:0',
+            'summary_data.tax_breakdown.*.rate' => 'required_with:summary_data.tax_breakdown|numeric|min:0',
         ]);
 
         try {
             $result = $this->checkoutService->placeOrder(
-                Auth::user()->id,
+                Auth::id(),
                 $validated
             );
 
@@ -502,7 +506,8 @@ class CheckoutController extends Controller
             ], 400);
         }
     }
-    
+
+
     public function repayOrder(Request $request, string $orderReference): JsonResponse
     {
         // ----------------------------------------------------------
@@ -784,13 +789,13 @@ class CheckoutController extends Controller
             'extra_tcs.*' => 'required|array',
 
             'extra_tcs.*.placement_member_id' =>
-                'nullable|integer|min:1',
+            'nullable|integer|min:1',
 
             'extra_tcs.*.placement_ba_id' =>
-                'nullable|string|max:100',
+            'nullable|string|max:100',
 
             'extra_tcs.*.side' =>
-                'required|integer|in:1,2',
+            'required|integer|in:1,2',
         ]);
 
         $allocation = $this->checkoutService
@@ -811,5 +816,4 @@ class CheckoutController extends Controller
             'data' => $allocation,
         ]);
     }
-
 }
