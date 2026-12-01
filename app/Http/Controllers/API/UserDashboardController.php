@@ -54,7 +54,7 @@ class UserDashboardController extends Controller
             $igniteData = $this->getIgniteMemberDetails($user->distributor_id);
             $salesCalendar = $this->getSalesCalendar((int) now()->year);
 
-            // ---------- 🆕 TDS summary ----------
+            // ----------  TDS summary ----------
             $profile     = \App\Models\DistributorProfile::where('user_id', $user->id)->first();
             $gstIn       = $profile?->gst_in;
             $panVerified = (bool) ($profile?->pan_verified ?? false);
@@ -159,7 +159,7 @@ class UserDashboardController extends Controller
             if ($cvLeft > $cvRight) $strongLeg = 'Left';
             if ($cvRight > $cvLeft) $strongLeg = 'Right';
 
-            // ---------- 🆕 TDS rate decide karo ----------
+            // ----------  TDS rate decide karo ----------
             $user = auth()->user();
             $gstIn = null;
             $panVerified = false;
@@ -184,7 +184,7 @@ class UserDashboardController extends Controller
 
             $history = $this->getCommissionHistory($baId, 0, 100);
 
-            // ---------- 🆕 history me TDS fields add karo (sirf withdrawal par) ----------
+            // ----------  history me TDS fields add karo (sirf withdrawal par) ----------
             $history = array_map(function ($tx) use ($usdRate, $tdsRate, $tdsSection, $data) {
                 $isWithdrawal = (($tx['category'] ?? '') === 'Withdrawal')
                     || (($tx['description'] ?? '') === 'wd_partner_payout');
@@ -287,7 +287,7 @@ class UserDashboardController extends Controller
                 'far_right_id'      => $data['far_right_id']      ?? null,
                 'far_right_ba_id'   => $data['far_right_ba_id']   ?? null,
 
-                // ---------- 🆕 TDS summary ----------
+                // ----------  TDS summary ----------
                 'tds_summary' => [
                     'gst_in'       => $gstIn,
                     'pan_verified' => $panVerified,
@@ -503,7 +503,7 @@ class UserDashboardController extends Controller
     //     }
     // }
 
-     
+
     private function getSalesCalendar(int $year): ?array
     {
         try {
@@ -574,7 +574,6 @@ class UserDashboardController extends Controller
                 'year'       => $data['year'] ?? $year,
                 'all_months' => $allMonths,
             ];
-
         } catch (\Throwable $e) {
             Log::warning('Ignite salesCalendar failed', [
                 'year'  => $year,

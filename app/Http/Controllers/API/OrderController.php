@@ -3041,7 +3041,7 @@ class OrderController extends Controller
             }
 
             if (!empty($filters['status']) && strtolower($filters['status']) !== 'all') {
-                $query->where('orders.status', $filters['status']);           // ✅ qualified
+                $query->where('orders.status', $filters['status']);           //  qualified
             }
 
             if (!empty($filters['account_type']) && strtolower($filters['account_type']) !== 'all') {
@@ -3051,10 +3051,10 @@ class OrderController extends Controller
             }
 
             if (!empty($filters['from'])) {
-                $query->whereDate('orders.created_at', '>=', $filters['from']); // ✅ qualified
+                $query->whereDate('orders.created_at', '>=', $filters['from']); //  qualified
             }
             if (!empty($filters['to'])) {
-                $query->whereDate('orders.created_at', '<=', $filters['to']);   // ✅ qualified
+                $query->whereDate('orders.created_at', '<=', $filters['to']);   //  qualified
             }
 
             if (!empty($filters['category'])) {

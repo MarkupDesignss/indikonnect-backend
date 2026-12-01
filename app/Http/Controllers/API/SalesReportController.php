@@ -1734,7 +1734,7 @@ class SalesReportController extends Controller
     public function financeSalesReport(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            // ✅ added "undelivered"
+            //  added "undelivered"
             'status' => 'nullable|string|in:dispatched,shipped,delivered,undelivered,partial_dispatched,partial_shipped,partial_delivered',
             'from' => 'nullable|date',
             'to' => 'nullable|date|after_or_equal:from',
@@ -1832,7 +1832,7 @@ class SalesReportController extends Controller
                 ->leftJoin('addresses as delivery_addr', 'delivery_addr.id', '=', 'orders.delivery_address_id')
                 ->leftJoin('addresses as billing_addr', 'billing_addr.id', '=', 'orders.billing_address_id')
 
-                // ✅ order-header meta reflects ONLY the qualifying lines
+                //  order-header meta reflects ONLY the qualifying lines
                 ->whereIn('order_lines.delivery_status', $allowedStatuses)
 
                 ->select('order_lines.order_id')
@@ -1964,8 +1964,8 @@ class SalesReportController extends Controller
                     $join->on('shipping_agg.order_id', '=', 'orders.id');
                 })
 
-                // ✅ removed ->whereIn('line_agg.overall_delivery_status', ...)
-                // ✅ only keep orders that actually have a qualifying line
+                //  removed ->whereIn('line_agg.overall_delivery_status', ...)
+                //  only keep orders that actually have a qualifying line
                 ->whereNotNull('product_agg.products_concat')
                 ->whereNull('orders.deleted_at');
 
@@ -2060,7 +2060,7 @@ class SalesReportController extends Controller
                 $stateNormalize,
                 $gatewayDisplayMap,
                 $supplierState,
-                $allowedStatuses,   // ✅ pass in
+                $allowedStatuses,   //  pass in
                 &$flatData
             ) {
                 $billingRaw = strtoupper(trim((string) ($row->billing_state ?? '')));
@@ -2097,7 +2097,7 @@ class SalesReportController extends Controller
                     foreach (explode('||', $row->products_concat) as $productStr) {
                         $parts = explode('::', $productStr);
 
-                        // ✅ now 16 fields
+                        //  now 16 fields
                         if (count($parts) >= 16) {
                             $lineId = (int) $parts[0];
                             $itemReferenceId = $parts[1];
@@ -2113,9 +2113,9 @@ class SalesReportController extends Controller
                             $invoiceCreatedAt = $parts[12] !== '' ? $parts[12] : null;
                             $serviceChargePerUnit = (float) $parts[13];
                             $categoryName = $parts[14] !== '' ? $parts[14] : null;
-                            $lineDeliveryStatus = $parts[15] ?? '';  // ✅
+                            $lineDeliveryStatus = $parts[15] ?? '';  //
 
-                            // ✅ belt-and-braces: skip if somehow not allowed
+                            //  belt-and-braces: skip if somehow not allowed
                             if (!in_array($lineDeliveryStatus, $allowedStatuses, true)) {
                                 continue;
                             }
@@ -2176,7 +2176,7 @@ class SalesReportController extends Controller
                                 'gst_amount' => round($productGst, 2),
                                 'shipping_gst' => round($shippingGst, 2),
 
-                                'line_delivery_status' => $lineDeliveryStatus,  // ✅
+                                'line_delivery_status' => $lineDeliveryStatus,  //
 
                                 'line_couriers' => $couriersByLine[$lineId] ?? [],
                             ];
@@ -2231,7 +2231,7 @@ class SalesReportController extends Controller
                     'gateway_transaction_id' => $row->gateway_transaction_id ?? null,
                 ];
 
-                // ✅ no qualifying products → skip order entirely
+                //  no qualifying products → skip order entirely
                 if (empty($products)) {
                     return;
                 }
@@ -2288,7 +2288,7 @@ class SalesReportController extends Controller
                         'line_tax_rate' => $p['tax_rate'],
                         'line_gst_amount' => $p['gst_amount'],
                         'line_shipping_gst' => $p['shipping_gst'],
-                        'line_delivery_status' => $p['line_delivery_status'], // ✅
+                        'line_delivery_status' => $p['line_delivery_status'], //
                         'line_couriers' => $p['line_couriers'],
                     ]);
                 }

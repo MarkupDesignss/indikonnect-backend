@@ -700,7 +700,7 @@ class ReturnService
                 $lineAmountPaid = round((float) $orderLine->line_total, 2);
                 $lineShipping   = round((float) ($orderLine->shipping_charge ?? 0) * $quantity, 2);
 
-                // 👇 Per-line data from user payload (if provided)
+                //  Per-line data from user payload (if provided)
                 $userLine = $payloadItemsByLine->get($orderLine->id);
 
                 $returnItems[] = [
