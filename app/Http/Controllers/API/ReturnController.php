@@ -138,6 +138,7 @@ class ReturnController extends Controller
 
     public function initiate(Request $request): JsonResponse
     {
+        // dd($request->all());
         try {
             $validated = $request->validate([
                 'order_reference'          => 'required|string|exists:orders,order_reference',
