@@ -17,6 +17,7 @@ use Exception;
 use Illuminate\Support\Facades\Log;
 use App\Traits\AuditLogTrait;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
 
 class ReturnController extends Controller
 {
@@ -134,39 +135,50 @@ class ReturnController extends Controller
     //         ], 400);
     //     }
     // }
+
     public function initiate(Request $request): JsonResponse
     {
         try {
             $validated = $request->validate([
-                'order_reference'       => 'required|string|exists:orders,order_reference',
-                'tracking_id'           => 'nullable|string|max:100',
-                'courier'               => 'nullable|string|max:100',
-                'return_reason'         => 'nullable|string|max:1000',
+                'order_reference'          => 'required|string|exists:orders,order_reference',
+                'tracking_id'              => 'nullable|string|max:100',
+                'courier'                  => 'nullable|string|max:100',
+                'return_reason'            => 'nullable|string|max:1000',
 
-                // Order-level general images
-                'return_images'         => 'nullable|array|max:10',
-                'return_images.*'       => 'image|max:5120',
+                // General order-level uploaded images
+                'return_images'             => 'nullable|array|max:10',
+                'return_images.*'           => 'image|max:5120',
 
-                // Per-line return items
-                'items'                 => 'nullable|array',
-                'items.*.order_line_id' => 'required_with:items|integer|exists:order_lines,id',
-                'items.*.quantity'      => 'nullable|integer|min:1',
-                'items.*.reason'        => 'nullable|string|max:1000',
-                'items.*.images'        => 'nullable|array|max:10',
-                'items.*.images.*'      => 'image|max:5120',
+                // Optional already-uploaded general image paths
+                'general_image_paths'       => 'nullable|array|max:10',
+                'general_image_paths.*'     => 'nullable|string',
+
+                // Return items
+                'items'                     => 'nullable|array',
+                'items.*.order_line_id'     => 'nullable|integer',
+                'items.*.quantity'          => 'nullable|integer|min:1',
+                'items.*.reason'            => 'nullable|string|max:1000',
+
+                // Newly uploaded item images
+                'items.*.images'            => 'nullable|array|max:10',
+                'items.*.images.*'          => 'image|max:5120',
+
+                // Already-uploaded item image paths
+                'items.*.image_paths'       => 'nullable|array|max:10',
+                'items.*.image_paths.*'     => 'nullable|string',
             ]);
 
-            // Load order + lines
             $order = Order::where('order_reference', $validated['order_reference'])
                 ->where('user_id', auth()->id())
                 ->with('lines.product')
                 ->firstOrFail();
 
-            // Non-returnable check (any line)
-            $nonReturnable = $order->lines->filter(fn($l) => !$l->is_returnable);
+            // Non-returnable check
+            $nonReturnable = $order->lines->filter(fn($line) => !$line->is_returnable);
+
             if ($nonReturnable->isNotEmpty()) {
                 $names = $nonReturnable
-                    ->map(fn($l) => $l->product->name ?? "Line #{$l->id}")
+                    ->map(fn($line) => $line->product->name ?? "Line #{$line->id}")
                     ->implode(', ');
 
                 return response()->json([
@@ -175,17 +187,83 @@ class ReturnController extends Controller
                 ], 403);
             }
 
-            // Store files → replace with paths (enriched payload)
-            $payload = $this->processReturnImages($validated);
+            /*
+         * =====================================================
+         * 1. PROCESS GENERAL IMAGES
+         * =====================================================
+         */
 
-            // Pass FULL payload — service normalizes internally
+            $generalImagePaths = $validated['general_image_paths'] ?? [];
+
+            foreach ($request->file('return_images', []) as $file) {
+                if ($file && $file->isValid()) {
+                    $generalImagePaths[] = $file->store('returns/general', 'public');
+                }
+            }
+
+            $generalImagePaths = array_values(array_filter(
+                $generalImagePaths,
+                fn($path) => is_string($path) && $path !== ''
+            ));
+
+            /*
+         * =====================================================
+         * 2. PROCESS ITEM IMAGES AND REASONS
+         * =====================================================
+         */
+
+            $requestItems = $validated['items'] ?? [];
+
+            foreach ($requestItems as $index => &$item) {
+                $imagePaths = $item['image_paths'] ?? [];
+
+                // Store newly uploaded item images
+                foreach ($request->file("items.{$index}.images", []) as $file) {
+                    if ($file && $file->isValid()) {
+                        $imagePaths[] = $file->store('returns/items', 'public');
+                    }
+                }
+
+                $item['image_paths'] = array_values(array_filter(
+                    $imagePaths,
+                    fn($path) => is_string($path) && $path !== ''
+                ));
+
+                $item['reason'] = $item['reason'] ?? null;
+
+                unset($item['images']);
+            }
+
+            unset($item);
+
+            /*
+         * =====================================================
+         * 3. BUILD COMPLETE PAYLOAD
+         * =====================================================
+         */
+
+            $payload = [
+                'order_reference'    => $validated['order_reference'],
+                'tracking_id'        => $validated['tracking_id'] ?? null,
+                'courier'            => $validated['courier'] ?? null,
+                'return_reason'      => $validated['return_reason'] ?? null,
+                'items'              => $requestItems,
+                'general_image_paths' => $generalImagePaths,
+            ];
+
+            /*
+         * =====================================================
+         * 4. INITIATE RETURN
+         * =====================================================
+         */
+
             $result = $this->returnService->initiateReturn(
                 auth()->id(),
                 $payload['order_reference'],
-                $payload['tracking_id']   ?? null,
-                $payload['courier']       ?? null,
-                $payload['return_reason'] ?? null,
-                $payload                  // 👈 full payload
+                $payload['tracking_id'],
+                $payload['courier'],
+                $payload['return_reason'],
+                $payload
             );
 
             return response()->json($result);
@@ -202,6 +280,7 @@ class ReturnController extends Controller
             ], 400);
         }
     }
+
 
     public function cancel(int $returnId)
     {
