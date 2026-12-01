@@ -127,29 +127,474 @@ class ReturnService
      * Initiate return request
      */
 
-    //     public function initiateReturn(
+
+    public function initiateReturn(
+        int $userId,
+        string $orderReference,
+        ?string $trackingId,
+        ?string $courier,
+        ?string $returnReason,
+        array $payload
+    ): array {
+
+        return DB::transaction(function () use (
+            $userId,
+            $orderReference,
+            $trackingId,
+            $courier,
+            $returnReason,
+            $payload
+        ) {
+
+            // 1. Lock order and load lines
+            $order = Order::where('order_reference', $orderReference)
+                ->where('user_id', $userId)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$order) {
+                throw new Exception('Order not found or does not belong to this user.');
+            }
+
+            $order->load(['lines.product', 'lines.variant', 'user']);
+
+            // 2. Resolve return window anchor
+            $anchorOrder = $this->getReturnWindowAnchor($order);
+
+            if ($anchorOrder->id !== $order->id) {
+                $anchorOrder->loadMissing('lines');
+            }
+
+            // 3. Delivered items check
+            if ($order->lines->isEmpty()) {
+                throw new Exception('No items found in this order.');
+            }
+
+            $notDeliveredLines = $order->lines->filter(
+                fn($line) => $line->delivery_status !== 'delivered'
+            );
+
+            if ($notDeliveredLines->isNotEmpty()) {
+                $remainingItems = $notDeliveredLines->map(function ($line) {
+                    $name = $line->product?->name ?? "Line #{$line->id}";
+
+                    return "{$name} (Status: {$line->delivery_status})";
+                })->implode(', ');
+
+                throw new Exception(
+                    "Return is allowed only when all items in the order are delivered. "
+                        . "Remaining items: {$remainingItems}"
+                );
+            }
+
+            $deliveredLines = $order->lines;
+
+            // 4. Return window check
+            $firstDispatchedAt = $anchorOrder->lines
+                ->whereNotNull('dispatched_at')
+                ->min('dispatched_at');
+
+            if (!$firstDispatchedAt) {
+                throw new Exception('Order has not been dispatched yet.');
+            }
+
+            $returnWindowDays = (int) setting('return_window_days', 30);
+
+            $firstDispatchedAt = Carbon::parse($firstDispatchedAt);
+
+            $returnDeadline = $firstDispatchedAt->copy()
+                ->addDays($returnWindowDays);
+
+            if (now()->gt($returnDeadline)) {
+                $context = $anchorOrder->id !== $order->id
+                    ? ' (inherited from original order ' . $anchorOrder->order_reference . ')'
+                    : '';
+
+                throw new Exception(
+                    "Return window has expired. Returns must be initiated within "
+                        . "{$returnWindowDays} days from the original dispatch date "
+                        . "({$firstDispatchedAt->toDateString()}){$context}."
+                );
+            }
+
+            // 5. Normalize request item data
+            $requestItems = $payload['items'] ?? [];
+
+            if (!is_array($requestItems)) {
+                $requestItems = [];
+            }
+
+            // Map request items by order_line_id
+            $payloadItemsByLine = [];
+
+            foreach ($requestItems as $index => $requestItem) {
+                if (!is_array($requestItem)) {
+                    continue;
+                }
+
+                $lineId = $requestItem['order_line_id'] ?? null;
+
+                if ($lineId) {
+                    $payloadItemsByLine[$lineId] = $requestItem;
+                }
+            }
+
+            // Build return items
+            $returnItems = [];
+            $orderPaidAmount = 0.00;
+            $nonReturnableItems = [];
+
+            foreach ($deliveredLines as $index => $orderLine) {
+
+                $productName = $orderLine->product?->name ?? 'Unknown Product';
+
+                if ($orderLine->return_status === 'returned') {
+                    throw new Exception(
+                        "Item '{$productName}' has already been returned."
+                    );
+                }
+
+                if (in_array($orderLine->return_status, ['pending', 'approved'], true)) {
+                    throw new Exception(
+                        "Item '{$productName}' already has a pending or approved return request."
+                    );
+                }
+
+                if ($anchorOrder->id === $order->id && $orderLine->delivered_at) {
+                    if (now()->diffInDays($orderLine->delivered_at) > $returnWindowDays) {
+                        throw new Exception(
+                            "Return window for '{$productName}' has expired "
+                                . "({$returnWindowDays} days from delivery)."
+                        );
+                    }
+                }
+
+                if (!$orderLine->is_returnable) {
+                    $nonReturnableItems[] = $productName;
+                    continue;
+                }
+
+                $quantity = (int) $orderLine->quantity;
+
+                $available = (int) $orderLine->getAvailableForReturnAttribute();
+
+                if ($available <= 0) {
+                    throw new Exception(
+                        "No available quantity of '{$productName}' to return. "
+                            . "Already returned: {$orderLine->returned_quantity}."
+                    );
+                }
+
+                if ($available < $quantity) {
+                    throw new Exception(
+                        "Cannot return full quantity of '{$productName}'. "
+                            . "Available: {$available}, required: {$quantity}."
+                    );
+                }
+
+                /*
+             * Match request item:
+             * First by order_line_id, then by array index.
+             */
+                $userLine = $payloadItemsByLine[$orderLine->id]
+                    ?? $requestItems[$index]
+                    ?? [];
+
+                $unitPrice = (float) $orderLine->unit_price;
+
+                $lineAmountPaid = round((float) $orderLine->line_total, 2);
+
+                $lineShipping = round(
+                    (float) ($orderLine->shipping_charge ?? 0) * $quantity,
+                    2
+                );
+
+                $itemReason = $userLine['reason'] ?? $returnReason;
+
+                $imagePaths = $userLine['image_paths'] ?? [];
+
+                if (!is_array($imagePaths)) {
+                    $imagePaths = [];
+                }
+
+                $imagePaths = array_values(array_filter(
+                    $imagePaths,
+                    fn($path) => is_string($path) && $path !== ''
+                ));
+
+                $returnItems[] = [
+                    'order_line_id' => $orderLine->id,
+                    'product_id'    => $orderLine->product_id,
+                    'product_name'  => $productName,
+                    'quantity'      => $quantity,
+                    'unit_price'    => $unitPrice,
+                    'amount_paid'   => $lineAmountPaid,
+                    'shipping_paid' => $lineShipping,
+                    'reason'        => $itemReason,
+                    'image_paths'   => $imagePaths,
+                    'return_status' => 'pending',
+                ];
+
+                $orderPaidAmount += $lineAmountPaid + $lineShipping;
+            }
+
+            if (!empty($nonReturnableItems)) {
+                throw new Exception(
+                    "The following items are not returnable: "
+                        . implode(', ', $nonReturnableItems)
+                );
+            }
+
+            if (empty($returnItems)) {
+                throw new Exception('No valid returnable items found in this order.');
+            }
+
+            // 6. Flat 5% deduction
+            $orderPaidAmount = round($orderPaidAmount, 2);
+
+            $deductionAmount = round($orderPaidAmount * 0.05, 2);
+
+            $refundTotal = round($orderPaidAmount - $deductionAmount, 2);
+
+            // 7. CV reversal
+            $totalCvReversed = $this->calculateCvReversal($order, $returnItems);
+
+            // 8. Normalize general images
+            $generalImagePaths = $payload['general_image_paths'] ?? [];
+
+            if (!is_array($generalImagePaths)) {
+                $generalImagePaths = [];
+            }
+
+            $generalImagePaths = array_values(array_filter(
+                $generalImagePaths,
+                fn($path) => is_string($path) && $path !== ''
+            ));
+
+            /*
+         * 9. Prepare general_images JSON structure.
+         *
+         * This is where item reasons and image paths are saved.
+         */
+            $generalImagesData = [
+                'order_reference' => $order->order_reference,
+
+                'items' => array_map(function ($item) {
+                    return [
+                        'order_line_id' => $item['order_line_id'],
+                        'reason'        => $item['reason'],
+                        'image_paths'   => $item['image_paths'],
+                    ];
+                }, $returnItems),
+
+                'general_image_paths' => $generalImagePaths,
+            ];
+
+            // 10. Create return record
+            $returnOrder = OrderReturn::create([
+                'order_id'               => $order->id,
+                'order_line_id'          => $returnItems[0]['order_line_id'],
+                'user_id'                => $userId,
+                'type'                   => 'return',
+                'tracking_id'            => $trackingId,
+                'courier'                => $courier,
+
+                // Product/order-line details
+                'items'                  => $returnItems,
+
+                // Item reasons, item images and general images
+                'general_images'         => $generalImagesData,
+
+                'status'                 => OrderReturn::STATUS_PENDING,
+                'reason'                 => $returnReason,
+                'refund_subtotal'        => $orderPaidAmount,
+                'refund_tax'             => 0,
+                'refund_shipping'        => 0,
+                'refund_gateway_charges' => $deductionAmount,
+                'total_refund_amount'    => $refundTotal,
+                'total_cv_reversed'      => $totalCvReversed,
+            ]);
+
+            // 11. Update order lines
+            foreach ($returnItems as $item) {
+                $line = OrderLine::lockForUpdate()->find($item['order_line_id']);
+
+                if (!$line) {
+                    continue;
+                }
+
+                $currentReturned = (int) ($line->returned_quantity ?? 0);
+
+                $newReturned = $currentReturned + (int) $item['quantity'];
+
+                $line->update([
+                    'returned_quantity'   => $newReturned,
+                    'return_status'       => 'pending',
+                    'delivery_status'     => 'return_pending',
+                    'return_requested_at' => now(),
+                    'return_reason'       => $item['reason'] ?? $returnReason,
+                ]);
+            }
+
+            // 12. Sync order statuses
+            $this->updateOrderReturnStatus($order);
+
+            $order->update([
+                'status' => 'return_pending',
+            ]);
+
+            // 13. Notifications
+            try {
+                $this->sendReturnSms(
+                    $userId,
+                    "Hi {$order->user->name}! Your return request for order "
+                        . "{$order->order_reference} (full order) has been submitted. "
+                        . "We will notify you once it is reviewed.",
+                    [
+                        'event'           => 'return_initiated',
+                        'return_id'       => $returnOrder->id,
+                        'order_reference' => $order->order_reference,
+                    ]
+                );
+            } catch (\Throwable $e) {
+                Log::error('Return SMS failed', [
+                    'return_id' => $returnOrder->id,
+                    'error'     => $e->getMessage(),
+                ]);
+            }
+
+            try {
+                $this->createReturnNotification($returnOrder, 'pending');
+            } catch (\Throwable $e) {
+                Log::error('Return notification failed', [
+                    'return_id' => $returnOrder->id,
+                    'error'     => $e->getMessage(),
+                ]);
+            }
+
+            try {
+                Mail::to($order->user->email)->send(
+                    new ReturnInitiatedMail(
+                        $returnOrder,
+                        $returnItems,
+                        [
+                            'order_paid' => $orderPaidAmount,
+                            'deduction'  => $deductionAmount,
+                            'total'      => $refundTotal,
+                        ],
+                        $order->user->name ?? 'Customer'
+                    )
+                );
+            } catch (\Throwable $e) {
+                Log::error('Return mail failed', [
+                    'return_id' => $returnOrder->id,
+                    'error'     => $e->getMessage(),
+                ]);
+            }
+
+            // 14. Logging
+            Log::info('Order-level return initiated', [
+                'return_id'        => $returnOrder->id,
+                'order_reference'  => $order->order_reference,
+                'anchor_order_ref' => $anchorOrder->order_reference,
+                'is_replacement'   => (bool) ($order->is_replacement ?? false),
+                'user_id'          => $userId,
+                'order_paid'       => $orderPaidAmount,
+                'deduction_5pct'   => $deductionAmount,
+                'total_refund'     => $refundTotal,
+                'items_returned'   => count($returnItems),
+                'items'            => array_map(fn($item) => [
+                    'order_line_id' => $item['order_line_id'],
+                    'product_name'  => $item['product_name'],
+                    'quantity'      => $item['quantity'],
+                    'amount_paid'   => $item['amount_paid'],
+                    'status'        => 'pending',
+                    'image_count'   => count($item['image_paths'] ?? []),
+                ], $returnItems),
+            ]);
+
+            // 15. Response
+            $freshOrder = $order->fresh(['lines']);
+
+            return [
+                'success'             => true,
+                'return_id'           => $returnOrder->id,
+                'order_id'            => $order->id,
+                'order_reference'     => $order->order_reference,
+                'order_status'        => $freshOrder->status,
+                'order_return_status' => $freshOrder->return_status,
+                'status'              => OrderReturn::STATUS_PENDING,
+
+                'message' => 'Return request submitted for the entire order. Admin will review and notify you.',
+
+                'return_window' => [
+                    'anchor_order_reference' => $anchorOrder->order_reference,
+                    'anchor_dispatched_at'   => $firstDispatchedAt->toIso8601String(),
+                    'deadline'               => $returnDeadline->toIso8601String(),
+                    'window_days'            => $returnWindowDays,
+                    'inherited'              => $anchorOrder->id !== $order->id,
+                ],
+
+                'refund_details' => [
+                    'order_paid_amount' => $orderPaidAmount,
+                    'deduction_percent' => 5,
+                    'deduction_amount'  => $deductionAmount,
+                    'total_refund'      => $refundTotal,
+                    'cv_reversed'       => $totalCvReversed,
+                ],
+
+                'items_returned' => array_map(fn($item) => [
+                    'order_line_id' => $item['order_line_id'],
+                    'product_id'    => $item['product_id'],
+                    'product_name'  => $item['product_name'],
+                    'quantity'      => $item['quantity'],
+                    'unit_price'    => $item['unit_price'],
+                    'amount_paid'   => $item['amount_paid'],
+                    'return_status' => 'pending',
+                    'reason'        => $item['reason'],
+                    'image_paths'   => $item['image_paths'] ?? [],
+                ], $returnItems),
+
+                'images' => [
+                    'general'      => $generalImagePaths,
+                    'general_urls' => $this->getImageUrls($generalImagePaths),
+                ],
+            ];
+        });
+    }
+
+    // public function initiateReturn(
     //     int $userId,
     //     string $orderReference,
-    //     string $returnMethod,
     //     ?string $trackingId,
     //     ?string $courier,
     //     ?string $returnReason,
-    //     array $generalImagePaths
+    //     array $payload
     // ): array {
+    //     /*
+    //  * ============================================================
+    //  * 0. NORMALIZE PAYLOAD
+    //  * Accepts either full payload (with general_image_paths + items)
+    //  * or a plain array of path strings (backward compat).
+    //  * ============================================================
+    //  */
+    //     $generalImagePaths  = $this->extractGeneralImagePaths($payload);
+    //     $payloadItemsByLine = $this->mapPayloadItemsByLine($payload);
+
     //     return DB::transaction(function () use (
     //         $userId,
     //         $orderReference,
-    //         $returnMethod,
     //         $trackingId,
     //         $courier,
     //         $returnReason,
-    //         $generalImagePaths
+    //         $generalImagePaths,
+    //         $payloadItemsByLine
     //     ) {
     //         /*
-    //          * ============================================================
-    //          * 1. LOCK ORDER & LOAD LINES
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 1. LOCK ORDER & LOAD LINES
+    //      * ============================================================
+    //      */
     //         $order = Order::where('order_reference', $orderReference)
     //             ->where('user_id', $userId)
     //             ->lockForUpdate()
@@ -162,10 +607,10 @@ class ReturnService
     //         $order->load(['lines.product', 'lines.variant', 'user']);
 
     //         /*
-    //          * ============================================================
-    //          * 2. RETURN-WINDOW ANCHOR RESOLUTION
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 2. RETURN-WINDOW ANCHOR RESOLUTION
+    //      * ============================================================
+    //      */
     //         $anchorOrder = $this->getReturnWindowAnchor($order);
 
     //         if ($anchorOrder->id !== $order->id) {
@@ -173,10 +618,10 @@ class ReturnService
     //         }
 
     //         /*
-    //          * ============================================================
-    //          * 3. DELIVERED ITEMS CHECK
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 3. DELIVERED ITEMS CHECK
+    //      * ============================================================
+    //      */
     //         if ($order->lines->isEmpty()) {
     //             throw new Exception('No items found in this order.');
     //         }
@@ -200,10 +645,10 @@ class ReturnService
     //         $deliveredLines = $order->lines;
 
     //         /*
-    //          * ============================================================
-    //          * 4. RETURN WINDOW CHECK (anchored to ROOT order)
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 4. RETURN WINDOW CHECK (anchored to ROOT order)
+    //      * ============================================================
+    //      */
     //         $firstDispatchedAt = $anchorOrder->lines
     //             ->whereNotNull('dispatched_at')
     //             ->min('dispatched_at');
@@ -229,10 +674,11 @@ class ReturnService
     //         }
 
     //         /*
-    //          * ============================================================
-    //          * 5. BUILD RETURN ITEMS (FULL ORDER — ALL DELIVERED LINES)
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 5. BUILD RETURN ITEMS (FULL ORDER — ALL DELIVERED LINES)
+    //      *    + MERGE PER-LINE IMAGES & REASONS FROM PAYLOAD
+    //      * ============================================================
+    //      */
     //         $returnItems        = [];
     //         $orderPaidAmount    = 0.00;
     //         $nonReturnableItems = [];
@@ -240,19 +686,16 @@ class ReturnService
     //         foreach ($deliveredLines as $orderLine) {
     //             $productName = $orderLine->product?->name ?? 'Unknown Product';
 
-    //             // Already returned → block
     //             if ($orderLine->return_status === 'returned') {
     //                 throw new Exception("Item '{$productName}' has already been returned.");
     //             }
 
-    //             // Pending / approved → block
     //             if (in_array($orderLine->return_status, ['pending', 'approved'], true)) {
     //                 throw new Exception(
     //                     "Item '{$productName}' already has a pending or approved return request."
     //                 );
     //             }
 
-    //             // Per-item window check — ONLY for original orders
     //             if ($anchorOrder->id === $order->id && $orderLine->delivered_at) {
     //                 if (now()->diffInDays($orderLine->delivered_at) > $returnWindowDays) {
     //                     throw new Exception(
@@ -262,13 +705,11 @@ class ReturnService
     //                 }
     //             }
 
-    //             // Returnable check
     //             if (!$orderLine->is_returnable) {
     //                 $nonReturnableItems[] = $productName;
     //                 continue;
     //             }
 
-    //             // Full quantity only — partial return blocked
     //             $quantity  = (int) $orderLine->quantity;
     //             $available = (int) $orderLine->getAvailableForReturnAttribute();
 
@@ -286,13 +727,12 @@ class ReturnService
     //                 );
     //             }
 
-    //             /*
-    //              * Refund calculation — SIMPLE
-    //              * Customer ne is line ke liye jo pay kiya (stored line_total)
-    //              */
     //             $unitPrice      = (float) $orderLine->unit_price;
     //             $lineAmountPaid = round((float) $orderLine->line_total, 2);
     //             $lineShipping   = round((float) ($orderLine->shipping_charge ?? 0) * $quantity, 2);
+
+    //             //  Per-line data from user payload (if provided)
+    //             $userLine = $payloadItemsByLine->get($orderLine->id);
 
     //             $returnItems[] = [
     //                 'order_line_id' => $orderLine->id,
@@ -302,15 +742,14 @@ class ReturnService
     //                 'unit_price'    => $unitPrice,
     //                 'amount_paid'   => $lineAmountPaid,
     //                 'shipping_paid' => $lineShipping,
-    //                 'reason'        => $returnReason,
-    //                 'image_paths'   => [],
+    //                 'reason'        => $userLine['reason'] ?? $returnReason,
+    //                 'image_paths'   => $userLine['image_paths'] ?? [],
     //                 'return_status' => 'pending',
     //             ];
 
     //             $orderPaidAmount += $lineAmountPaid + $lineShipping;
     //         }
 
-    //         // Non-returnable items → block whole order
     //         if (!empty($nonReturnableItems)) {
     //             throw new Exception(
     //                 "The following items are not returnable: "
@@ -323,60 +762,65 @@ class ReturnService
     //         }
 
     //         /*
-    //          * ============================================================
-    //          * 6. FLAT 5% DEDUCTION
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 6. FLAT 5% DEDUCTION
+    //      * ============================================================
+    //      */
     //         $orderPaidAmount = round($orderPaidAmount, 2);
     //         $deductionAmount = round($orderPaidAmount * 0.05, 2);
     //         $refundTotal     = round($orderPaidAmount - $deductionAmount, 2);
 
     //         /*
-    //          * ============================================================
-    //          * 7. CV REVERSAL
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 7. CV REVERSAL
+    //      * ============================================================
+    //      */
     //         $totalCvReversed = $this->calculateCvReversal($order, $returnItems);
 
     //         /*
-    //          * ============================================================
-    //          * 8. GENERAL IMAGES SANITIZE
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 8. GENERAL IMAGES SANITIZE (already sanitized by normalizer,
+    //      *    but keep defensive check)
+    //      * ============================================================
+    //      */
     //         if (!is_array($generalImagePaths)) {
     //             $generalImagePaths = [];
     //         }
 
+    //         $generalImagePaths = array_values(array_filter(
+    //             $generalImagePaths,
+    //             fn($p) => is_string($p) && $p !== ''
+    //         ));
+
     //         /*
-    //          * ============================================================
-    //          * 9. CREATE RETURN RECORD
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 9. CREATE RETURN RECORD
+    //      * ============================================================
+    //      */
     //         $returnOrder = OrderReturn::create([
-    //             'order_id'            => $order->id,
-    //             'order_line_id'       => $returnItems[0]['order_line_id'],
-    //             'user_id'             => $userId,
-    //             'type'                => 'return',
-    //             'return_method'       => $returnMethod,
-    //             'tracking_id'         => $trackingId,
-    //             'courier'             => $courier,
-    //             'items'               => $returnItems,
-    //             'status'              => OrderReturn::STATUS_PENDING,
-    //             'reason'              => $returnReason,
-    //             'general_images'      => $generalImagePaths,
-    //             'refund_subtotal'     => $orderPaidAmount,   // customer paid
-    //             'refund_tax'          => 0,
-    //             'refund_shipping'     => 0,
-    //             'refund_gateway_charges' => $deductionAmount, // flat 5%
-    //             'total_refund_amount' => $refundTotal,
-    //             'total_cv_reversed'   => $totalCvReversed,
+    //             'order_id'               => $order->id,
+    //             'order_line_id'          => $returnItems[0]['order_line_id'],
+    //             'user_id'                => $userId,
+    //             'type'                   => 'return',
+    //             'tracking_id'            => $trackingId,
+    //             'courier'                => $courier,
+    //             'items'                  => $returnItems,
+    //             'status'                 => OrderReturn::STATUS_PENDING,
+    //             'reason'                 => $returnReason,
+    //             'general_images'         => $generalImagePaths,
+    //             'refund_subtotal'        => $orderPaidAmount,
+    //             'refund_tax'             => 0,
+    //             'refund_shipping'        => 0,
+    //             'refund_gateway_charges' => $deductionAmount,
+    //             'total_refund_amount'    => $refundTotal,
+    //             'total_cv_reversed'      => $totalCvReversed,
     //         ]);
 
     //         /*
-    //          * ============================================================
-    //          * 10. UPDATE ORDER LINES → return_pending
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 10. UPDATE ORDER LINES → return_pending
+    //      * ============================================================
+    //      */
     //         foreach ($returnItems as $item) {
     //             $line = OrderLine::lockForUpdate()->find($item['order_line_id']);
 
@@ -392,15 +836,15 @@ class ReturnService
     //                 'return_status'       => 'pending',
     //                 'delivery_status'     => 'return_pending',
     //                 'return_requested_at' => now(),
-    //                 'return_reason'       => $returnReason,
+    //                 'return_reason'       => $item['reason'] ?? $returnReason,
     //             ]);
     //         }
 
     //         /*
-    //          * ============================================================
-    //          * 11. SYNC ORDER STATUSES
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 11. SYNC ORDER STATUSES
+    //      * ============================================================
+    //      */
     //         $this->updateOrderReturnStatus($order);
 
     //         if (method_exists($order, 'updateOrderStatus')) {
@@ -410,10 +854,10 @@ class ReturnService
     //         }
 
     //         /*
-    //          * ============================================================
-    //          * 12. NOTIFICATIONS (NON-BLOCKING)
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 12. NOTIFICATIONS (NON-BLOCKING)
+    //      * ============================================================
+    //      */
     //         try {
     //             $this->sendReturnSms(
     //                 $userId,
@@ -462,10 +906,10 @@ class ReturnService
     //         }
 
     //         /*
-    //          * ============================================================
-    //          * 13. LOGGING
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 13. LOGGING
+    //      * ============================================================
+    //      */
     //         Log::info('Order-level return initiated', [
     //             'return_id'        => $returnOrder->id,
     //             'order_reference'  => $order->order_reference,
@@ -482,14 +926,15 @@ class ReturnService
     //                 'quantity'      => $item['quantity'],
     //                 'amount_paid'   => $item['amount_paid'],
     //                 'status'        => 'pending',
+    //                 'image_count'   => count($item['image_paths'] ?? []),
     //             ], $returnItems),
     //         ]);
 
     //         /*
-    //          * ============================================================
-    //          * 14. RESPONSE
-    //          * ============================================================
-    //          */
+    //      * ============================================================
+    //      * 14. RESPONSE
+    //      * ============================================================
+    //      */
     //         $freshOrder = $order->fresh(['lines']);
 
     //         return [
@@ -524,6 +969,7 @@ class ReturnService
     //                 'amount_paid'   => $item['amount_paid'],
     //                 'return_status' => 'pending',
     //                 'reason'        => $item['reason'],
+    //                 'image_paths'   => $item['image_paths'] ?? [],
     //             ], $returnItems),
     //             'images'              => [
     //                 'general'      => $generalImagePaths,
@@ -532,421 +978,6 @@ class ReturnService
     //         ];
     //     });
     // }
-    public function initiateReturn(
-        int $userId,
-        string $orderReference,
-        ?string $trackingId,
-        ?string $courier,
-        ?string $returnReason,
-        array $payload
-    ): array {
-        /*
-     * ============================================================
-     * 0. NORMALIZE PAYLOAD
-     * Accepts either full payload (with general_image_paths + items)
-     * or a plain array of path strings (backward compat).
-     * ============================================================
-     */
-        $generalImagePaths  = $this->extractGeneralImagePaths($payload);
-        $payloadItemsByLine = $this->mapPayloadItemsByLine($payload);
-
-        return DB::transaction(function () use (
-            $userId,
-            $orderReference,
-            $trackingId,
-            $courier,
-            $returnReason,
-            $generalImagePaths,
-            $payloadItemsByLine
-        ) {
-            /*
-         * ============================================================
-         * 1. LOCK ORDER & LOAD LINES
-         * ============================================================
-         */
-            $order = Order::where('order_reference', $orderReference)
-                ->where('user_id', $userId)
-                ->lockForUpdate()
-                ->first();
-
-            if (!$order) {
-                throw new Exception('Order not found or does not belong to this user.');
-            }
-
-            $order->load(['lines.product', 'lines.variant', 'user']);
-
-            /*
-         * ============================================================
-         * 2. RETURN-WINDOW ANCHOR RESOLUTION
-         * ============================================================
-         */
-            $anchorOrder = $this->getReturnWindowAnchor($order);
-
-            if ($anchorOrder->id !== $order->id) {
-                $anchorOrder->loadMissing('lines');
-            }
-
-            /*
-         * ============================================================
-         * 3. DELIVERED ITEMS CHECK
-         * ============================================================
-         */
-            if ($order->lines->isEmpty()) {
-                throw new Exception('No items found in this order.');
-            }
-
-            $notDeliveredLines = $order->lines->filter(
-                fn($line) => $line->delivery_status !== 'delivered'
-            );
-
-            if ($notDeliveredLines->isNotEmpty()) {
-                $items = $notDeliveredLines->map(function ($line) {
-                    $productName = $line->product?->name ?? "Line #{$line->id}";
-                    return "{$productName} (Status: {$line->delivery_status})";
-                })->implode(', ');
-
-                throw new Exception(
-                    "Return is allowed only when all items in the order are delivered. "
-                        . "Remaining items: {$items}"
-                );
-            }
-
-            $deliveredLines = $order->lines;
-
-            /*
-         * ============================================================
-         * 4. RETURN WINDOW CHECK (anchored to ROOT order)
-         * ============================================================
-         */
-            $firstDispatchedAt = $anchorOrder->lines
-                ->whereNotNull('dispatched_at')
-                ->min('dispatched_at');
-
-            if (!$firstDispatchedAt) {
-                throw new Exception('Order has not been dispatched yet.');
-            }
-
-            $returnWindowDays  = (int) setting('return_window_days', 30);
-            $firstDispatchedAt = Carbon::parse($firstDispatchedAt);
-            $returnDeadline    = $firstDispatchedAt->copy()->addDays($returnWindowDays);
-
-            if (now()->gt($returnDeadline)) {
-                $context = $anchorOrder->id !== $order->id
-                    ? ' (inherited from original order ' . $anchorOrder->order_reference . ')'
-                    : '';
-
-                throw new Exception(
-                    "Return window has expired. Returns must be initiated within "
-                        . "{$returnWindowDays} days from the original dispatch date "
-                        . "({$firstDispatchedAt->toDateString()}){$context}."
-                );
-            }
-
-            /*
-         * ============================================================
-         * 5. BUILD RETURN ITEMS (FULL ORDER — ALL DELIVERED LINES)
-         *    + MERGE PER-LINE IMAGES & REASONS FROM PAYLOAD
-         * ============================================================
-         */
-            $returnItems        = [];
-            $orderPaidAmount    = 0.00;
-            $nonReturnableItems = [];
-
-            foreach ($deliveredLines as $orderLine) {
-                $productName = $orderLine->product?->name ?? 'Unknown Product';
-
-                if ($orderLine->return_status === 'returned') {
-                    throw new Exception("Item '{$productName}' has already been returned.");
-                }
-
-                if (in_array($orderLine->return_status, ['pending', 'approved'], true)) {
-                    throw new Exception(
-                        "Item '{$productName}' already has a pending or approved return request."
-                    );
-                }
-
-                if ($anchorOrder->id === $order->id && $orderLine->delivered_at) {
-                    if (now()->diffInDays($orderLine->delivered_at) > $returnWindowDays) {
-                        throw new Exception(
-                            "Return window for '{$productName}' has expired "
-                                . "({$returnWindowDays} days from delivery)."
-                        );
-                    }
-                }
-
-                if (!$orderLine->is_returnable) {
-                    $nonReturnableItems[] = $productName;
-                    continue;
-                }
-
-                $quantity  = (int) $orderLine->quantity;
-                $available = (int) $orderLine->getAvailableForReturnAttribute();
-
-                if ($available <= 0) {
-                    throw new Exception(
-                        "No available quantity of '{$productName}' to return. "
-                            . "Already returned: {$orderLine->returned_quantity}."
-                    );
-                }
-
-                if ($available < $quantity) {
-                    throw new Exception(
-                        "Cannot return full quantity of '{$productName}'. "
-                            . "Available: {$available}, required: {$quantity}."
-                    );
-                }
-
-                $unitPrice      = (float) $orderLine->unit_price;
-                $lineAmountPaid = round((float) $orderLine->line_total, 2);
-                $lineShipping   = round((float) ($orderLine->shipping_charge ?? 0) * $quantity, 2);
-
-                //  Per-line data from user payload (if provided)
-                $userLine = $payloadItemsByLine->get($orderLine->id);
-
-                $returnItems[] = [
-                    'order_line_id' => $orderLine->id,
-                    'product_id'    => $orderLine->product_id,
-                    'product_name'  => $productName,
-                    'quantity'      => $quantity,
-                    'unit_price'    => $unitPrice,
-                    'amount_paid'   => $lineAmountPaid,
-                    'shipping_paid' => $lineShipping,
-                    'reason'        => $userLine['reason'] ?? $returnReason,
-                    'image_paths'   => $userLine['image_paths'] ?? [],
-                    'return_status' => 'pending',
-                ];
-
-                $orderPaidAmount += $lineAmountPaid + $lineShipping;
-            }
-
-            if (!empty($nonReturnableItems)) {
-                throw new Exception(
-                    "The following items are not returnable: "
-                        . implode(', ', $nonReturnableItems)
-                );
-            }
-
-            if (empty($returnItems)) {
-                throw new Exception('No valid returnable items found in this order.');
-            }
-
-            /*
-         * ============================================================
-         * 6. FLAT 5% DEDUCTION
-         * ============================================================
-         */
-            $orderPaidAmount = round($orderPaidAmount, 2);
-            $deductionAmount = round($orderPaidAmount * 0.05, 2);
-            $refundTotal     = round($orderPaidAmount - $deductionAmount, 2);
-
-            /*
-         * ============================================================
-         * 7. CV REVERSAL
-         * ============================================================
-         */
-            $totalCvReversed = $this->calculateCvReversal($order, $returnItems);
-
-            /*
-         * ============================================================
-         * 8. GENERAL IMAGES SANITIZE (already sanitized by normalizer,
-         *    but keep defensive check)
-         * ============================================================
-         */
-            if (!is_array($generalImagePaths)) {
-                $generalImagePaths = [];
-            }
-
-            $generalImagePaths = array_values(array_filter(
-                $generalImagePaths,
-                fn($p) => is_string($p) && $p !== ''
-            ));
-
-            /*
-         * ============================================================
-         * 9. CREATE RETURN RECORD
-         * ============================================================
-         */
-            $returnOrder = OrderReturn::create([
-                'order_id'               => $order->id,
-                'order_line_id'          => $returnItems[0]['order_line_id'],
-                'user_id'                => $userId,
-                'type'                   => 'return',
-                'tracking_id'            => $trackingId,
-                'courier'                => $courier,
-                'items'                  => $returnItems,
-                'status'                 => OrderReturn::STATUS_PENDING,
-                'reason'                 => $returnReason,
-                'general_images'         => $generalImagePaths,
-                'refund_subtotal'        => $orderPaidAmount,
-                'refund_tax'             => 0,
-                'refund_shipping'        => 0,
-                'refund_gateway_charges' => $deductionAmount,
-                'total_refund_amount'    => $refundTotal,
-                'total_cv_reversed'      => $totalCvReversed,
-            ]);
-
-            /*
-         * ============================================================
-         * 10. UPDATE ORDER LINES → return_pending
-         * ============================================================
-         */
-            foreach ($returnItems as $item) {
-                $line = OrderLine::lockForUpdate()->find($item['order_line_id']);
-
-                if (!$line) {
-                    continue;
-                }
-
-                $currentReturned = (int) ($line->returned_quantity ?? 0);
-                $newReturned     = $currentReturned + (int) $item['quantity'];
-
-                $line->update([
-                    'returned_quantity'   => $newReturned,
-                    'return_status'       => 'pending',
-                    'delivery_status'     => 'return_pending',
-                    'return_requested_at' => now(),
-                    'return_reason'       => $item['reason'] ?? $returnReason,
-                ]);
-            }
-
-            /*
-         * ============================================================
-         * 11. SYNC ORDER STATUSES
-         * ============================================================
-         */
-            $this->updateOrderReturnStatus($order);
-
-            if (method_exists($order, 'updateOrderStatus')) {
-                $order->update([
-                    'status' => 'return_pending',
-                ]);
-            }
-
-            /*
-         * ============================================================
-         * 12. NOTIFICATIONS (NON-BLOCKING)
-         * ============================================================
-         */
-            try {
-                $this->sendReturnSms(
-                    $userId,
-                    "Hi {$order->user->name}! Your return request for order {$order->order_reference} "
-                        . "(full order) has been submitted. We will notify you once it is reviewed.",
-                    [
-                        'event'           => 'return_initiated',
-                        'return_id'       => $returnOrder->id,
-                        'order_reference' => $order->order_reference,
-                    ]
-                );
-            } catch (\Throwable $e) {
-                Log::error('Return SMS failed', [
-                    'return_id' => $returnOrder->id,
-                    'error'     => $e->getMessage(),
-                ]);
-            }
-
-            try {
-                $this->createReturnNotification($returnOrder, 'pending');
-            } catch (\Throwable $e) {
-                Log::error('Return notification failed', [
-                    'return_id' => $returnOrder->id,
-                    'error'     => $e->getMessage(),
-                ]);
-            }
-
-            try {
-                Mail::to($order->user->email)->send(
-                    new ReturnInitiatedMail(
-                        $returnOrder,
-                        $returnItems,
-                        [
-                            'order_paid' => $orderPaidAmount,
-                            'deduction'  => $deductionAmount,
-                            'total'      => $refundTotal,
-                        ],
-                        $order->user->name ?? 'Customer'
-                    )
-                );
-            } catch (\Throwable $e) {
-                Log::error('Return mail failed', [
-                    'return_id' => $returnOrder->id,
-                    'error'     => $e->getMessage(),
-                ]);
-            }
-
-            /*
-         * ============================================================
-         * 13. LOGGING
-         * ============================================================
-         */
-            Log::info('Order-level return initiated', [
-                'return_id'        => $returnOrder->id,
-                'order_reference'  => $order->order_reference,
-                'anchor_order_ref' => $anchorOrder->order_reference,
-                'is_replacement'   => (bool) ($order->is_replacement ?? false),
-                'user_id'          => $userId,
-                'order_paid'       => $orderPaidAmount,
-                'deduction_5pct'   => $deductionAmount,
-                'total_refund'     => $refundTotal,
-                'items_returned'   => count($returnItems),
-                'items'            => array_map(fn($item) => [
-                    'order_line_id' => $item['order_line_id'],
-                    'product_name'  => $item['product_name'],
-                    'quantity'      => $item['quantity'],
-                    'amount_paid'   => $item['amount_paid'],
-                    'status'        => 'pending',
-                    'image_count'   => count($item['image_paths'] ?? []),
-                ], $returnItems),
-            ]);
-
-            /*
-         * ============================================================
-         * 14. RESPONSE
-         * ============================================================
-         */
-            $freshOrder = $order->fresh(['lines']);
-
-            return [
-                'success'             => true,
-                'return_id'           => $returnOrder->id,
-                'order_id'            => $order->id,
-                'order_reference'     => $order->order_reference,
-                'order_status'        => $freshOrder->status,
-                'order_return_status' => $freshOrder->return_status,
-                'status'              => OrderReturn::STATUS_PENDING,
-                'message'             => 'Return request submitted for the entire order. Admin will review and notify you.',
-                'return_window'       => [
-                    'anchor_order_reference' => $anchorOrder->order_reference,
-                    'anchor_dispatched_at'   => $firstDispatchedAt->toIso8601String(),
-                    'deadline'               => $returnDeadline->toIso8601String(),
-                    'window_days'            => $returnWindowDays,
-                    'inherited'              => $anchorOrder->id !== $order->id,
-                ],
-                'refund_details'      => [
-                    'order_paid_amount' => $orderPaidAmount,
-                    'deduction_percent' => 5,
-                    'deduction_amount'  => $deductionAmount,
-                    'total_refund'      => $refundTotal,
-                    'cv_reversed'       => $totalCvReversed,
-                ],
-                'items_returned'      => array_map(fn($item) => [
-                    'order_line_id' => $item['order_line_id'],
-                    'product_id'    => $item['product_id'],
-                    'product_name'  => $item['product_name'],
-                    'quantity'      => $item['quantity'],
-                    'unit_price'    => $item['unit_price'],
-                    'amount_paid'   => $item['amount_paid'],
-                    'return_status' => 'pending',
-                    'reason'        => $item['reason'],
-                    'image_paths'   => $item['image_paths'] ?? [],
-                ], $returnItems),
-                'images'              => [
-                    'general'      => $generalImagePaths,
-                    'general_urls' => $this->getImageUrls($generalImagePaths),
-                ],
-            ];
-        });
-    }
 
     protected function sendReturnSms(?int $userId, string $message, array $context = []): void
     {
