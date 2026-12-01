@@ -2610,6 +2610,7 @@ class AuthController extends Controller
                     'ba_id'      => $sponsorData['ba_id']      ?? $sponsorId,
                     'member_id'  => $sponsorData['member_id']  ?? null,
                     'full_name'  => $sponsorData['name']       ?? null,
+                    'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
                     'plan'       => $sponsorData['plan']       ?? null,
                 ],
                 'user' => $user->fresh(),
@@ -6031,6 +6032,7 @@ class AuthController extends Controller
 
         return [
             'sponsor_id' => $sponsorId,
+            'fullname_masked' => $sponsorResponse['data']['fullname_masked'] ?? null,
             'preferred_placement_ba_id' => $preferredId,
             'distributor_name' => $distributor?->full_name,
             'tracking_centres' => $trackingCentres,
