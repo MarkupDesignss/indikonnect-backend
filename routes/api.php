@@ -103,6 +103,38 @@ Route::get('/login', function () {
     ], 401);
 })->name('login');
 
+Route::get('/debug-auth', function (
+    \Illuminate\Http\Request $request
+) {
+    $token = $request->bearerToken();
+
+    $accessToken = $token
+        ? \Laravel\Sanctum\PersonalAccessToken::findToken($token)
+        : null;
+
+    return response()->json([
+        'authorization_header_received' =>
+            $request->hasHeader('Authorization'),
+
+        'bearer_token_received' =>
+            !empty($token),
+
+        'token_exists_in_database' =>
+            $accessToken !== null,
+
+        'token_user_exists' =>
+            $accessToken ? $accessToken->tokenable !== null : false,
+
+        'token_expired' =>
+            $accessToken && $accessToken->expires_at
+                ? $accessToken->expires_at->isPast()
+                : false,
+
+        'sanctum_authenticated' =>
+            auth('sanctum')->check(),
+    ]);
+})->middleware('throttle:5,1');
+
 // ============================
 // ADMIN AUTH ROUTES
 // ============================
