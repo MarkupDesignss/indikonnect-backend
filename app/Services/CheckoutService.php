@@ -5432,6 +5432,10 @@ class CheckoutService
     //     ?array $manualAllocation = null
     // ): void {
 
+    //     // ============================================================
+    //     // 1. DISTRIBUTOR ORDER CHECK
+    //     // ============================================================
+
     //     if ($order->order_type !== 'distributor') {
     //         return;
     //     }
@@ -5444,13 +5448,14 @@ class CheckoutService
 
     //     $order->load(['lines.product', 'user']);
 
+
+    //     // ============================================================
+    //     // 2. GENERATE LATEST IGNITE ALLOCATION PLAN
+    //     // ============================================================
+
     //     $planner = app(
     //         \App\Services\Ignite\CvAllocationPlanner::class
     //     );
-
-    //     // ============================================================
-    //     // 1. CALCULATE CV USING ACTUAL ORDER LINES
-    //     // ============================================================
 
     //     $plan = $planner->plan($order);
 
@@ -5460,29 +5465,30 @@ class CheckoutService
 
     //     $totalCv = (float) $plan['total_cv'];
 
-    //     Log::info('Ignite order CV calculated', [
+    //     Log::info('Ignite CV allocation plan generated', [
     //         'order_id' => $order->id,
     //         'user_id' => $order->user_id,
     //         'main_ba_id' => $plan['main_ba_id'] ?? null,
     //         'total_cv' => $totalCv,
     //         'is_manual' => $manualAllocation !== null,
-    //         'line_breakdown' => $plan['line_breakdown'] ?? [],
     //         'skipped_lines' => $plan['skipped_lines'] ?? [],
-    //         'blocking' => $plan['blocking'] ?? [],
     //     ]);
 
+
     //     // ============================================================
-    //     // 2. HANDLE ZERO CV ORDERS
+    //     // 3. ZERO CV ORDER HANDLING
     //     // ============================================================
 
     //     if ($totalCv <= 0) {
 
     //         foreach ($order->lines as $line) {
 
-    //             if (
-    //                 (float) ($line->commissionable_volume ?? 0) > 0
-    //             ) {
-    //                 $fail('Ignite catalog mapping is missing.');
+    //             if ((float) ($line->commissionable_volume ?? 0) > 0) {
+
+    //                 $fail(
+    //                     "Ignite catalog mapping is missing for product "
+    //                         . $line->product_id . "."
+    //                 );
     //             }
     //         }
 
@@ -5493,11 +5499,16 @@ class CheckoutService
     //             $fail('Allocation provided for a zero CV order.');
     //         }
 
+    //         Log::info('Ignite allocation skipped for zero CV order', [
+    //             'order_id' => $order->id,
+    //         ]);
+
     //         return;
     //     }
 
+
     //     // ============================================================
-    //     // 3. VALIDATE SERVER-GENERATED PLAN
+    //     // 4. VALIDATE GENERATED PLAN
     //     // ============================================================
 
     //     if (
@@ -5506,23 +5517,16 @@ class CheckoutService
     //         empty($plan['validations']['sum_match'])
     //     ) {
 
-    //         Log::warning('Ignite CV plan validation failed', [
-    //             'order_id' => $order->id,
-    //             'user_id' => $order->user_id,
-    //             'total_cv' => $totalCv,
-    //             'blocking' => $plan['blocking'] ?? [],
-    //             'validations' => $plan['validations'] ?? [],
-    //             'error' => $plan['error'] ?? null,
-    //         ]);
+    //         $message = implode(' ', $plan['blocking'] ?? []);
 
     //         $fail(
-    //             implode(' ', $plan['blocking'] ?? [])
-    //                 ?: 'CV allocation validation failed.'
+    //             $message ?: 'CV allocation validation failed.'
     //         );
     //     }
 
+
     //     // ============================================================
-    //     // 4. VALIDATE COMMISSIONABLE PRODUCT MAPPING
+    //     // 5. VALIDATE PRODUCT CATALOG MAPPING
     //     // ============================================================
 
     //     $skippedIds = collect($plan['skipped_lines'] ?? [])
@@ -5536,22 +5540,16 @@ class CheckoutService
     //             (float) ($line->commissionable_volume ?? 0) > 0
     //         ) {
 
-    //             Log::warning('Ignite catalog mapping missing', [
-    //                 'order_id' => $order->id,
-    //                 'line_id' => $line->id,
-    //                 'product_id' => $line->product_id,
-    //                 'commissionable_volume' =>
-    //                     $line->commissionable_volume,
-    //             ]);
-
     //             $fail(
-    //                 "Ignite mapping missing for product {$line->product_id}."
+    //                 "Ignite mapping missing for product "
+    //                     . $line->product_id . "."
     //             );
     //         }
     //     }
 
+
     //     // ============================================================
-    //     // 5. NORMALIZE DEFAULT AND USER-SELECTED ALLOCATIONS
+    //     // 6. NORMALIZE DEFAULT AND MANUAL ALLOCATIONS
     //     // ============================================================
 
     //     $expected = $this->normalizeIgniteAllocation(
@@ -5566,31 +5564,28 @@ class CheckoutService
     //         )
     //         : $expected;
 
-    //     // ============================================================
-    //     // 6. VALIDATE TOTAL CV
-    //     // ============================================================
-
-    //     if ((float) $selected['total_cv'] !== $totalCv) {
-
-    //         Log::warning('Ignite total CV mismatch', [
-    //             'order_id' => $order->id,
-    //             'user_id' => $order->user_id,
-    //             'order_total_cv' => $totalCv,
-    //             'selected_total_cv' => $selected['total_cv'],
-    //             'expected_total_cv' => $expected['total_cv'],
-    //             'selected_allocations' => $selected['allocations'],
-    //             'expected_allocations' => $expected['allocations'],
-    //             'line_breakdown' => $plan['line_breakdown'] ?? [],
-    //             'skipped_lines' => $plan['skipped_lines'] ?? [],
-    //         ]);
+    //     if (
+    //         abs((float) $selected['total_cv'] - $totalCv) > 0.0001
+    //     ) {
 
     //         $fail(
-    //             "Allocated CV {$selected['total_cv']} does not match order CV {$totalCv}."
+    //             "Allocated CV {$selected['total_cv']} "
+    //                 . "does not match order CV {$totalCv}."
     //         );
     //     }
 
+    //     Log::info('Ignite allocation comparison', [
+    //         'order_id' => $order->id,
+    //         'total_cv' => $totalCv,
+    //         'expected_allocations' => $expected['allocations'],
+    //         'selected_allocations' => $selected['allocations'],
+    //         'expected_extra_tcs' => $expected['extra_tcs'],
+    //         'selected_extra_tcs' => $selected['extra_tcs'],
+    //     ]);
+
+
     //     // ============================================================
-    //     // 7. VALIDATE CV ALLOCATION AS PER IGNITE SDK RULES
+    //     // 7. VALIDATE CV ALLOCATION RULES
     //     // ============================================================
 
     //     $toMap = static function (array $rows): array {
@@ -5610,14 +5605,19 @@ class CheckoutService
     //     };
 
     //     $selectedMap = $toMap($selected['allocations']);
+
     //     $expectedMap = $toMap($expected['allocations']);
 
     //     $summary = $plan['summary'] ?? [];
+
     //     $nodes = $summary['nodes'] ?? [];
 
-    //     $qualifyCv = (float) (
-    //         $summary['qualify_cv'] ?? 0
-    //     );
+    //     $qualifyCv = (float) ($summary['qualify_cv'] ?? 0);
+
+
+    //     // ============================================================
+    //     // 7.1. VALIDATE ORIGINAL TRACKING CENTRES
+    //     // ============================================================
 
     //     if (
     //         $qualifyCv <= 0 ||
@@ -5629,7 +5629,9 @@ class CheckoutService
     //     }
 
     //     $ba001 = 'ba:' . strtoupper($nodes['001']['ba_id']);
+
     //     $ba002 = 'ba:' . strtoupper($nodes['002']['ba_id']);
+
     //     $ba003 = 'ba:' . strtoupper($nodes['003']['ba_id']);
 
     //     $existing001 = (float) (
@@ -5645,18 +5647,19 @@ class CheckoutService
     //     );
 
     //     $selected001 = (float) ($selectedMap[$ba001] ?? 0);
+
     //     $selected002 = (float) ($selectedMap[$ba002] ?? 0);
+
     //     $selected003 = (float) ($selectedMap[$ba003] ?? 0);
 
-    //     // ------------------------------------------------------------
-    //     // 7.1 VALIDATE TC-001 QUALIFICATION
-    //     // ------------------------------------------------------------
+    //     $is001Qualified =
+    //         !empty($nodes['001']['already_qualified']) ||
+    //         !empty($nodes['001']['qualified_at']);
 
-    //     $is001Qualified = !empty(
-    //         $nodes['001']['already_qualified']
-    //     ) || !empty(
-    //         $nodes['001']['qualified_at']
-    //     );
+
+    //     // ============================================================
+    //     // 7.2. TC-001 FIXED QUALIFICATION ALLOCATION
+    //     // ============================================================
 
     //     $required001 = $is001Qualified
     //         ? 0.0
@@ -5665,38 +5668,28 @@ class CheckoutService
     //             max(0.0, $qualifyCv - $existing001)
     //         );
 
-    //     if ($selected001 !== $required001) {
-
-    //         Log::warning('Ignite TC-001 allocation mismatch', [
-    //             'order_id' => $order->id,
-    //             'required_cv' => $required001,
-    //             'selected_cv' => $selected001,
-    //             'existing_cv' => $existing001,
-    //         ]);
+    //     if (abs($selected001 - $required001) > 0.0001) {
 
     //         $fail(
     //             "TC-001 must receive exactly {$required001} CV."
     //         );
     //     }
 
-    //     // ------------------------------------------------------------
-    //     // 7.2 VALIDATE ALLOWED ALLOCATION TARGETS
-    //     // ------------------------------------------------------------
 
-    //     $allowedTargets = array_unique(array_merge(
-    //         [$ba001, $ba002, $ba003],
-    //         array_keys($expectedMap)
-    //     ));
+    //     // ============================================================
+    //     // 7.3. VALIDATE ALLOWED AND EDITABLE TARGETS
+    //     // ============================================================
+
+    //     $allowedTargets = array_unique(
+    //         array_merge(
+    //             [$ba001, $ba002, $ba003],
+    //             array_keys($expectedMap)
+    //         )
+    //     );
 
     //     foreach ($selectedMap as $target => $cv) {
 
     //         if (!in_array($target, $allowedTargets, true)) {
-
-    //             Log::warning('Ignite invalid allocation target', [
-    //                 'order_id' => $order->id,
-    //                 'target' => $target,
-    //                 'cv' => $cv,
-    //             ]);
 
     //             $fail(
     //                 "Invalid CV allocation target: {$target}."
@@ -5704,16 +5697,25 @@ class CheckoutService
     //         }
     //     }
 
-    //     // ------------------------------------------------------------
-    //     // 7.3 PROTECT FIXED ALLOCATION TARGETS
-    //     //
-    //     // Manual redistribution is allowed between TC-002
-    //     // and TC-003 only.
-    //     //
-    //     // TC-001 and Extra TC allocations remain fixed.
-    //     // ------------------------------------------------------------
+    //     // Original editable targets.
 
     //     $editableTargets = [$ba002, $ba003];
+
+    //     // NEW: Allow manual CV redistribution between Extra TCs.
+
+    //     $extraTcTargets = [];
+
+    //     foreach (array_keys($expectedMap) as $target) {
+
+    //         if (str_starts_with($target, 'extra_tc:')) {
+
+    //             $editableTargets[] = $target;
+
+    //             $extraTcTargets[] = $target;
+    //         }
+    //     }
+
+    //     // Prevent changes to non-editable targets.
 
     //     foreach ($allowedTargets as $target) {
 
@@ -5729,14 +5731,7 @@ class CheckoutService
     //             $expectedMap[$target] ?? 0
     //         );
 
-    //         if ($selectedCv !== $expectedCv) {
-
-    //             Log::warning('Ignite fixed allocation changed', [
-    //                 'order_id' => $order->id,
-    //                 'target' => $target,
-    //                 'expected_cv' => $expectedCv,
-    //                 'selected_cv' => $selectedCv,
-    //             ]);
+    //         if (abs($selectedCv - $expectedCv) > 0.0001) {
 
     //             $fail(
     //                 "CV allocation cannot be changed for {$target}."
@@ -5744,9 +5739,10 @@ class CheckoutService
     //         }
     //     }
 
-    //     // ------------------------------------------------------------
-    //     // 7.4 VALIDATE COMBINED TC-002 AND TC-003 CV
-    //     // ------------------------------------------------------------
+
+    //     // ============================================================
+    //     // 7.4. VALIDATE TC-002 AND TC-003 REDISTRIBUTION
+    //     // ============================================================
 
     //     $expectedCombinedCv =
     //         (float) ($expectedMap[$ba002] ?? 0) +
@@ -5755,16 +5751,14 @@ class CheckoutService
     //     $selectedCombinedCv =
     //         $selected002 + $selected003;
 
-    //     if ($selectedCombinedCv !== $expectedCombinedCv) {
+    //     if (
+    //         abs($selectedCombinedCv - $expectedCombinedCv) > 0.0001
+    //     ) {
 
     //         $fail(
     //             'Combined TC-002 and TC-003 CV cannot be changed.'
     //         );
     //     }
-
-    //     // ------------------------------------------------------------
-    //     // 7.5 PROTECT ORIGINAL TC QUALIFICATION
-    //     // ------------------------------------------------------------
 
     //     $required002 = max(
     //         0.0,
@@ -5779,42 +5773,110 @@ class CheckoutService
     //     $requiredOriginalCv =
     //         $required002 + $required003;
 
-    //     if ($selectedCombinedCv >= $requiredOriginalCv) {
+    //     if (
+    //         $selectedCombinedCv + 0.0001 >= $requiredOriginalCv
+    //     ) {
 
-    //         if ($selected002 < $required002) {
+    //         if ($selected002 + 0.0001 < $required002) {
 
     //             $fail(
     //                 "TC-002 requires at least {$required002} CV."
     //             );
     //         }
 
-    //         if ($selected003 < $required003) {
+    //         if ($selected003 + 0.0001 < $required003) {
 
     //             $fail(
     //                 "TC-003 requires at least {$required003} CV."
     //             );
     //         }
-
     //     } else {
 
-    //         // Preserve planner priority when available CV
-    //         // is insufficient to qualify both original TCs.
+    //         $expected002 = (float) (
+    //             $expectedMap[$ba002] ?? 0
+    //         );
+
+    //         $expected003 = (float) (
+    //             $expectedMap[$ba003] ?? 0
+    //         );
 
     //         if (
-    //             $selected002 !==
-    //                 (float) ($expectedMap[$ba002] ?? 0) ||
-    //             $selected003 !==
-    //                 (float) ($expectedMap[$ba003] ?? 0)
+    //             abs($selected002 - $expected002) > 0.0001 ||
+    //             abs($selected003 - $expected003) > 0.0001
     //         ) {
+
     //             $fail(
-    //                 'Insufficient CV for manual redistribution between original TCs.'
+    //                 'Insufficient CV for manual redistribution '
+    //                     . 'between original TCs.'
     //             );
     //         }
     //     }
 
-    //     // ------------------------------------------------------------
-    //     // 7.6 ORIGINAL TCS BEFORE EXTRA TCS OR LATER NODES
-    //     // ------------------------------------------------------------
+
+    //     // ============================================================
+    //     // 7.5. NEW: VALIDATE EXTRA TC CV REDISTRIBUTION
+    //     // ============================================================
+
+    //     // Individual Extra TC CV can increase or decrease.
+    //     // Combined Extra TC CV must remain unchanged.
+    //     // Every planned Extra TC must retain positive CV.
+    //     // No hardcoded maximum of 600 CV per Extra TC.
+
+    //     $expectedExtraCv = 0.0;
+
+    //     $selectedExtraCv = 0.0;
+
+    //     foreach ($extraTcTargets as $target) {
+
+    //         $expectedCv = (float) (
+    //             $expectedMap[$target] ?? 0
+    //         );
+
+    //         $allocatedCv = (float) (
+    //             $selectedMap[$target] ?? 0
+    //         );
+
+    //         $expectedExtraCv += $expectedCv;
+
+    //         if ($allocatedCv <= 0) {
+
+    //             $extraTcIndex = (int) str_replace(
+    //                 'extra_tc:',
+    //                 '',
+    //                 $target
+    //             );
+
+    //             $fail(
+    //                 "CV must be greater than zero for Extra TC "
+    //                     . ($extraTcIndex + 1) . "."
+    //             );
+    //         }
+
+    //         $selectedExtraCv += $allocatedCv;
+    //     }
+
+    //     if (
+    //         abs($selectedExtraCv - $expectedExtraCv) > 0.0001
+    //     ) {
+
+    //         $fail(
+    //             "Total Extra TC CV must remain {$expectedExtraCv}. "
+    //                 . "Currently allocated {$selectedExtraCv}."
+    //         );
+    //     }
+
+    //     Log::info('Ignite Extra TC CV redistribution validated', [
+    //         'order_id' => $order->id,
+    //         'expected_extra_cv' => $expectedExtraCv,
+    //         'selected_extra_cv' => $selectedExtraCv,
+    //         'extra_tc_targets' => $extraTcTargets,
+    //         'is_manual' => $manualAllocation !== null,
+    //     ]);
+
+
+    //     // ============================================================
+    //     // 7.6. ORIGINAL TCS MUST BE QUALIFIED FIRST
+    //     // ============================================================
 
     //     $hasLaterAllocation = false;
 
@@ -5828,7 +5890,9 @@ class CheckoutService
     //                 true
     //             )
     //         ) {
+
     //             $hasLaterAllocation = true;
+
     //             break;
     //         }
     //     }
@@ -5839,28 +5903,42 @@ class CheckoutService
     //     ) {
 
     //         if (
-    //             ($existing002 + $selected002) < $qualifyCv ||
-    //             ($existing003 + $selected003) < $qualifyCv
+    //             ($existing002 + $selected002) + 0.0001 < $qualifyCv ||
+    //             ($existing003 + $selected003) + 0.0001 < $qualifyCv
     //         ) {
+
     //             $fail(
-    //                 'TC-002 and TC-003 must hold the required qualification CV before allocating CV to Extra TCs or later nodes.'
+    //                 'TC-002 and TC-003 must hold the required '
+    //                     . 'qualification CV before allocating CV '
+    //                     . 'to Extra TCs or later nodes.'
     //             );
     //         }
     //     }
 
     //     Log::info('Ignite CV allocation validated', [
     //         'order_id' => $order->id,
-    //         'user_id' => $order->user_id,
-    //         'main_ba_id' => $plan['main_ba_id'],
-    //         'total_cv' => $totalCv,
     //         'qualify_cv' => $qualifyCv,
-    //         'expected_allocations' => $expectedMap,
-    //         'selected_allocations' => $selectedMap,
-    //         'is_manual' => $manualAllocation !== null,
+    //         'tc001' => [
+    //             'existing_cv' => $existing001,
+    //             'allocated_cv' => $selected001,
+    //             'final_cv' => $existing001 + $selected001,
+    //         ],
+    //         'tc002' => [
+    //             'existing_cv' => $existing002,
+    //             'allocated_cv' => $selected002,
+    //             'final_cv' => $existing002 + $selected002,
+    //         ],
+    //         'tc003' => [
+    //             'existing_cv' => $existing003,
+    //             'allocated_cv' => $selected003,
+    //             'final_cv' => $existing003 + $selected003,
+    //         ],
+    //         'extra_tc_cv' => $selectedExtraCv,
     //     ]);
 
+
     //     // ============================================================
-    //     // 8. VALIDATE EXTRA TC ENTITLEMENT
+    //     // 8. VALIDATE EXTRA TC ENTITLEMENT AND INDEXES
     //     // ============================================================
 
     //     $selectedExtraTcCount = count(
@@ -5873,19 +5951,12 @@ class CheckoutService
 
     //     if ($selectedExtraTcCount !== $expectedExtraTcCount) {
 
-    //         Log::warning('Ignite Extra TC entitlement mismatch', [
-    //             'order_id' => $order->id,
-    //             'user_id' => $order->user_id,
-    //             'selected_extra_tc_count' =>
-    //                 $selectedExtraTcCount,
-    //             'expected_extra_tc_count' =>
-    //                 $expectedExtraTcCount,
-    //         ]);
-
-    //         $fail('Invalid Extra TC entitlement.');
+    //         $fail(
+    //             "Invalid Extra TC entitlement. "
+    //                 . "Expected {$expectedExtraTcCount}, "
+    //                 . "received {$selectedExtraTcCount}."
+    //         );
     //     }
-
-    //     // Validate Extra TC allocation indexes.
 
     //     foreach ($selected['allocations'] as $allocation) {
 
@@ -5899,18 +5970,14 @@ class CheckoutService
     //             $extraTcIndex < 0 ||
     //             $extraTcIndex >= $selectedExtraTcCount
     //         ) {
+
     //             $fail('Invalid Extra TC allocation index.');
     //         }
     //     }
 
+
     //     // ============================================================
-    //     // 9. VALIDATE EXTRA TC PLACEMENT USING IGNITE SDK
-    //     //
-    //     // IMPORTANT:
-    //     // Do not reject placements based on parent level.
-    //     //
-    //     // far_left_id  = null means left leg is empty.
-    //     // far_right_id = null means right leg is empty.
+    //     // 9. VALIDATE EXTRA TC PLACEMENT NETWORK
     //     // ============================================================
 
     //     if (!empty($selected['extra_tcs'])) {
@@ -5919,7 +5986,12 @@ class CheckoutService
     //             \App\Sdks\Partner\IgniteClient::class
     //         );
 
-    //         $mainBaId = $plan['main_ba_id'];
+    //         $mainBaId = $plan['main_ba_id'] ?? null;
+
+    //         if (empty($mainBaId)) {
+
+    //             $fail('Main BA ID is missing.');
+    //         }
 
     //         $treeRes = $ignite->binaryTree(
     //             $mainBaId,
@@ -5931,10 +6003,10 @@ class CheckoutService
     //             \App\Sdks\Partner\ResultCode::OK->value
     //         ) {
 
-    //             Log::warning('Ignite binary network fetch failed', [
+    //             Log::warning('Ignite placement network failed', [
     //                 'order_id' => $order->id,
     //                 'main_ba_id' => $mainBaId,
-    //                 'response_code' => $treeRes['code'] ?? null,
+    //                 'code' => $treeRes['code'] ?? null,
     //             ]);
 
     //             $fail('Unable to verify placement network.');
@@ -5945,30 +6017,35 @@ class CheckoutService
     //         );
 
     //         if ($rows->isEmpty()) {
+
     //             $fail('Ignite placement network is unavailable.');
     //         }
 
     //         $root = $rows->first(
     //             static function ($row) {
+
     //                 return isset($row['level']) &&
     //                     (int) $row['level'] === 0;
     //             }
     //         );
 
     //         if (!$root || empty($root['member_id'])) {
+
     //             $fail('Unable to verify the buyer binary network.');
     //         }
 
     //         $rootMemberId = (int) $root['member_id'];
 
     //         $verifiedPlacements = [];
+
     //         $usedSlots = [];
 
-    //         foreach ($selected['extra_tcs'] as $index => $tc) {
 
-    //             // ----------------------------------------------------
-    //             // 9.1 GET PLACEMENT DETAILS
-    //             // ----------------------------------------------------
+    //         // ========================================================
+    //         // 9.1. VALIDATE EACH EXTRA TC PLACEMENT
+    //         // ========================================================
+
+    //         foreach ($selected['extra_tcs'] as $index => $tc) {
 
     //             $placementMemberId = (int) (
     //                 $tc['placement_member_id'] ?? 0
@@ -5993,23 +6070,26 @@ class CheckoutService
     //             ) {
 
     //                 $fail(
-    //                     "Placement parent is required for Extra TC {$index}."
+    //                     "Placement parent is required "
+    //                         . "for Extra TC {$index}."
     //                 );
     //             }
 
-    //             // ----------------------------------------------------
-    //             // 9.2 VERIFY PARENT IN BUYER'S BINARY NETWORK
-    //             // ----------------------------------------------------
+
+    //             // ====================================================
+    //             // 9.2. FIND PLACEMENT PARENT
+    //             // ====================================================
 
     //             $parent = $placementMemberId > 0
+
     //                 ? $rows->firstWhere(
     //                     'member_id',
     //                     $placementMemberId
     //                 )
+
     //                 : $rows->first(
-    //                     static function ($row) use (
-    //                         $placementBaId
-    //                     ) {
+    //                     static function ($row) use ($placementBaId) {
+
     //                         return strcasecmp(
     //                             (string) ($row['ba_id'] ?? ''),
     //                             $placementBaId
@@ -6019,17 +6099,9 @@ class CheckoutService
 
     //             if (!$parent || empty($parent['member_id'])) {
 
-    //                 Log::warning('Ignite placement parent not found', [
-    //                     'order_id' => $order->id,
-    //                     'main_ba_id' => $mainBaId,
-    //                     'extra_tc_index' => $index,
-    //                     'placement_member_id' => $placementMemberId,
-    //                     'placement_ba_id' => $placementBaId,
-    //                     'side' => $side,
-    //                 ]);
-
     //                 $fail(
-    //                     'Selected placement parent is outside the verified binary network.'
+    //                     'Selected placement parent is outside '
+    //                         . 'the verified binary network.'
     //                 );
     //             }
 
@@ -6038,10 +6110,6 @@ class CheckoutService
     //             $parentBaId = trim(
     //                 (string) ($parent['ba_id'] ?? '')
     //             );
-
-    //             // ----------------------------------------------------
-    //             // 9.3 VALIDATE PARENT IDENTIFIERS
-    //             // ----------------------------------------------------
 
     //             if (
     //                 $placementBaId !== '' &&
@@ -6056,59 +6124,44 @@ class CheckoutService
     //                 );
     //             }
 
-    //             // The buyer's main TC has reserved original TC sides.
+
+    //             // ====================================================
+    //             // 9.3. PREVENT MAIN TC PLACEMENT
+    //             // ====================================================
 
     //             if ($parentId === $rootMemberId) {
 
     //                 $fail(
-    //                     'Main tracking centre cannot be used as an Extra TC placement parent.'
+    //                     'Main tracking centre cannot be used '
+    //                         . 'as an Extra TC placement parent.'
     //                 );
     //             }
 
-    //             // ----------------------------------------------------
-    //             // 9.4 PREVENT DUPLICATE PLACEMENT SLOTS
-    //             // ----------------------------------------------------
+
+    //             // ====================================================
+    //             // 9.4. PREVENT DUPLICATE PLACEMENT SLOTS
+    //             // ====================================================
 
     //             $slotKey = "{$parentId}:{$side}";
 
     //             if (isset($usedSlots[$slotKey])) {
 
-    //                 Log::warning('Ignite duplicate placement slot', [
-    //                     'order_id' => $order->id,
-    //                     'placement_member_id' => $parentId,
-    //                     'placement_ba_id' => $parentBaId,
-    //                     'side' => $side,
-    //                     'extra_tc_index' => $index,
-    //                 ]);
-
     //                 $fail(
-    //                     'Duplicate placement slot. Please select a different placement.'
+    //                     'Duplicate placement slot. '
+    //                         . 'Please select a different placement.'
     //                 );
     //             }
 
-    //             // ----------------------------------------------------
-    //             // 9.5 VERIFY SLOT USING SDK FAR-END FIELDS
-    //             //
-    //             // side 1 = Left
-    //             // side 2 = Right
-    //             //
-    //             // No parent-level restriction is required.
-    //             // ----------------------------------------------------
+
+    //             // ====================================================
+    //             // 9.5. VALIDATE FAR LEFT / FAR RIGHT SLOT
+    //             // ====================================================
 
     //             $slotField = $side === 1
     //                 ? 'far_left_id'
     //                 : 'far_right_id';
 
     //             if (!array_key_exists($slotField, $parent)) {
-
-    //                 Log::warning('Ignite placement field missing', [
-    //                     'order_id' => $order->id,
-    //                     'main_ba_id' => $mainBaId,
-    //                     'placement_member_id' => $parentId,
-    //                     'placement_ba_id' => $parentBaId,
-    //                     'parent_level' => $parent['level'] ?? null,
-    //                     'required_field' => $slotField,
-    //                 ]);
 
     //                 $fail(
     //                     'Unable to verify selected placement availability.'
@@ -6119,62 +6172,45 @@ class CheckoutService
 
     //             if ($farEndId !== null) {
 
-    //                 Log::warning('Ignite placement slot occupied', [
-    //                     'order_id' => $order->id,
-    //                     'main_ba_id' => $mainBaId,
-    //                     'placement_member_id' => $parentId,
-    //                     'placement_ba_id' => $parentBaId,
-    //                     'parent_level' => $parent['level'] ?? null,
-    //                     'side' => $side,
-    //                     'far_end_id' => $farEndId,
-    //                 ]);
-
     //                 $fail(
-    //                     'Selected placement slot is occupied. Please refresh checkout summary.'
+    //                     'Selected placement slot is occupied. '
+    //                         . 'Please refresh checkout summary.'
     //                 );
     //             }
 
-    //             // ----------------------------------------------------
-    //             // 9.6 ADDITIONAL DIRECT CHILD CONSISTENCY CHECK
-    //             // ----------------------------------------------------
+
+    //             // ====================================================
+    //             // 9.6. ADDITIONAL OCCUPIED SLOT CHECK
+    //             // ====================================================
 
     //             $occupied = $rows->contains(
-    //                 static function ($row) use (
-    //                     $parentId,
-    //                     $side
-    //                 ) {
+    //                 static function ($row) use ($parentId, $side) {
 
     //                     return
     //                         (int) ($row['binary_parent_id'] ?? 0)
-    //                             === $parentId
+    //                         === $parentId
     //                         &&
     //                         (int) ($row['binary_side'] ?? 0)
-    //                             === $side;
+    //                         === $side;
     //                 }
     //             );
 
     //             if ($occupied) {
 
-    //                 Log::warning('Ignite direct placement occupied', [
-    //                     'order_id' => $order->id,
-    //                     'placement_member_id' => $parentId,
-    //                     'placement_ba_id' => $parentBaId,
-    //                     'side' => $side,
-    //                 ]);
-
     //                 $fail(
-    //                     'Selected placement slot is occupied. Please refresh checkout summary.'
+    //                     'Selected placement slot is occupied. '
+    //                         . 'Please refresh checkout summary.'
     //                 );
     //             }
 
-    //             // ----------------------------------------------------
-    //             // 9.7 PREPARE SDK COMPATIBLE PLACEMENT
-    //             //
-    //             // Ignite SDK accepts exactly one placement
-    //             // identifier: member ID OR BA ID.
-    //             // ----------------------------------------------------
+
+    //             // ====================================================
+    //             // 9.7. NORMALIZE VERIFIED PLACEMENT
+    //             // ====================================================
 
     //             $usedSlots[$slotKey] = true;
+
+    //             // Ignite requires exactly one parent identifier.
 
     //             $verifiedPlacements[] = [
     //                 'placement_member_id' => $parentId,
@@ -6183,7 +6219,6 @@ class CheckoutService
 
     //             Log::info('Ignite placement slot verified', [
     //                 'order_id' => $order->id,
-    //                 'main_ba_id' => $mainBaId,
     //                 'extra_tc_index' => $index,
     //                 'placement_member_id' => $parentId,
     //                 'placement_ba_id' => $parentBaId,
@@ -6191,24 +6226,34 @@ class CheckoutService
     //                 'side' => $side,
     //                 'slot_field' => $slotField,
     //                 'slot_available' => true,
+    //                 'allocated_cv' => $selectedMap['extra_tc:' . $index] ?? 0,
     //             ]);
     //         }
 
     //         $selected['extra_tcs'] = $verifiedPlacements;
     //     }
 
+
     //     // ============================================================
-    //     // 10. SAVE VALIDATED CV ALLOCATION SNAPSHOT
+    //     // 10. SAVE FINAL VALIDATED ALLOCATION SNAPSHOT
     //     // ============================================================
 
     //     $order->update([
+
     //         'ignite_cv_allocations' => [
+
     //             'main_ba_id' => $plan['main_ba_id'],
+
     //             'total_cv' => $totalCv,
+
     //             'allocations' => $selected['allocations'],
+
     //             'lines' => $plan['lines'],
+
     //             'leftover' => '0',
+
     //             'snapshot_at' => now()->toIso8601String(),
+
     //             'is_manual' => $manualAllocation !== null,
     //         ],
 
@@ -6541,133 +6586,32 @@ class CheckoutService
 
 
         // ============================================================
-        // 7.4. VALIDATE TC-002 AND TC-003 REDISTRIBUTION
+        // 7.4. COMMON CV POOL FOR ORIGINAL AND EXTRA TCS
         // ============================================================
 
-        $expectedCombinedCv =
-            (float) ($expectedMap[$ba002] ?? 0) +
-            (float) ($expectedMap[$ba003] ?? 0);
-
-        $selectedCombinedCv =
-            $selected002 + $selected003;
-
-        if (
-            abs($selectedCombinedCv - $expectedCombinedCv) > 0.0001
-        ) {
-
-            $fail(
-                'Combined TC-002 and TC-003 CV cannot be changed.'
-            );
-        }
-
-        $required002 = max(
-            0.0,
-            $qualifyCv - $existing002
-        );
-
-        $required003 = max(
-            0.0,
-            $qualifyCv - $existing003
-        );
-
-        $requiredOriginalCv =
-            $required002 + $required003;
-
-        if (
-            $selectedCombinedCv + 0.0001 >= $requiredOriginalCv
-        ) {
-
-            if ($selected002 + 0.0001 < $required002) {
-
-                $fail(
-                    "TC-002 requires at least {$required002} CV."
-                );
-            }
-
-            if ($selected003 + 0.0001 < $required003) {
-
-                $fail(
-                    "TC-003 requires at least {$required003} CV."
-                );
-            }
-        } else {
-
-            $expected002 = (float) (
-                $expectedMap[$ba002] ?? 0
-            );
-
-            $expected003 = (float) (
-                $expectedMap[$ba003] ?? 0
-            );
-
-            if (
-                abs($selected002 - $expected002) > 0.0001 ||
-                abs($selected003 - $expected003) > 0.0001
-            ) {
-
-                $fail(
-                    'Insufficient CV for manual redistribution '
-                        . 'between original TCs.'
-                );
-            }
-        }
-
+        // TC-001 remains fixed by Section 7.2.
+        // TC-002, TC-003 and planned Extra TCs share the order CV.
+        // Section 6 validates the total; Section 7.6 validates qualification.
 
         // ============================================================
-        // 7.5. NEW: VALIDATE EXTRA TC CV REDISTRIBUTION
+        // 7.5. VALIDATE EXTRA TC CV ALLOCATION
         // ============================================================
-
-        // Individual Extra TC CV can increase or decrease.
-        // Combined Extra TC CV must remain unchanged.
-        // Every planned Extra TC must retain positive CV.
-        // No hardcoded maximum of 600 CV per Extra TC.
-
-        $expectedExtraCv = 0.0;
 
         $selectedExtraCv = 0.0;
 
         foreach ($extraTcTargets as $target) {
-
-            $expectedCv = (float) (
-                $expectedMap[$target] ?? 0
-            );
-
-            $allocatedCv = (float) (
-                $selectedMap[$target] ?? 0
-            );
-
-            $expectedExtraCv += $expectedCv;
+            $allocatedCv = (float) ($selectedMap[$target] ?? 0);
 
             if ($allocatedCv <= 0) {
-
-                $extraTcIndex = (int) str_replace(
-                    'extra_tc:',
-                    '',
-                    $target
-                );
-
-                $fail(
-                    "CV must be greater than zero for Extra TC "
-                        . ($extraTcIndex + 1) . "."
-                );
+                $extraTcIndex = (int) str_replace('extra_tc:', '', $target);
+                $fail("CV must be greater than zero for Extra TC " . ($extraTcIndex + 1) . ".");
             }
 
             $selectedExtraCv += $allocatedCv;
         }
 
-        if (
-            abs($selectedExtraCv - $expectedExtraCv) > 0.0001
-        ) {
-
-            $fail(
-                "Total Extra TC CV must remain {$expectedExtraCv}. "
-                    . "Currently allocated {$selectedExtraCv}."
-            );
-        }
-
         Log::info('Ignite Extra TC CV redistribution validated', [
             'order_id' => $order->id,
-            'expected_extra_cv' => $expectedExtraCv,
             'selected_extra_cv' => $selectedExtraCv,
             'extra_tc_targets' => $extraTcTargets,
             'is_manual' => $manualAllocation !== null,
