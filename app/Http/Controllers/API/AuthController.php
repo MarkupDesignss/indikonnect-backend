@@ -272,6 +272,15 @@ class AuthController extends Controller
 
             $user = User::where('phone', $request->phone)->first();
 
+            // Block new registration only
+            if (!$user || (int) $user->is_registered !== 1) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'New registration is temporarily unavailable. Please try again later.',
+                    'registration_disabled' => true,
+                ], 403);
+            }
+
             // Check if user exists and is a registered distributor
             if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
                 return response()->json([
@@ -571,157 +580,166 @@ class AuthController extends Controller
     /**
      * CUSTOMER: Complete Registration - Single step
      */
+    // public function completeCustomerRegistration(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|min:10|max:15',
+    //             'temp_token' => 'required|string',
+    //             'full_name' => 'required|string|max:255',
+    //             // 'email' => [
+    //             //     'required',
+    //             //     'email',
+    //             //     Rule::unique('users', 'email')->where(function ($query) {
+    //             //         return $query->where('is_registered', 1);
+    //             //     })
+    //             // ],
+    //             'email' => 'required|email',
+    //             'country' => 'nullable|string|max:255',
+    //             'password' => 'nullable|string|min:8',
+    //             'terms_condition' => 'required|in:0,1',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         $user = User::where('phone', $request->phone)->first();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'User not found. Please request OTP first.'
+    //             ], 422);
+    //         }
+
+    //         $emailExists = User::where('email', $request->email)
+    //             ->where('is_registered', 1)
+    //             ->when($user->id, function ($query) use ($user) {
+    //                 return $query->where('id', '!=', $user->id);
+    //             })
+    //             ->exists();
+
+    //         if ($emailExists) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Email is already registered. Please use a different email.'
+    //             ], 422);
+    //         }
+
+    //         if ($user->is_registered == 1) {
+    //             return $this->generateTokenForExistingUser($user);
+    //         }
+
+    //         // Verify temp token
+    //         if (!$this->verifyTempToken($user, $request->temp_token, $request->phone)) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Invalid verification token. Please verify OTP again.'
+    //             ], 422);
+    //         }
+
+    //         // Complete registration
+    //         $user->update([
+    //             'full_name' => $request->full_name,
+    //             'email' => $request->email,
+    //             'country' => $request->country,
+    //             'account_type' => 'customer',
+    //             'terms_condition' => $request->terms_condition,
+    //             'phone_verified_at' => now(),
+    //             'otp' => null,
+    //             'otp_expires_at' => null,
+    //             'temp_verification_token' => null,
+    //             'otp_verified_at' => null,
+    //             'is_registered' => 1,
+    //             'distributor_status' => 'active',
+    //             'password' => $request->filled('password') ? Hash::make($request->password) : null
+    //         ]);
+
+    //         $user->refresh();
+
+    //         // Clear cache
+    //         \Illuminate\Support\Facades\Cache::forget('registration_token_' . $request->phone);
+
+    //         UserNotificationSetting::updateOrCreate(
+    //             ['user_id' => $user->id],
+    //             [
+    //                 'email_notifications' => true,
+    //                 'order_updates' => true,
+    //                 'payment_alerts' => true,
+    //                 'promotional_emails' => true,
+    //                 'security_alerts' => true,
+    //             ]
+    //         );
+
+    //         // Assign role
+    //         $this->assignRoleToUser($user);
+
+    //         // Generate tokens
+    //         $token = $user->createToken('auth_token')->plainTextToken;
+    //         $refreshToken = Str::random(100);
+
+    //         RefreshToken::create([
+    //             'user_id' => $user->id,
+    //             'token' => hash('sha256', $refreshToken),
+    //             'expires_at' => now()->addDays(7),
+    //             'last_used_at' => now()
+    //         ]);
+
+    //         $role = $this->getUserRole($user);
+
+    //         /* =============================================
+    //             | SEND WELCOME SMS (AIRTEL)
+    //             ============================================= */
+    //         $phone = $user->phone;
+
+    //         if ($phone) {
+    //             $message = "Hi {$user->full_name}! Welcome to " . config('app.name') . ". "
+    //                 . "Your customer account has been created successfully. "
+    //                 . "Start shopping now!";
+
+    //             try {
+    //                 $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
+    //             } catch (\Throwable $e) {
+    //                 Log::error('Customer registration SMS failed', [
+    //                     'user_id' => $user->id,
+    //                     'error'   => $e->getMessage(),
+    //                 ]);
+    //             }
+    //         }
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'Customer account created successfully',
+    //             'token' => $token,
+    //             'expires_in' => 3600,
+    //             'refresh_token' => $refreshToken,
+    //             'user' => $user,
+    //             'role' => $role ? [
+    //                 'id' => $role->id,
+    //                 'name' => $role->name,
+    //                 'slug' => $role->slug
+    //             ] : null
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         Log::error('Customer registration error: ' . $e->getMessage());
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
     public function completeCustomerRegistration(Request $request)
     {
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'temp_token' => 'required|string',
-                'full_name' => 'required|string|max:255',
-                // 'email' => [
-                //     'required',
-                //     'email',
-                //     Rule::unique('users', 'email')->where(function ($query) {
-                //         return $query->where('is_registered', 1);
-                //     })
-                // ],
-                'email' => 'required|email',
-                'country' => 'nullable|string|max:255',
-                'password' => 'nullable|string|min:8',
-                'terms_condition' => 'required|in:0,1',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
-            }
-
-            $user = User::where('phone', $request->phone)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'User not found. Please request OTP first.'
-                ], 422);
-            }
-
-            $emailExists = User::where('email', $request->email)
-                ->where('is_registered', 1)
-                ->when($user->id, function ($query) use ($user) {
-                    return $query->where('id', '!=', $user->id);
-                })
-                ->exists();
-
-            if ($emailExists) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Email is already registered. Please use a different email.'
-                ], 422);
-            }
-
-            if ($user->is_registered == 1) {
-                return $this->generateTokenForExistingUser($user);
-            }
-
-            // Verify temp token
-            if (!$this->verifyTempToken($user, $request->temp_token, $request->phone)) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid verification token. Please verify OTP again.'
-                ], 422);
-            }
-
-            // Complete registration
-            $user->update([
-                'full_name' => $request->full_name,
-                'email' => $request->email,
-                'country' => $request->country,
-                'account_type' => 'customer',
-                'terms_condition' => $request->terms_condition,
-                'phone_verified_at' => now(),
-                'otp' => null,
-                'otp_expires_at' => null,
-                'temp_verification_token' => null,
-                'otp_verified_at' => null,
-                'is_registered' => 1,
-                'distributor_status' => 'active',
-                'password' => $request->filled('password') ? Hash::make($request->password) : null
-            ]);
-
-            $user->refresh();
-
-            // Clear cache
-            \Illuminate\Support\Facades\Cache::forget('registration_token_' . $request->phone);
-
-            UserNotificationSetting::updateOrCreate(
-                ['user_id' => $user->id],
-                [
-                    'email_notifications' => true,
-                    'order_updates' => true,
-                    'payment_alerts' => true,
-                    'promotional_emails' => true,
-                    'security_alerts' => true,
-                ]
-            );
-
-            // Assign role
-            $this->assignRoleToUser($user);
-
-            // Generate tokens
-            $token = $user->createToken('auth_token')->plainTextToken;
-            $refreshToken = Str::random(100);
-
-            RefreshToken::create([
-                'user_id' => $user->id,
-                'token' => hash('sha256', $refreshToken),
-                'expires_at' => now()->addDays(7),
-                'last_used_at' => now()
-            ]);
-
-            $role = $this->getUserRole($user);
-
-            /* =============================================
-                | SEND WELCOME SMS (AIRTEL)
-                ============================================= */
-            $phone = $user->phone;
-
-            if ($phone) {
-                $message = "Hi {$user->full_name}! Welcome to " . config('app.name') . ". "
-                    . "Your customer account has been created successfully. "
-                    . "Start shopping now!";
-
-                try {
-                    $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
-                } catch (\Throwable $e) {
-                    Log::error('Customer registration SMS failed', [
-                        'user_id' => $user->id,
-                        'error'   => $e->getMessage(),
-                    ]);
-                }
-            }
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Customer account created successfully',
-                'token' => $token,
-                'expires_in' => 3600,
-                'refresh_token' => $refreshToken,
-                'user' => $user,
-                'role' => $role ? [
-                    'id' => $role->id,
-                    'name' => $role->name,
-                    'slug' => $role->slug
-                ] : null
-            ]);
-        } catch (\Exception $e) {
-            Log::error('Customer registration error: ' . $e->getMessage());
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
-        }
+        return response()->json([
+            'status' => false,
+            'message' => 'New registration is temporarily unavailable. Please try again later.',
+            'registration_disabled' => true,
+        ], 403);
     }
 
     // ============ DISTRIBUTOR REGISTRATION (Multi-step) ============
@@ -1352,252 +1370,261 @@ class AuthController extends Controller
      * Simplified version with better user linking
      */
 
+    // public function sendVerificationOtp(Request $request)
+    // {
+    //     try {
+
+    //         $validator = Validator::make($request->all(), [
+    //             'type' => 'required|in:phone,email',
+    //             'phone' => 'required_if:type,phone|min:10|max:15',
+    //             'email' => 'required_if:type,email|email',
+    //             'temp_token' => 'nullable|string',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         // Try to find user by temp_token first
+    //         $userByToken = null;
+    //         if ($request->filled('temp_token')) {
+    //             $userByToken = User::where('temp_token', $request->temp_token)
+    //                 ->where('is_registered', 0)
+    //                 ->first();
+    //         }
+
+    //         // ========== STATIC OTP MAPPING ==========
+    //         $staticOtps = app()->environment('testing') ? [
+    //             '+919980980980'           => '111111',   // Customer phone
+    //             '+918800880088'           => '222222',   // Distributor phone
+    //             'qatest02md@gmail.com' => '333333',   // Distributor email
+    //         ] : [];
+    //         // ========================================
+
+    //         // For phone OTP
+    //         if ($request->type === 'phone') {
+    //             // Check if phone exists and is registered as customer
+    //             $user = User::where('phone', $request->phone)
+    //                 ->where('account_type', 'customer')
+    //                 ->first();
+
+    //             if ($user && $user->is_registered == 1) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'This phone number is already registered as a customer.'
+    //                 ], 422);
+    //             }
+
+    //             // Check if phone exists with any other role (admin, vendor, etc.)
+    //             $userOtherRole = User::where('phone', $request->phone)
+    //                 ->where('account_type', '!=', 'customer')
+    //                 ->where('is_registered', 1)
+    //                 ->first();
+
+    //             if ($userOtherRole) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'This phone number is already registered with a different account type.'
+    //                 ], 422);
+    //             }
+
+    //             // Generate OTP (static or random)
+    //             if (array_key_exists($request->phone, $staticOtps)) {
+    //                 $otp = $staticOtps[$request->phone];
+    //             } else {
+    //                 $otp = random_int(100000, 999999);
+    //             }
+
+    //             // Case 1: User exists with this phone
+    //             if ($user) {
+    //                 $user->update([
+    //                     'otp' => $otp,
+    //                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                     'phone_verified' => 0,
+    //                 ]);
+    //                 $foundUser = $user;
+    //             }
+    //             // Case 2: User exists with temp_token
+    //             elseif ($userByToken) {
+    //                 $userByToken->update([
+    //                     'phone' => $request->phone,
+    //                     'otp' => $otp,
+    //                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                     'phone_verified' => 0,
+    //                 ]);
+    //                 $foundUser = $userByToken;
+    //             }
+    //             // Case 3: Check if phone exists in any unregistered user with email
+    //             else {
+    //                 $existingUser = User::where(function ($query) use ($request) {
+    //                     $query->where('email', $request->email)
+    //                         ->orWhere('phone', $request->phone);
+    //                 })->where('is_registered', 0)->first();
+
+    //                 if ($existingUser) {
+    //                     $existingUser->update([
+    //                         'phone' => $request->phone,
+    //                         'otp' => $otp,
+    //                         'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                         'phone_verified' => 0,
+    //                     ]);
+    //                     $foundUser = $existingUser;
+    //                 }
+    //                 // Case 4: Create new user
+    //                 else {
+    //                     $foundUser = User::create([
+    //                         'phone' => $request->phone,
+    //                         'otp' => $otp,
+    //                         'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                         'is_registered' => 0,
+    //                         'registration_step' => 0,
+    //                         'account_type' => 'customer',
+    //                         'temp_token' => Str::random(60),
+    //                     ]);
+    //                 }
+    //             }
+
+    //             if (empty($foundUser->temp_token)) {
+    //                 $foundUser->update([
+    //                     'temp_token' => Str::random(60)
+    //                 ]);
+    //                 $foundUser->refresh();
+    //             }
+
+    //             // Send SMS OTP
+    //             $this->deliverRegistrationSms($foundUser->phone, $otp);
+
+    //             return response()->json([
+    //                 'status' => true,
+    //                 'message' => 'Phone OTP sent successfully',
+    //                 'phone' => $foundUser->phone,
+    //                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
+    //                 'expires_in' => 10,
+    //                 'temp_token' => $foundUser->temp_token,
+    //             ]);
+    //         }
+    //         // For email OTP
+    //         else {
+    //             // Check if email exists and is registered as customer
+    //             $user = User::where('email', $request->email)
+    //                 ->where('account_type', 'customer')
+    //                 ->first();
+
+    //             if ($user && $user->is_registered == 1) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'This email is already registered as a customer.'
+    //                 ], 422);
+    //             }
+
+    //             // Check if email exists with any other role (admin, vendor, etc.)
+    //             $userOtherRole = User::where('email', $request->email)
+    //                 ->where('account_type', '!=', 'customer')
+    //                 ->where('is_registered', 1)
+    //                 ->first();
+
+    //             if ($userOtherRole) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'This email is already registered with a different account type.'
+    //                 ], 422);
+    //             }
+
+    //             // Generate OTP (static or random) for email
+    //             if (array_key_exists($request->email, $staticOtps)) {
+    //                 $emailOtp = $staticOtps[$request->email];
+    //             } else {
+    //                 $emailOtp = random_int(100000, 999999);
+    //             }
+
+    //             // Case 1: User exists with this email
+    //             if ($user) {
+    //                 $user->update([
+    //                     'email_otp' => $emailOtp,
+    //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                 ]);
+    //                 $foundUser = $user;
+    //             }
+    //             // Case 2: User exists with temp_token
+    //             elseif ($userByToken) {
+    //                 $userByToken->update([
+    //                     'email' => $request->email,
+    //                     'email_otp' => $emailOtp,
+    //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                 ]);
+    //                 $foundUser = $userByToken;
+    //             }
+    //             // Case 3: Check if email or phone exists in any unregistered user
+    //             else {
+    //                 $existingUser = User::where(function ($query) use ($request) {
+    //                     $query->where('email', $request->email)
+    //                         ->orWhere('phone', $request->phone);
+    //                 })->where('is_registered', 0)->first();
+
+    //                 if ($existingUser) {
+    //                     $existingUser->update([
+    //                         'email' => $request->email,
+    //                         'email_otp' => $emailOtp,
+    //                         'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                     ]);
+    //                     $foundUser = $existingUser;
+    //                 }
+    //                 // Case 4: Create new user
+    //                 else {
+    //                     $foundUser = User::create([
+    //                         'email' => $request->email,
+    //                         'email_otp' => $emailOtp,
+    //                         'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                         'is_registered' => 0,
+    //                         'registration_step' => 0,
+    //                         'account_type' => 'customer',
+    //                         'temp_token' => Str::random(60),
+    //                     ]);
+    //                 }
+    //             }
+
+    //             if (empty($foundUser->temp_token)) {
+    //                 $foundUser->update([
+    //                     'temp_token' => Str::random(60)
+    //                 ]);
+    //                 $foundUser->refresh();
+    //             }
+
+    //             // Send email OTP
+    //             if (!app()->environment('testing')) {
+    //                 Mail::raw('Your IndieKonnect verification code is ' . $emailOtp, function ($message) use ($foundUser) {
+    //                     $message->to($foundUser->email)->subject('Email verification OTP');
+    //                 });
+    //             }
+
+    //             return response()->json([
+    //                 'status' => true,
+    //                 'message' => 'Email OTP sent successfully',
+    //                 'email' => $foundUser->email,
+    //                 ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
+    //                 'expires_in' => 10,
+    //                 'temp_token' => $foundUser->temp_token,
+    //             ]);
+    //         }
+    //     } catch (\Exception $e) {
+    //         Log::error('Send verification OTP error: ' . $e->getMessage());
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
     public function sendVerificationOtp(Request $request)
     {
-        try {
-
-            $validator = Validator::make($request->all(), [
-                'type' => 'required|in:phone,email',
-                'phone' => 'required_if:type,phone|min:10|max:15',
-                'email' => 'required_if:type,email|email',
-                'temp_token' => 'nullable|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
-            }
-
-            // Try to find user by temp_token first
-            $userByToken = null;
-            if ($request->filled('temp_token')) {
-                $userByToken = User::where('temp_token', $request->temp_token)
-                    ->where('is_registered', 0)
-                    ->first();
-            }
-
-            // ========== STATIC OTP MAPPING ==========
-            $staticOtps = app()->environment('testing') ? [
-                '+919980980980'           => '111111',   // Customer phone
-                '+918800880088'           => '222222',   // Distributor phone
-                'qatest02md@gmail.com' => '333333',   // Distributor email
-            ] : [];
-            // ========================================
-
-            // For phone OTP
-            if ($request->type === 'phone') {
-                // Check if phone exists and is registered as customer
-                $user = User::where('phone', $request->phone)
-                    ->where('account_type', 'customer')
-                    ->first();
-
-                if ($user && $user->is_registered == 1) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'This phone number is already registered as a customer.'
-                    ], 422);
-                }
-
-                // Check if phone exists with any other role (admin, vendor, etc.)
-                $userOtherRole = User::where('phone', $request->phone)
-                    ->where('account_type', '!=', 'customer')
-                    ->where('is_registered', 1)
-                    ->first();
-
-                if ($userOtherRole) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'This phone number is already registered with a different account type.'
-                    ], 422);
-                }
-
-                // Generate OTP (static or random)
-                if (array_key_exists($request->phone, $staticOtps)) {
-                    $otp = $staticOtps[$request->phone];
-                } else {
-                    $otp = random_int(100000, 999999);
-                }
-
-                // Case 1: User exists with this phone
-                if ($user) {
-                    $user->update([
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                        'phone_verified' => 0,
-                    ]);
-                    $foundUser = $user;
-                }
-                // Case 2: User exists with temp_token
-                elseif ($userByToken) {
-                    $userByToken->update([
-                        'phone' => $request->phone,
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                        'phone_verified' => 0,
-                    ]);
-                    $foundUser = $userByToken;
-                }
-                // Case 3: Check if phone exists in any unregistered user with email
-                else {
-                    $existingUser = User::where(function ($query) use ($request) {
-                        $query->where('email', $request->email)
-                            ->orWhere('phone', $request->phone);
-                    })->where('is_registered', 0)->first();
-
-                    if ($existingUser) {
-                        $existingUser->update([
-                            'phone' => $request->phone,
-                            'otp' => $otp,
-                            'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                            'phone_verified' => 0,
-                        ]);
-                        $foundUser = $existingUser;
-                    }
-                    // Case 4: Create new user
-                    else {
-                        $foundUser = User::create([
-                            'phone' => $request->phone,
-                            'otp' => $otp,
-                            'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                            'is_registered' => 0,
-                            'registration_step' => 0,
-                            'account_type' => 'customer',
-                            'temp_token' => Str::random(60),
-                        ]);
-                    }
-                }
-
-                if (empty($foundUser->temp_token)) {
-                    $foundUser->update([
-                        'temp_token' => Str::random(60)
-                    ]);
-                    $foundUser->refresh();
-                }
-
-                // Send SMS OTP
-                $this->deliverRegistrationSms($foundUser->phone, $otp);
-
-                return response()->json([
-                    'status' => true,
-                    'message' => 'Phone OTP sent successfully',
-                    'phone' => $foundUser->phone,
-                    ...(app()->environment('testing') ? ['otp' => $otp] : []),
-                    'expires_in' => 10,
-                    'temp_token' => $foundUser->temp_token,
-                ]);
-            }
-            // For email OTP
-            else {
-                // Check if email exists and is registered as customer
-                $user = User::where('email', $request->email)
-                    ->where('account_type', 'customer')
-                    ->first();
-
-                if ($user && $user->is_registered == 1) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'This email is already registered as a customer.'
-                    ], 422);
-                }
-
-                // Check if email exists with any other role (admin, vendor, etc.)
-                $userOtherRole = User::where('email', $request->email)
-                    ->where('account_type', '!=', 'customer')
-                    ->where('is_registered', 1)
-                    ->first();
-
-                if ($userOtherRole) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'This email is already registered with a different account type.'
-                    ], 422);
-                }
-
-                // Generate OTP (static or random) for email
-                if (array_key_exists($request->email, $staticOtps)) {
-                    $emailOtp = $staticOtps[$request->email];
-                } else {
-                    $emailOtp = random_int(100000, 999999);
-                }
-
-                // Case 1: User exists with this email
-                if ($user) {
-                    $user->update([
-                        'email_otp' => $emailOtp,
-                        'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    ]);
-                    $foundUser = $user;
-                }
-                // Case 2: User exists with temp_token
-                elseif ($userByToken) {
-                    $userByToken->update([
-                        'email' => $request->email,
-                        'email_otp' => $emailOtp,
-                        'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    ]);
-                    $foundUser = $userByToken;
-                }
-                // Case 3: Check if email or phone exists in any unregistered user
-                else {
-                    $existingUser = User::where(function ($query) use ($request) {
-                        $query->where('email', $request->email)
-                            ->orWhere('phone', $request->phone);
-                    })->where('is_registered', 0)->first();
-
-                    if ($existingUser) {
-                        $existingUser->update([
-                            'email' => $request->email,
-                            'email_otp' => $emailOtp,
-                            'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                        ]);
-                        $foundUser = $existingUser;
-                    }
-                    // Case 4: Create new user
-                    else {
-                        $foundUser = User::create([
-                            'email' => $request->email,
-                            'email_otp' => $emailOtp,
-                            'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                            'is_registered' => 0,
-                            'registration_step' => 0,
-                            'account_type' => 'customer',
-                            'temp_token' => Str::random(60),
-                        ]);
-                    }
-                }
-
-                if (empty($foundUser->temp_token)) {
-                    $foundUser->update([
-                        'temp_token' => Str::random(60)
-                    ]);
-                    $foundUser->refresh();
-                }
-
-                // Send email OTP
-                if (!app()->environment('testing')) {
-                    Mail::raw('Your IndieKonnect verification code is ' . $emailOtp, function ($message) use ($foundUser) {
-                        $message->to($foundUser->email)->subject('Email verification OTP');
-                    });
-                }
-
-                return response()->json([
-                    'status' => true,
-                    'message' => 'Email OTP sent successfully',
-                    'email' => $foundUser->email,
-                    ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
-                    'expires_in' => 10,
-                    'temp_token' => $foundUser->temp_token,
-                ]);
-            }
-        } catch (\Exception $e) {
-            Log::error('Send verification OTP error: ' . $e->getMessage());
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
-        }
+        return response()->json([
+            'status' => false,
+            'message' => 'New registration is temporarily unavailable. Please try again later.',
+            'registration_disabled' => true,
+        ], 403);
     }
 
     // public function sendVerificationOtp(Request $request)
@@ -2179,115 +2206,128 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
+    // public function distributorStep1Personal(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|min:10|max:15',
+    //             'email' => [
+    //                 'required',
+    //                 'email',
+    //                 Rule::unique('users', 'email')->where(function ($query) {
+    //                     return $query->where('is_registered', 1);
+    //                 })
+    //             ],
+    //             'full_name' => 'required|string|max:255',
+
+    //             'account_type' => 'nullable',
+    //             'country' => 'nullable|string|max:255',
+    //             'password' => 'nullable|string|min:8',
+    //             'date_of_birth' => 'required|date|before:-18 years',
+    //             'terms_condition' => 'required|in:0,1',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         // Find user by phone
+    //         $user = User::where('phone', $request->phone)->first();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'User not found. Please verify your phone first.'
+    //             ], 422);
+    //         }
+
+    //         // Check if phone is verified
+    //         if (!$user->phone_verified) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please verify your phone number first.'
+    //             ], 422);
+    //         }
+
+    //         // Check if email is verified
+    //         if (!$user->email_verified_at) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please verify your email first.'
+    //             ], 422);
+    //         }
+
+    //         // Check if email is already used by another registered user
+    //         $existingEmail = User::where('email', $request->email)
+    //             ->where('is_registered', 1)
+    //             ->where('id', '!=', $user->id)
+    //             ->first();
+
+    //         if ($existingEmail) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'This email is already registered with another account.'
+    //             ], 422);
+    //         }
+
+    //         // Update user with personal information
+    //         $user->update([
+    //             'full_name' => $request->full_name,
+    //             'email' => $request->email,
+    //             'country' => $request->country,
+
+    //             'account_type' => 'distributor',
+    //             'terms_condition' => $request->terms_condition,
+    //             'date_of_birth' => $request->date_of_birth,
+    //             'password' => $request->filled('password')
+    //                 ? Hash::make($request->password)
+    //                 : $user->password,
+    //             'is_registered' => 0,
+    //             'registration_step' => max($user->registration_step ?? 0, 1),
+    //         ]);
+
+    //         // Create distributor profile if not exists
+    //         $businessProfile = DistributorProfile::where('user_id', $user->id)->first();
+    //         if (!$businessProfile) {
+    //             $businessProfile = DistributorProfile::create([
+    //                 'user_id' => $user->id,
+    //                 'kyc_status' => 'pending',
+
+    //             ]);
+    //         }
+
+    //         // return response()->json([
+    //         //     'status' => true,
+    //         //     'message' => 'Personal information saved successfully',
+    //         //     'step' => 1,
+    //         //     'next_step' => 2,
+    //         //     'user' => $user,
+    //         //     'phone_verified' => true,
+    //         //     'email_verified' => true,
+    //         // ]);
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'New registration is temporarily unavailable. Please try again later.',
+    //             'registration_disabled' => true,
+    //         ], 403);
+    //     } catch (\Exception $e) {
+    //         Log::error('Distributor step 1 error: ' . $e->getMessage());
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
     public function distributorStep1Personal(Request $request)
     {
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'email' => [
-                    'required',
-                    'email',
-                    Rule::unique('users', 'email')->where(function ($query) {
-                        return $query->where('is_registered', 1);
-                    })
-                ],
-                'full_name' => 'required|string|max:255',
-
-                'account_type' => 'nullable',
-                'country' => 'nullable|string|max:255',
-                'password' => 'nullable|string|min:8',
-                'date_of_birth' => 'required|date|before:-18 years',
-                'terms_condition' => 'required|in:0,1',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
-            }
-
-            // Find user by phone
-            $user = User::where('phone', $request->phone)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'User not found. Please verify your phone first.'
-                ], 422);
-            }
-
-            // Check if phone is verified
-            if (!$user->phone_verified) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please verify your phone number first.'
-                ], 422);
-            }
-
-            // Check if email is verified
-            if (!$user->email_verified_at) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please verify your email first.'
-                ], 422);
-            }
-
-            // Check if email is already used by another registered user
-            $existingEmail = User::where('email', $request->email)
-                ->where('is_registered', 1)
-                ->where('id', '!=', $user->id)
-                ->first();
-
-            if ($existingEmail) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'This email is already registered with another account.'
-                ], 422);
-            }
-
-            // Update user with personal information
-            $user->update([
-                'full_name' => $request->full_name,
-                'email' => $request->email,
-                'country' => $request->country,
-
-                'account_type' => 'distributor',
-                'terms_condition' => $request->terms_condition,
-                'date_of_birth' => $request->date_of_birth,
-                'password' => $request->filled('password')
-                    ? Hash::make($request->password)
-                    : $user->password,
-                'is_registered' => 0,
-                'registration_step' => max($user->registration_step ?? 0, 1),
-            ]);
-
-            // Create distributor profile if not exists
-            $businessProfile = DistributorProfile::where('user_id', $user->id)->first();
-            if (!$businessProfile) {
-                $businessProfile = DistributorProfile::create([
-                    'user_id' => $user->id,
-                    'kyc_status' => 'pending',
-
-                ]);
-            }
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Personal information saved successfully',
-                'step' => 1,
-                'next_step' => 2,
-                'user' => $user,
-                'phone_verified' => true,
-                'email_verified' => true,
-            ]);
-        } catch (\Exception $e) {
-            Log::error('Distributor step 1 error: ' . $e->getMessage());
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
-        }
+        return response()->json([
+            'status' => false,
+            'message' => 'New registration is temporarily unavailable. Please try again later.',
+            'registration_disabled' => true,
+        ], 403);
     }
 
 
