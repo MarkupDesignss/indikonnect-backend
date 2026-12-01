@@ -157,7 +157,8 @@ class AxisPgWebhookController extends Controller
                 $distributorBase = rtrim(
                     config(
                         'services.frontend.distributor_url',
-                        'https://www.markupdesigns.net/indiekonnect-distributor'
+                        //'https://www.markupdesigns.net/indiekonnect-distributor'
+                        'https://distributor.indiekonnect.com/'
                     ),
                     '/'
                 );
@@ -165,7 +166,8 @@ class AxisPgWebhookController extends Controller
                 $customerBase = rtrim(
                     config(
                         'services.frontend.customer_url',
-                        'https://www.markupdesigns.net/indiekonnect-web'
+                       // 'https://www.markupdesigns.net/indiekonnect-web'
+                        'https://www.indiekonnect.com/'
                     ),
                     '/'
                 );
