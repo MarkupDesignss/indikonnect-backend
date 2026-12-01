@@ -2623,6 +2623,8 @@ class ProductController extends Controller
             'is_best_seller' => $product->is_best_seller,
             'service_charge' => $product->service_charge,
             'allowed_purchsed' => $product->allowed_purchsed,
+            'retail_combo_discount' => $product->retail_combo_discount,
+            'distributor_combo_discount' => $product->distributor_combo_discount,
             'name' => $product->name,
             'green_coin' => $product->green_coin ?? 0,
             'blue_coin' => $product->blue_coin ?? 0,
