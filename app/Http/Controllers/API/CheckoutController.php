@@ -481,7 +481,7 @@ class CheckoutController extends Controller
             'summary_data.tax_breakdown' => 'sometimes|array',
             'summary_data.tax_breakdown.*.product_name' => 'required_with:summary_data.tax_breakdown|string|max:255',
             'summary_data.tax_breakdown.*.tax_category' => 'required_with:summary_data.tax_breakdown|string|max:100',
-            'summary_data.tax_breakdown.*.rate' => 'required_with:summary_data.tax_breakdown|numeric|min:0',
+            'summary_data.tax_breakdown.*.rate' => 'required_with:summary_data.tax_breakdown|min:0',
         ]);
 
         try {
