@@ -2317,7 +2317,7 @@ class CheckoutService
     //             $taxCategoryName = $item->product->taxCategory?->name ?? 'Default';
     //             $taxCategoryRate = $item->product->taxCategory?->rate;
 
-    //             // ✅ COMBO FIX: combo ka taxCategory null ho to children se max rate lo
+    //             //  COMBO FIX: combo ka taxCategory null ho to children se max rate lo
     //             if ($taxCategoryRate === null && $this->isComboProduct($item->product)) {
     //                 $taxCategoryRate = $this->resolveComboTaxRate($item->product);
     //             }
@@ -3547,7 +3547,7 @@ class CheckoutService
     //             $taxCategoryName = $item->product->taxCategory?->name ?? 'Default';
     //             $taxCategoryRate = $item->product->taxCategory?->rate;
 
-    //             // ✅ COMBO FIX: combo ka taxCategory null ho to children se max rate lo
+    //             //  COMBO FIX: combo ka taxCategory null ho to children se max rate lo
     //             if ($taxCategoryRate === null && $this->isComboProduct($item->product)) {
     //                 $taxCategoryRate = $this->resolveComboTaxRate($item->product);
     //             }
