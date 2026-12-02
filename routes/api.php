@@ -114,24 +114,24 @@ Route::get('/debug-auth', function (
 
     return response()->json([
         'authorization_header_received' =>
-            $request->hasHeader('Authorization'),
+        $request->hasHeader('Authorization'),
 
         'bearer_token_received' =>
-            !empty($token),
+        !empty($token),
 
         'token_exists_in_database' =>
-            $accessToken !== null,
+        $accessToken !== null,
 
         'token_user_exists' =>
-            $accessToken ? $accessToken->tokenable !== null : false,
+        $accessToken ? $accessToken->tokenable !== null : false,
 
         'token_expired' =>
-            $accessToken && $accessToken->expires_at
-                ? $accessToken->expires_at->isPast()
-                : false,
+        $accessToken && $accessToken->expires_at
+            ? $accessToken->expires_at->isPast()
+            : false,
 
         'sanctum_authenticated' =>
-            auth('sanctum')->check(),
+        auth('sanctum')->check(),
     ]);
 })->middleware('throttle:5,1');
 
@@ -355,7 +355,7 @@ Route::prefix('distributor')->group(function () {
     Route::post('verify-email-otp', [APIAuthController::class, 'verifyEmailOtp']);
     Route::post('step1-personal', [APIAuthController::class, 'distributorStep1Personal']);
     Route::post('/check-distributor', [APIAuthController::class, 'checkDistributorAndGenerateSponsor']);
-    Route::post('/verify-placement', [APIAuthController::class,'verifyPlacementDistributor']);
+    Route::post('/verify-placement', [APIAuthController::class, 'verifyPlacementDistributor']);
     Route::post('step2-sponsor', [APIAuthController::class, 'distributorStep2Sponsor']);
     Route::post('step3-aadhaar', [APIAuthController::class, 'distributorStep3Aadhaar']);
     Route::post('step4-pan', [APIAuthController::class, 'distributorStep4Pan']);
@@ -388,7 +388,7 @@ Route::prefix('user')->group(function () {
         Route::post('change-password', [APIAuthController::class, 'changePassword'])->name('change-password');
         Route::get('/user/application-status', [APIAuthController::class, 'applicationStatus']);
         Route::post('logout', [APIAuthController::class, 'logout'])->name('logout');
-   // });
+    //});
 });
 
 Route::middleware('auth:sanctum')->get(
@@ -406,6 +406,7 @@ Route::middleware('auth:sanctum')->get(
     Route::post('/toggle', [WishlistController::class, 'toggle']);
     Route::post('/move-to-cart', [WishlistController::class, 'moveToCart']);
 //});
+
 
 // ============================
 // CART

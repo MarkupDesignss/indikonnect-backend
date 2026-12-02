@@ -99,7 +99,7 @@ return [
             'enable_logging' => env('HDFC_IE_ENABLE_LOGGING', false),
 
             'return_url' => env('HDFC_IE_RETURN_URL'),
-            'frontend_result_url' => env('HDFC_FRONTEND_RESULT_URL', "https://www.markupdesigns.net/indikonnect/payment-result"),
+            'frontend_result_url' => env('HDFC_FRONTEND_RESULT_URL', ""),
 
             // --- merged ---
             'session_path' => env('HDFC_IE_SESSION_PATH', '/session'),
@@ -117,7 +117,7 @@ return [
         'api_key' => env('INDIAPOST_NODE_API_KEY'),
     ],
 
-   
+
 'axispg' => [
     'merchant_id'           => env('AXISPG_MERCHANT_ID'),
     'merchant_key'          => env('AXISPG_MERCHANT_KEY'),

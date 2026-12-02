@@ -2377,7 +2377,8 @@ class OrderController extends Controller
                     $serviceChargePerUnit = $product && $product->service_charge !== null ? (float) $product->service_charge : null;
                     $totalServiceCharge = $serviceChargePerUnit !== null ? round($serviceChargePerUnit * (int) $line->quantity, 2) : 0.0;
                     $totalShippingCharge = (float) $line->shipping_charge * (int) $line->quantity;
-                    $lineTotalWithCharges = (float) $line->line_total + $totalShippingCharge + $totalServiceCharge;
+                    $lineTotalWithCharges = (float) $line->line_total + $totalServiceCharge;
+                    // $lineTotalWithCharges = (float) $line->line_total + $totalShippingCharge + $totalServiceCharge;
 
                     $isReviewed = \App\Models\ProductReview::where('user_id', auth()->id())
                         ->where('product_id', $line->product_id)

@@ -5836,9 +5836,9 @@ class CheckoutService_copy
         $gateway   = $order->payment_gateway ?? 'razorpay';
         $paymentId = $order->gateway_transaction_id;
 
-        if ($gateway !== 'razorpay') {
-            throw new Exception('Refund not supported for gateway: ' . $gateway);
-        }
+        // if ($gateway !== 'razorpay') {
+        //     throw new Exception('Refund not supported for gateway: ' . $gateway);
+        // }
 
         if (empty($paymentId)) {
             throw new Exception('Payment ID missing for order: ' . $order->order_reference);

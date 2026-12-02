@@ -139,8 +139,10 @@
 
     <div class="card">
         <div class="card-header">
-            <img src="https://www.markupdesigns.net/indikonnect/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
-                alt="Logo">
+            {{-- <img src="https://www.markupdesigns.net/indikonnect/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
+                alt="Logo"> --}}
+            <img src="{{ rtrim(config('app.url'), '/') }}/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
+                alt="Logo" style="max-height:44px;display:block;margin:0 auto 10px;">
             <h2>🔐 Verify OTP</h2>
         </div>
 
