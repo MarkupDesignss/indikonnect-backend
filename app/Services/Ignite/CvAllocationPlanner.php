@@ -661,7 +661,7 @@ class CvAllocationPlanner
     // 5. FETCH BINARY TREE
     // ============================================================
 
-    $treeRes = $this->ignite->binaryTree($mainBaId, 3);
+    $treeRes = $this->ignite->binaryTree($mainBaId, 5);
 
     if (($treeRes['code'] ?? null) !== ResultCode::OK->value) {
         throw new \Exception(
@@ -858,47 +858,20 @@ class CvAllocationPlanner
     // 9. FIND AVAILABLE EXTRA TC PLACEMENT SLOTS
     // ============================================================
 
-    $freeSlots = [];
-
-    foreach ($treeRows as $row) {
-
-        if (empty($row['member_id'])) {
-            continue;
-        }
-
-        if (
-            array_key_exists('far_left_id', $row) &&
-            empty($row['far_left_id'])
-        ) {
-
-            $freeSlots[] = [
-                'placement_member_id' => (int) $row['member_id'],
-                'placement_ba_id' => $row['ba_id'] ?? null,
-                'side' => 1,
-            ];
-        }
-
-        if (
-            array_key_exists('far_right_id', $row) &&
-            empty($row['far_right_id'])
-        ) {
-
-            $freeSlots[] = [
-                'placement_member_id' => (int) $row['member_id'],
-                'placement_ba_id' => $row['ba_id'] ?? null,
-                'side' => 2,
-            ];
-        }
-    }
-
-    $freeSlots = collect($freeSlots)
-        ->unique(function ($slot) {
-            return $slot['placement_member_id'] . ':' . $slot['side'];
-        })
-        ->values()
-        ->all();
-
+    $discovery = $extraTcCount > 0
+        ? $this->discoverPlacementSlots($mainBaId, $extraTcCount, $treeRows->all())
+        : ['slots' => [], 'scans' => 0, 'scan_incomplete' => false];
+    $freeSlots = $discovery['slots'];
     $freeSlotsEnough = $extraTcCount <= count($freeSlots);
+
+    Log::info('Ignite Extra TC placement slots calculated', [
+        'main_ba_id' => $mainBaId,
+        'required_extra_tcs' => $extraTcCount,
+        'available_slots_count' => count($freeSlots),
+        'scans' => $discovery['scans'],
+        'scan_incomplete' => $discovery['scan_incomplete'],
+        'available_slots' => $freeSlots,
+    ]);
 
 
     // ============================================================
@@ -1057,7 +1030,10 @@ class CvAllocationPlanner
     if (!$freeSlotsEnough) {
 
         $blocking[] = 'Only ' . count($freeSlots) .
-            " free slots for {$extraTcCount} TCs.";
+            " verified free slots for {$extraTcCount} TCs.";
+        if ($discovery['scan_incomplete']) {
+            $blocking[] = 'Placement discovery incomplete; additional network slots may exist.';
+        }
     }
 
     if (!$sumMatch) {
@@ -1233,5 +1209,86 @@ class CvAllocationPlanner
             }
         }
         return false;
+    }
+
+    /** Follow only BA IDs discovered inside the buyer's network. */
+    private function discoverPlacementSlots(string $mainBaId, int $required, array $initialRows = [], array $targets = []): array
+    {
+        $queue = [[$mainBaId, null]];
+        $seen = [];
+        $rows = [];
+        $rootId = null;
+        $calls = 0;
+        $limit = max(1, (int) config('services.ignite.placement_scan_limit', 30));
+        $unresolved = false;
+        $slots = [];
+        while ($queue && $calls < $limit) {
+            [$ba, $expectedId] = array_shift($queue);
+            $key = strtoupper($ba);
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $calls++;
+            if ($calls === 1 && $initialRows) {
+                $batch = $initialRows;
+            } else {
+                $res = $this->ignite->binaryTree($ba, 5);
+                if (($res['code'] ?? null) !== ResultCode::OK->value) {
+                    if ($calls === 1) throw new \RuntimeException('Unable to fetch buyer binary network.');
+                    $unresolved = true;
+                    continue;
+                }
+                $batch = $res['data']['rows'] ?? [];
+            }
+            $root = collect($batch)->first(fn ($r) => (int) ($r['level'] ?? -1) === 0);
+            if (!$root || empty($root['member_id']) || strcasecmp((string) ($root['ba_id'] ?? ''), $ba) !== 0 || ($expectedId !== null && (int) $root['member_id'] !== $expectedId)) {
+                if ($calls === 1) throw new \RuntimeException('Unable to verify buyer binary network.');
+                $unresolved = true;
+                continue;
+            }
+            $rootId ??= (int) $root['member_id'];
+            foreach ($batch as $row) {
+                $id = (int) ($row['member_id'] ?? 0);
+                if ($id > 0) $rows[$id] = $row;
+            }
+            foreach ($batch as $row) {
+                $id = (int) ($row['member_id'] ?? 0);
+                if ($id <= 0) continue;
+                foreach (['left', 'right'] as $leg) {
+                    $farId = (int) ($row['far_'.$leg.'_id'] ?? 0);
+                    $farBa = trim((string) ($row['far_'.$leg.'_ba_id'] ?? ''));
+                    if ($farId > 0 && !isset($rows[$farId])) {
+                        if ($farBa !== '') $queue[] = [$farBa, $farId];
+                        else $unresolved = true;
+                    }
+                }
+                $rowBa = trim((string) ($row['ba_id'] ?? ''));
+                if ((int) ($row['level'] ?? -1) === 5 && $rowBa !== '') $queue[] = [$rowBa, $id];
+            }
+            $occupied = [];
+            foreach ($rows as $row) {
+                $occupied[(int) ($row['binary_parent_id'] ?? 0).':'.(int) ($row['binary_side'] ?? 0)] = true;
+            }
+            $slots = [];
+            foreach ($rows as $id => $row) {
+                if ($id === $rootId) continue;
+                foreach ([1 => 'far_left_id', 2 => 'far_right_id'] as $side => $field) {
+                    if (array_key_exists($field, $row) && $row[$field] === null && !isset($occupied[$id.':'.$side])) {
+                        $slots[] = ['placement_member_id' => $id, 'placement_ba_id' => $row['ba_id'] ?? null, 'side' => $side];
+                    }
+                }
+            }
+            $allTargets = true;
+            foreach ($targets as $target) {
+                $found = false;
+                foreach ($slots as $slot) {
+                    $id = (int) ($target['placement_member_id'] ?? 0);
+                    $name = trim((string) ($target['placement_ba_id'] ?? ''));
+                    if (($id > 0 || $name !== '') && ($id <= 0 || $id === $slot['placement_member_id']) && ($name === '' || strcasecmp($name, (string) $slot['placement_ba_id']) === 0) && (int) $target['side'] === $slot['side']) { $found = true; break; }
+                }
+                if (!$found) $allTargets = false;
+            }
+            if (count($slots) >= $required && $allTargets) break;
+        }
+        return ['rows' => array_values($rows), 'slots' => $slots, 'root_id' => $rootId, 'scans' => $calls, 'scan_incomplete' => $unresolved || !empty($queue)];
     }
 }
