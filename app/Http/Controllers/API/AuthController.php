@@ -5196,11 +5196,13 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
+
     public function profile()
     {
         try {
 
-            $user = Auth::user();
+            //$user = Auth::user();
+            $user = Auth::guard('sanctum')->user();
 
             if (!$user) {
                 return response()->json([
@@ -5365,7 +5367,8 @@ class AuthController extends Controller
         } catch (\Exception $e) {
 
             Log::error('Profile API failed.', [
-                'user_id' => Auth::id(),
+                //'user_id' => Auth::id(),
+                'user_id' => Auth::guard('sanctum')->id(),
                 'error'   => $e->getMessage(),
             ]);
 
