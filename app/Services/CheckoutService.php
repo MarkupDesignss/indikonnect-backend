@@ -7629,48 +7629,19 @@ class CheckoutService
                 $fail('Main BA ID is missing.');
             }
 
-            $treeRes = $ignite->binaryTree(
+            $discovery = $planner->discoverPlacementSlots(
                 $mainBaId,
-                5
+                count($selected['extra_tcs']),
+                [],
+                $selected['extra_tcs']
             );
 
-            if (
-                ($treeRes['code'] ?? null) !==
-                \App\Sdks\Partner\ResultCode::OK->value
-            ) {
+            $rows = collect($discovery['rows']);
+            $rootMemberId = (int) ($discovery['root_id'] ?? 0);
 
-                Log::warning('Ignite placement network failed', [
-                    'order_id' => $order->id,
-                    'main_ba_id' => $mainBaId,
-                    'code' => $treeRes['code'] ?? null,
-                ]);
-
-                $fail('Unable to verify placement network.');
-            }
-
-            $rows = collect(
-                $treeRes['data']['rows'] ?? []
-            );
-
-            if ($rows->isEmpty()) {
-
-                $fail('Ignite placement network is unavailable.');
-            }
-
-            $root = $rows->first(
-                static function ($row) {
-
-                    return isset($row['level']) &&
-                        (int) $row['level'] === 0;
-                }
-            );
-
-            if (!$root || empty($root['member_id'])) {
-
+            if ($rows->isEmpty() || $rootMemberId <= 0) {
                 $fail('Unable to verify the buyer binary network.');
             }
-
-            $rootMemberId = (int) $root['member_id'];
 
             $verifiedPlacements = [];
 

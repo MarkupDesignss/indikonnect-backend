@@ -1212,7 +1212,7 @@ class CvAllocationPlanner
     }
 
     /** Follow only BA IDs discovered inside the buyer's network. */
-    private function discoverPlacementSlots(string $mainBaId, int $required, array $initialRows = [], array $targets = []): array
+    public function discoverPlacementSlots(string $mainBaId, int $required, array $initialRows = [], array $targets = []): array
     {
         $queue = [[$mainBaId, null]];
         $seen = [];
