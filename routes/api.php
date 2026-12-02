@@ -399,7 +399,7 @@ Route::middleware('auth:sanctum')->get(
 // ============================
 // WISHLIST
 // ============================
-Route::get('/', [WishlistController::class, 'index']);
+Route::get('wishlist/', [WishlistController::class, 'index']);
 Route::prefix('wishlist')->middleware('auth:sanctum')->group(function () {
     Route::post('/add', [WishlistController::class, 'add']);
     Route::post('/remove', [WishlistController::class, 'remove']);
@@ -411,7 +411,7 @@ Route::prefix('wishlist')->middleware('auth:sanctum')->group(function () {
 // ============================
 // CART
 // ============================
-Route::get('/', [CartController::class, 'index']);
+Route::get('cart/', [CartController::class, 'index']);
 Route::prefix('cart')->middleware('auth:sanctum')->group(function () {
     Route::get('/count', [CartController::class, 'count']);
     Route::post('/add', [CartController::class, 'add']);
