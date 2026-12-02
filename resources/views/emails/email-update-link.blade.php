@@ -14,7 +14,9 @@
                     style="background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.05)">
                     <tr>
                         <td style="background:#1e3a8a;color:#fff;padding:18px 24px;text-align:center;">
-                            <img src="https://www.markupdesigns.net/indikonnect/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
+                            {{-- <img src="https://www.markupdesigns.net/indikonnect/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
+                                alt="Logo" style="max-height:44px;display:block;margin:0 auto 10px;"> --}}
+                            <img src="{{ rtrim(config('app.url'), '/') }}/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
                                 alt="Logo" style="max-height:44px;display:block;margin:0 auto 10px;">
                             <h2 style="margin:0;font-size:18px;">📧 Confirm Your New Email</h2>
                         </td>

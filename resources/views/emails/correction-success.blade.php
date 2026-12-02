@@ -10,7 +10,9 @@
     <div
         style="max-width:480px;margin:60px auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.05);text-align:center;">
         <div style="background:#065f46;color:#fff;padding:18px 24px;">
-            <img src="https://www.markupdesigns.net/indikonnect/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
+            {{-- <img src="https://www.markupdesigns.net/indikonnect/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
+                alt="Logo" style="max-height:44px;display:block;margin:0 auto 10px;"> --}}
+            <img src="{{ rtrim(config('app.url'), '/') }}/storage/logos/MmVFOudCiVU3Y8C0sf2gEEXna5jSKroCDj8xYMo0.png"
                 alt="Logo" style="max-height:44px;display:block;margin:0 auto 10px;">
             <h3 style="margin:0;font-size:18px;"> Details Updated Successfully</h3>
         </div>
