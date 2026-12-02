@@ -381,14 +381,14 @@ Route::prefix('user')->group(function () {
     Route::post('verify-login-otp', [APIAuthController::class, 'verifyLoginOtp']);
     Route::post('refresh-token', [APIAuthController::class, 'refreshToken'])->name('refresh-token');
 
-    Route::middleware('auth:sanctum')->group(function () {
+    //Route::middleware('auth:sanctum')->group(function () {
         Route::get('profile', [APIAuthController::class, 'profile'])->name('profile');
         Route::post('profile', [APIAuthController::class, 'updateProfile'])->name('update-profile');
         Route::delete('profile-picture', [APIAuthController::class, 'removeProfilePicture'])->name('remove-profile-picture');
         Route::post('change-password', [APIAuthController::class, 'changePassword'])->name('change-password');
         Route::get('/user/application-status', [APIAuthController::class, 'applicationStatus']);
         Route::post('logout', [APIAuthController::class, 'logout'])->name('logout');
-    });
+   // });
 });
 
 Route::middleware('auth:sanctum')->get(
@@ -399,18 +399,18 @@ Route::middleware('auth:sanctum')->get(
 // ============================
 // WISHLIST
 // ============================
-Route::prefix('wishlist')->middleware('auth:sanctum')->group(function () {
+//Route::prefix('wishlist')->middleware('auth:sanctum')->group(function () {
     Route::get('/', [WishlistController::class, 'index']);
     Route::post('/add', [WishlistController::class, 'add']);
     Route::post('/remove', [WishlistController::class, 'remove']);
     Route::post('/toggle', [WishlistController::class, 'toggle']);
     Route::post('/move-to-cart', [WishlistController::class, 'moveToCart']);
-});
+//});
 
 // ============================
 // CART
 // ============================
-Route::prefix('cart')->middleware('auth:sanctum')->group(function () {
+//Route::prefix('cart')->middleware('auth:sanctum')->group(function () {
     Route::get('/', [CartController::class, 'index']);
     Route::get('/count', [CartController::class, 'count']);
     Route::post('/add', [CartController::class, 'add']);
@@ -418,7 +418,8 @@ Route::prefix('cart')->middleware('auth:sanctum')->group(function () {
     Route::delete('/remove/{itemId}', [CartController::class, 'remove']);
     Route::delete('/clear', [CartController::class, 'clear']);
     Route::post('/merge', [CartController::class, 'mergeCart']); // duplicate auth:sanctum removed
-});
+//});
+
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/products/{id}/check-stock', [ProductController::class, 'getStock']);
     Route::get('/carts/{id}/check-stock', [ProductController::class, 'checkCartStock']);
