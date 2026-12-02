@@ -407,12 +407,12 @@ Route::prefix('wishlist')->middleware('auth:sanctum')->group(function () {
     Route::post('/move-to-cart', [WishlistController::class, 'moveToCart']);
 });
 
-Route::get('/', [CartController::class, 'index']);
 
 // ============================
 // CART
 // ============================
 Route::prefix('cart')->middleware('auth:sanctum')->group(function () {
+    Route::get('/', [CartController::class, 'index']);
     Route::get('/count', [CartController::class, 'count']);
     Route::post('/add', [CartController::class, 'add']);
     Route::post('/update/{itemId}', [CartController::class, 'update']);
