@@ -187,7 +187,8 @@ class WishlistController extends Controller
     }
     public function index(Request $request)
     {
-        $user = Auth::user();
+        //$user = Auth::user();
+        $user = Auth::guard('sanctum')->user();
 
         $wishlist = Wishlist::with([
             'product' => function ($query) {
