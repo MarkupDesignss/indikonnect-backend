@@ -308,7 +308,7 @@ class ReturnService1
                     );
                 }
 
-            /*
+                /*
              * Refund calculation
             */
                 $unitPrice = (float) $orderLine->unit_price;
@@ -4031,9 +4031,9 @@ class ReturnService1
             throw new Exception('Refund amount must be greater than zero.');
         }
 
-        if ($gateway !== 'razorpay') {
-            throw new Exception('Refund is not supported for payment gateway: ' . $gateway);
-        }
+        // if ($gateway !== 'razorpay') {
+        //     throw new Exception('Refund is not supported for payment gateway: ' . $gateway);
+        // }
 
         if (empty($paymentId)) {
             throw new Exception('Razorpay payment ID is missing for this order.');
@@ -5024,9 +5024,9 @@ class ReturnService1
         $gateway   = $order->payment_gateway ?? 'razorpay';
         $paymentId = $order->gateway_transaction_id;
 
-        if ($gateway !== 'razorpay') {
-            throw new Exception('Refund not supported for gateway: ' . $gateway);
-        }
+        // if ($gateway !== 'razorpay') {
+        //     throw new Exception('Refund not supported for gateway: ' . $gateway);
+        // }
 
         if (empty($paymentId)) {
             throw new Exception('Payment ID missing for order: ' . $order->order_reference);
