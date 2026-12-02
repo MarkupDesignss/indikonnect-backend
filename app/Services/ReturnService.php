@@ -3617,9 +3617,9 @@ class ReturnService
             throw new Exception('Refund amount must be greater than zero.');
         }
 
-        if ($gateway !== 'razorpay') {
-            throw new Exception('Refund is not supported for payment gateway: ' . $gateway);
-        }
+        // if ($gateway !== 'razorpay') {
+        //     throw new Exception('Refund is not supported for payment gateway: ' . $gateway);
+        // }
 
         if (empty($paymentId)) {
             throw new Exception('Razorpay payment ID is missing for this order.');
