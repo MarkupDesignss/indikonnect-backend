@@ -22,7 +22,7 @@ return [
         'key' => env('RESEND_API_KEY'),
     ],
     'admin_url' => [
-        'key' => env('ADMIN_URL', 'https://www.markupdesigns.net/indiekonnect-admin/'),
+        'key' => env('ADMIN_URL', 'https://admin.indiekonnect.com/'),
     ],
 
     'ses' => [
@@ -118,14 +118,15 @@ return [
     ],
 
 
-'axispg' => [
-    'merchant_id'           => env('AXISPG_MERCHANT_ID'),
-    'merchant_key'          => env('AXISPG_MERCHANT_KEY'),
-    'base_url'              => env('AXISPG_BASE_URL'),
-    'callback_url'          => env('AXISPG_CALLBACK_URL'),
-    'freecharge_public_key' => env('AXIS_PG_FREECHARGE_PUBLIC_KEY'),
-    'merchant_private_key'  => env('AXIS_PG_MERCHANT_PRIVATE_KEY'),
-],
+    'axispg' => [
+        'client_id'              => env('AXISPG_CLIENT_ID'),
+        'merchant_id'           => env('AXISPG_MERCHANT_ID'),
+        'merchant_key'          => env('AXISPG_MERCHANT_KEY'),
+        'base_url'              => env('AXISPG_BASE_URL'),
+        'callback_url'          => env('AXISPG_CALLBACK_URL'),
+        'freecharge_public_key' => env('AXIS_PG_FREECHARGE_PUBLIC_KEY'),
+        'merchant_private_key'  => env('AXIS_PG_MERCHANT_PRIVATE_KEY'),
+    ],
 
     'kyc' => [
         'base_url'    => env('KYC_BASE_URL', 'https://test-api.sandbox.co.in'),

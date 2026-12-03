@@ -436,8 +436,6 @@ class ProductController extends Controller
         }
     }
 
-
-
     // public function index(Request $request)
     // {
     //     // ============================================================
@@ -471,8 +469,13 @@ class ProductController extends Controller
 
 
     //     // ============================================================
-    //     // CATEGORY FILTER
+    //     // CATEGORY + SUBCATEGORY FILTER (OR'd together)
+    //     // Returns products matching ANY of the category_ids
+    //     // OR ANY of the subcategory_ids
     //     // ============================================================
+
+    //     $categoryIds = [];
+    //     $subcategoryIds = [];
 
     //     if ($request->has('category_ids') && $request->category_ids) {
 
@@ -481,16 +484,16 @@ class ProductController extends Controller
     //             : explode(',', $request->category_ids);
 
     //         $categoryIds = array_filter($categoryIds);
-
-    //         if (!empty($categoryIds)) {
-    //             $query->whereIn('category_id', $categoryIds);
-    //         }
     //     }
 
-
-    //     // ============================================================
-    //     // SUBCATEGORY FILTER
-    //     // ============================================================
+    //     // Backward compatibility: single category_id
+    //     if (
+    //         $request->has('category_id') &&
+    //         $request->category_id &&
+    //         !$request->has('category_ids')
+    //     ) {
+    //         $categoryIds[] = $request->category_id;
+    //     }
 
     //     if ($request->has('subcategory_ids') && $request->subcategory_ids) {
 
@@ -499,23 +502,25 @@ class ProductController extends Controller
     //             : explode(',', $request->subcategory_ids);
 
     //         $subcategoryIds = array_filter($subcategoryIds);
-
-    //         if (!empty($subcategoryIds)) {
-    //             $query->whereIn('subcategory_id', $subcategoryIds);
-    //         }
     //     }
 
+    //     // Apply OR'd filter only if at least one is present
+    //     if (!empty($categoryIds) || !empty($subcategoryIds)) {
 
-    //     // ============================================================
-    //     // SINGLE CATEGORY FILTER (Backward Compatibility)
-    //     // ============================================================
+    //         $query->where(function ($q) use ($categoryIds, $subcategoryIds) {
 
-    //     if (
-    //         $request->has('category_id') &&
-    //         $request->category_id &&
-    //         !$request->has('category_ids')
-    //     ) {
-    //         $query->where('category_id', $request->category_id);
+    //             if (!empty($categoryIds)) {
+    //                 $q->whereIn('category_id', $categoryIds);
+    //             }
+
+    //             if (!empty($subcategoryIds)) {
+    //                 if (!empty($categoryIds)) {
+    //                     $q->orWhereIn('subcategory_id', $subcategoryIds);
+    //                 } else {
+    //                     $q->whereIn('subcategory_id', $subcategoryIds);
+    //                 }
+    //             }
+    //         });
     //     }
 
 
@@ -597,7 +602,6 @@ class ProductController extends Controller
     //                     $q->orWhere('stock_quantity', '=', 0);
     //                 }
     //             });
-
     //         } else {
 
     //             switch ($stockStatus) {
@@ -654,109 +658,63 @@ class ProductController extends Controller
 
 
     //     // ============================================================
-    //     // SEARCH (3-LAYER FALLBACK)
+    //     // SEARCH — EXACT NAME FIRST, ELSE SIMILAR
     //     // ============================================================
 
     //     $searchActive = $request->has('search') && trim((string) $request->search) !== '';
     //     $search = $searchActive ? trim((string) $request->search) : null;
 
+    //     $exactMatchApplied = false;
+
     //     if ($searchActive) {
 
-    //         $len = mb_strlen($search);
+    //         $normalizedSearch = mb_strtolower(preg_replace('/\s+/', ' ', trim($search)));
 
-    //         $maxDistance = match (true) {
-    //             $len === 1 => 0,
-    //             $len <= 3  => 1,
-    //             $len <= 6  => 3,
-    //             default    => 4,
-    //         };
+    //         // --------------------------------------------------------
+    //         // STEP 1 — EXACT NAME MATCH
+    //         // --------------------------------------------------------
+    //         $exactQuery = clone $query;
+    //         $exactQuery->whereRaw(
+    //             "LOWER(TRIM(REGEXP_REPLACE(name, '\\s+', ' '))) = ?",
+    //             [$normalizedSearch]
+    //         );
 
-    //         $applyStrictSearch = function ($q, $term, $distance) {
+    //         if ($exactQuery->exists()) {
 
-    //             $q->where(function ($subQ) use ($term, $distance) {
+    //             $query->whereRaw(
+    //                 "LOWER(TRIM(REGEXP_REPLACE(name, '\\s+', ' '))) = ?",
+    //                 [$normalizedSearch]
+    //             );
 
-    //                 $subQ->where('name', 'LIKE', "{$term}%")
-    //                     ->orWhere('product_code', 'LIKE', "{$term}%")
-    //                     ->orWhere('slug', 'LIKE', "{$term}%")
-    //                     ->orWhere('name', 'LIKE', "%{$term}%")
-    //                     ->orWhere('product_code', 'LIKE', "%{$term}%")
-    //                     ->orWhereHas('variants', function ($vq) use ($term) {
-    //                         $vq->where('sku', 'LIKE', "%{$term}%");
+    //             $exactMatchApplied = true;
+    //         } else {
+
+    //             // ----------------------------------------------------
+    //             // STEP 2 — SIMILAR NAME MATCH (simple LIKE)
+    //             // ----------------------------------------------------
+    //             $query->where(function ($q) use ($search) {
+
+    //                 $q->where('name', 'LIKE', "{$search}%")
+    //                     ->orWhere('name', 'LIKE', "%{$search}%")
+    //                     ->orWhere('product_code', 'LIKE', "%{$search}%")
+    //                     ->orWhere('slug', 'LIKE', "%{$search}%")
+    //                     ->orWhereHas('variants', function ($vq) use ($search) {
+    //                         $vq->where('sku', 'LIKE', "%{$search}%");
     //                     });
-
-    //                 if ($distance > 0) {
-    //                     $subQ->orWhereRaw(
-    //                         'LEVENSHTEIN(LOWER(name), LOWER(?)) <= ?',
-    //                         [$term, $distance]
-    //                     )->orWhereRaw(
-    //                         'LEVENSHTEIN(LOWER(product_code), LOWER(?)) <= ?',
-    //                         [$term, $distance]
-    //                     );
-    //                 }
-
-    //                 if (mb_strlen($term) > 1) {
-    //                     $subQ->orWhereRaw('SOUNDEX(name) = SOUNDEX(?)', [$term])
-    //                         ->orWhereRaw('SOUNDEX(product_code) = SOUNDEX(?)', [$term]);
-    //                 }
-    //             });
-    //         };
-
-    //         $attempts = [];
-
-    //         for ($i = $len; $i >= 1; $i--) {
-    //             $attempts[] = mb_substr($search, 0, $i);
-    //         }
-
-    //         $chosenTerm = null;
-
-    //         foreach ($attempts as $attempt) {
-
-    //             $testQuery = clone $query;
-
-    //             $currentDistance = ($attempt === $search) ? $maxDistance : 0;
-
-    //             $testQuery->where(function ($q) use ($applyStrictSearch, $attempt, $currentDistance) {
-    //                 $applyStrictSearch($q, $attempt, $currentDistance);
-    //             });
-
-    //             if ($testQuery->exists()) {
-    //                 $chosenTerm = $attempt;
-    //                 break;
-    //             }
-    //         }
-
-    //         if ($chosenTerm !== null) {
-
-    //             $finalDistance = ($chosenTerm === $search) ? $maxDistance : 0;
-
-    //             $query->where(function ($q) use ($applyStrictSearch, $chosenTerm, $finalDistance) {
-    //                 $applyStrictSearch($q, $chosenTerm, $finalDistance);
     //             });
 
     //             $query->orderByRaw("
-    //                 CASE
-    //                     WHEN name = ? THEN 0
-    //                     WHEN name LIKE ? THEN 1
-    //                     WHEN product_code LIKE ? THEN 1
-    //                     WHEN slug LIKE ? THEN 1
-    //                     WHEN name LIKE ? THEN 2
-    //                     WHEN product_code LIKE ? THEN 2
-    //                     ELSE 3
-    //                 END ASC
-    //             ", [
-    //                 $chosenTerm,
-    //                 $chosenTerm . '%',
-    //                 $chosenTerm . '%',
-    //                 $chosenTerm . '%',
-    //                 '%' . $chosenTerm . '%',
-    //                 '%' . $chosenTerm . '%',
+    //             CASE
+    //                 WHEN name LIKE ? THEN 0
+    //                 WHEN name LIKE ? THEN 1
+    //                 ELSE 2
+    //             END ASC
+    //         ", [
+    //                 $search . '%',
+    //                 '%' . $search . '%',
     //             ]);
 
     //             $query->orderBy('id', 'desc');
-
-    //         } else {
-
-    //             $query->whereRaw('1 = 0');
     //         }
     //     }
 
@@ -766,12 +724,12 @@ class ProductController extends Controller
     //     // ============================================================
 
     //     $query->orderByRaw("
-    //         CASE
-    //             WHEN product_type = 'single' THEN 1
-    //             WHEN product_type = 'combo' THEN 2
-    //             ELSE 3
-    //         END ASC
-    //     ");
+    //     CASE
+    //         WHEN product_type = 'single' THEN 1
+    //         WHEN product_type = 'combo' THEN 2
+    //         ELSE 3
+    //     END ASC
+    //      ");
 
     //     $sortParam = $request->get('sort');
 
@@ -779,12 +737,10 @@ class ProductController extends Controller
 
     //         $query->orderBy($priceColumn, 'asc')
     //             ->orderBy('id', 'asc');
-
     //     } elseif ($sortParam === 'price-high') {
 
     //         $query->orderBy($priceColumn, 'desc')
     //             ->orderBy('id', 'desc');
-
     //     } else {
 
     //         $sortField = $request->get('sort_by', 'created_at');
@@ -809,7 +765,12 @@ class ProductController extends Controller
     //             $sortDirection = 'desc';
     //         }
 
-    //         if ($searchActive && !$request->has('sort_by') && !$request->has('sort_direction')) {
+    //         if (
+    //             $searchActive &&
+    //             !$exactMatchApplied &&
+    //             !$request->has('sort_by') &&
+    //             !$request->has('sort_direction')
+    //         ) {
     //             // Keep existing relevance ordering
     //         } else {
 
@@ -841,7 +802,6 @@ class ProductController extends Controller
     //         }
 
     //         $products = $query->paginate($perPage);
-
     //     } else {
 
     //         $products = $query->get();
@@ -885,7 +845,6 @@ class ProductController extends Controller
     //             'from'         => $products->firstItem(),
     //             'to'           => $products->lastItem(),
     //         ];
-
     //     } else {
 
     //         $pagination = [
@@ -922,14 +881,16 @@ class ProductController extends Controller
     //         ],
 
     //         'meta' => [
-    //             'account_type' => $isDistributor ? 'distributor' : 'retail',
-    //             'price_column' => $priceColumn,
-    //             'sort' => $sortParam,
-    //             'search' => $search,
-    //             'paginated' => $shouldPaginate,
+    //             'account_type'     => $isDistributor ? 'distributor' : 'retail',
+    //             'price_column'     => $priceColumn,
+    //             'sort'             => $sortParam,
+    //             'search'           => $search,
+    //             'exact_match'      => $exactMatchApplied,
+    //             'paginated'        => $shouldPaginate,
     //         ],
     //     ]);
     // }
+
     public function index(Request $request)
     {
         // ============================================================
@@ -1153,6 +1114,8 @@ class ProductController extends Controller
 
         // ============================================================
         // SEARCH — EXACT NAME FIRST, ELSE SIMILAR
+        // Includes: product name, code, slug, variant SKU,
+        //           category title, subcategory name, brand title
         // ============================================================
 
         $searchActive = $request->has('search') && trim((string) $request->search) !== '';
@@ -1184,7 +1147,9 @@ class ProductController extends Controller
             } else {
 
                 // ----------------------------------------------------
-                // STEP 2 — SIMILAR NAME MATCH (simple LIKE)
+                // STEP 2 — SIMILAR MATCH
+                // Product name / code / slug / variant SKU
+                // + Category title + Subcategory name + Brand title
                 // ----------------------------------------------------
                 $query->where(function ($q) use ($search) {
 
@@ -1194,6 +1159,18 @@ class ProductController extends Controller
                         ->orWhere('slug', 'LIKE', "%{$search}%")
                         ->orWhereHas('variants', function ($vq) use ($search) {
                             $vq->where('sku', 'LIKE', "%{$search}%");
+                        })
+                        // Category title se match
+                        ->orWhereHas('category', function ($cq) use ($search) {
+                            $cq->where('title', 'LIKE', "%{$search}%");
+                        })
+                        // Subcategory name se match
+                        ->orWhereHas('subcategory', function ($sq) use ($search) {
+                            $sq->where('name', 'LIKE', "%{$search}%");
+                        })
+                        // Brand title se match
+                        ->orWhereHas('brand', function ($bq) use ($search) {
+                            $bq->where('title', 'LIKE', "%{$search}%");
                         });
                 });
 
