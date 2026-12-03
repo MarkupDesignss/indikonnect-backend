@@ -82,6 +82,7 @@ use App\Http\Controllers\API\SalesReportController;
 */
 
 Route::get('/check-email', [UserDashboardController::class, 'checkEmail']);
+Route::get('/pincode/{pincode}', [UserDashboardController::class, 'getPincode']);
 
 // ------------------------------------------------------------------
 // HDFC Payment Routes (defined ONCE at top — duplicates removed)
