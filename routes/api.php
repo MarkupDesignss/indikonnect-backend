@@ -81,6 +81,8 @@ use App\Http\Controllers\API\SalesReportController;
 |--------------------------------------------------------------------------
 */
 
+Route::get('/check-email', [UserDashboardController::class, 'checkEmail']);
+
 // ------------------------------------------------------------------
 // HDFC Payment Routes (defined ONCE at top — duplicates removed)
 // ------------------------------------------------------------------
@@ -326,7 +328,7 @@ Route::get('/product/{slug}', [ProductController::class, 'getProductBySlug']);
 
 
 //Route::middleware(['auth:sanctum'])->group(function () {
-    Route::get('/product-sections', [ProductController::class, 'getProductSections']);
+Route::get('/product-sections', [ProductController::class, 'getProductSections']);
 //});
 
 Route::middleware(['auth:sanctum', 'admin'])->group(function () {

@@ -77,20 +77,18 @@ class AxisPgService
                 $value = json_encode(
                     $value,
                     JSON_UNESCAPED_SLASHES |
-                    JSON_UNESCAPED_UNICODE |
-                    JSON_THROW_ON_ERROR
+                        JSON_UNESCAPED_UNICODE |
+                        JSON_THROW_ON_ERROR
                 );
-
             } elseif (is_bool($value)) {
 
                 $value = $value ? 'true' : 'false';
-
             } elseif (is_float($value)) {
 
                 $value = json_encode(
                     $value,
                     JSON_PRESERVE_ZERO_FRACTION |
-                    JSON_THROW_ON_ERROR
+                        JSON_THROW_ON_ERROR
                 );
             }
 
@@ -114,9 +112,9 @@ class AxisPgService
         $jsonPayload = json_encode(
             $payload,
             JSON_UNESCAPED_SLASHES |
-            JSON_UNESCAPED_UNICODE |
-            JSON_PRESERVE_ZERO_FRACTION |
-            JSON_THROW_ON_ERROR
+                JSON_UNESCAPED_UNICODE |
+                JSON_PRESERVE_ZERO_FRACTION |
+                JSON_THROW_ON_ERROR
         );
 
         $publicKey = JWKFactory::createFromKey(

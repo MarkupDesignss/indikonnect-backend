@@ -57,7 +57,7 @@ class CancellationApprovalController extends Controller
                 'variant',
                 'refunds',
             ])
-            ->orderBy('cancellation_requested_at', 'asc')
+            ->orderBy('cancellation_requested_at', 'desc')
             ->paginate($request->get('per_page', 20));
 
         $pendingRequests->getCollection()->transform(function ($orderLine) use ($gatewayChargesMap) {
