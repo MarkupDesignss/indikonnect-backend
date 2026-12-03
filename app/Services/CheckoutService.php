@@ -5806,144 +5806,280 @@ class CheckoutService
         ];
     }
 
+    // private function processPartialRefund(
+    //     Order $order,
+    //     OrderLine $orderLine,
+    //     string $reason,
+    //     ?float $refundAmount = null,
+    //     ?string $adminNotes = null,
+    //     ?int $approvedBy = null
+    // ): void {
+    //     // If admin specified an amount, use it; otherwise default to line_total
+    //     $refundAmount = $refundAmount ?? (float) $orderLine->line_total;
+
+    //     $refundable = $this->getRefundableAmount($order);
+
+    //     if ($refundAmount > $refundable) {
+    //         throw new Exception(
+    //             "Refund amount ({$refundAmount}) exceeds refundable amount ({$refundable}) for order {$order->order_reference}"
+    //         );
+    //     }
+
+    //     if ($refundAmount <= 0) {
+    //         Log::warning('Partial refund skipped: refund amount is zero', [
+    //             'order_id'      => $order->id,
+    //             'order_line_id' => $orderLine->id,
+    //         ]);
+    //         return;
+    //     }
+
+    //     $gateway   = $order->payment_gateway ?? 'razorpay';
+    //     $paymentId = $order->gateway_transaction_id;
+
+    //     // if ($gateway !== 'razorpay') {
+    //     //     throw new Exception('Refund not supported for gateway: ' . $gateway);
+    //     // }
+
+    //     if (empty($paymentId)) {
+    //         throw new Exception('Payment ID missing for order: ' . $order->order_reference);
+    //     }
+
+    //     try {
+    //         $refundResponse = $this->razorpayService->refundPayment($paymentId, $refundAmount);
+
+    //         if (empty($refundResponse['refund_id'])) {
+    //             throw new Exception('Razorpay refund failed: no refund ID');
+    //         }
+
+    //         $statusMap = [
+    //             'processing' => 'initiated',
+    //             'processed'  => 'completed',
+    //             'failed'     => 'failed',
+    //         ];
+    //         $refundStatus = $statusMap[$refundResponse['status']] ?? 'completed';
+
+    //         $refund = Refund::create([
+    //             'order_id'          => $order->id,
+    //             'order_line_id'     =>  $orderLine->id,
+    //             'return_id'         => null,
+    //             'amount'            => $refundAmount,
+    //             'gateway_reference' => $refundResponse['refund_id'],
+    //             'status'            => $refundStatus,
+    //             'completed_at'      => ($refundStatus === 'completed') ? now() : null,
+    //             'failure_reason'    => null,
+    //             'notes'             => $adminNotes,
+    //             'approved_by'       => $approvedBy,
+    //             'refund_method'     => $gateway,
+    //         ]);
+
+    //         // Check cumulative refunds
+    //         $totalRefunded = Refund::where('order_id', $order->id)
+    //             ->whereIn('status', ['initiated', 'completed'])
+    //             ->sum('amount');
+
+    //         $fullyRefunded = $totalRefunded >= (float) $order->amount_paid;
+
+    //         $order->update([
+    //             'refund_status' => $fullyRefunded ? 'completed' : 'partial',
+    //             'refunded_at'   => $fullyRefunded ? now() : $order->refunded_at,
+    //         ]);
+
+    //         $this->generateCreditNoteForLine($order, $orderLine, $refund->id, $reason, $refundAmount);
+
+    //         Log::info('Partial refund processed via line cancellation', [
+    //             'order_id'       => $order->id,
+    //             'order_line_id'  => $orderLine->id,
+    //             'refund_id'      => $refund->id,
+    //             'amount'         => $refundAmount,
+    //             'total_refunded' => $totalRefunded,
+    //             'fully_refunded' => $fullyRefunded,
+    //         ]);
+    //     } catch (\Throwable $e) {
+    //         Log::error('Partial refund failed for order line cancellation', [
+    //             'order_id'      => $order->id,
+    //             'order_line_id' => $orderLine->id,
+    //             'error'         => $e->getMessage(),
+    //         ]);
+    //         throw $e;
+    //     }
+    // }
+
+    // /**
+    //  * Generate credit note for a cancelled line
+    //  */
+
+    // protected function generateCreditNoteForLine(Order $order, OrderLine $orderLine, int $refundId, string $reason, $refundAmount): void
+    // {
+    //     $creditNoteService = app(\App\Services\CreditNoteService::class);
+
+    //     $subtotal = (float) $orderLine->unit_price * $orderLine->quantity;
+    //     $tax = (float) ($orderLine->gst_amount ?? 0);
+    //     $lineTotal = $subtotal + $tax;
+
+    //     $items = [[
+    //         'order_line_id' => $orderLine->id,
+    //         'product_id'    => $orderLine->product_id,
+    //         'product_name'  => $orderLine->product?->name ?? 'Unknown',
+    //         'quantity'      => $orderLine->quantity,
+    //         'unit_price'    => (float) $orderLine->unit_price,
+    //         'gst_rate'      => (float) $orderLine->gst_rate,
+    //         'subtotal'      => $subtotal,
+    //         'tax'           => $tax,
+    //         'line_total'    => $lineTotal,
+    //         'reason'        => $reason,
+    //         'image_paths'   => [],
+    //         'return_status' => 'completed',
+    //     ]];
+
+    //     $returnOrder = new \App\Models\OrderReturn();
+    //     $returnOrder->order = $order;
+    //     $returnOrder->user_id = $order->user_id;
+    //     $returnOrder->type = 'cancellation';
+    //     $returnOrder->reason = $reason;
+    //     $returnOrder->items = $items;
+    //     $returnOrder->refund_subtotal = $subtotal;
+    //     $returnOrder->refund_tax = $tax;
+    //     $returnOrder->refund_shipping = 0; // Partial line cancellation – shipping not refunded proportionally? You can add logic if needed.
+    //     $returnOrder->total_refund_amount = $lineTotal; // or include proportional shipping if you want
+
+    //     $creditNoteService->generateFromReturn($returnOrder, $refundId, $refundAmount);
+    // }
+
     private function processPartialRefund(
-        Order $order,
-        OrderLine $orderLine,
-        string $reason,
-        ?float $refundAmount = null,
-        ?string $adminNotes = null,
-        ?int $approvedBy = null
-    ): void {
-        // If admin specified an amount, use it; otherwise default to line_total
-        $refundAmount = $refundAmount ?? (float) $orderLine->line_total;
+    Order $order,
+    OrderLine $orderLine,
+    string $reason,
+    ?float $refundAmount = null,
+    ?string $adminNotes = null,
+    ?int $approvedBy = null
+): void {
+    // If admin specified an amount, use it; otherwise default to line_total
+    $refundAmount = $refundAmount ?? (float) $orderLine->line_total;
 
-        $refundable = $this->getRefundableAmount($order);
+    $refundable = $this->getRefundableAmount($order);
 
-        if ($refundAmount > $refundable) {
+    if ($refundAmount > $refundable) {
+        throw new Exception(
+            "Refund amount ({$refundAmount}) exceeds refundable amount ({$refundable}) for order {$order->order_reference}"
+        );
+    }
+
+    if ($refundAmount <= 0) {
+        Log::warning('Partial refund skipped: refund amount is zero', [
+            'order_id'      => $order->id,
+            'order_line_id' => $orderLine->id,
+        ]);
+
+        return;
+    }
+
+    $gateway   = strtolower($order->payment_gateway ?? 'razorpay');
+    $paymentId = $order->gateway_transaction_id;
+
+    if (empty($paymentId)) {
+        throw new Exception(
+            'Payment ID missing for order: ' . $order->order_reference
+        );
+    }
+
+    try {
+        // Gateway-wise refund processing
+        switch ($gateway) {
+            case 'razorpay':
+                $refundResponse = $this->razorpayService->refundPayment(
+                    $paymentId,
+                    $refundAmount
+                );
+                break;
+
+            case 'axispg':
+                $refundResponse = $this->axisPgService->refundPayment(
+                    $paymentId,
+                    $refundAmount
+                );
+                break;
+
+            default:
+                throw new Exception(
+                    'Refund not supported for gateway: ' . $gateway
+                );
+        }
+
+        if (empty($refundResponse['refund_id'])) {
             throw new Exception(
-                "Refund amount ({$refundAmount}) exceeds refundable amount ({$refundable}) for order {$order->order_reference}"
+                ucfirst($gateway) . ' refund failed: no refund ID'
             );
         }
 
-        if ($refundAmount <= 0) {
-            Log::warning('Partial refund skipped: refund amount is zero', [
-                'order_id'      => $order->id,
-                'order_line_id' => $orderLine->id,
-            ]);
-            return;
-        }
+        $statusMap = [
+            'processing' => 'initiated',
+            'processed'  => 'completed',
+            'failed'     => 'failed',
+        ];
 
-        $gateway   = $order->payment_gateway ?? 'razorpay';
-        $paymentId = $order->gateway_transaction_id;
+        $gatewayStatus = strtolower(
+            $refundResponse['status'] ?? 'processed'
+        );
 
-        // if ($gateway !== 'razorpay') {
-        //     throw new Exception('Refund not supported for gateway: ' . $gateway);
-        // }
+        $refundStatus = $statusMap[$gatewayStatus] ?? 'completed';
 
-        if (empty($paymentId)) {
-            throw new Exception('Payment ID missing for order: ' . $order->order_reference);
-        }
+        $refund = Refund::create([
+            'order_id'          => $order->id,
+            'order_line_id'     => $orderLine->id,
+            'return_id'         => null,
+            'amount'            => $refundAmount,
+            'gateway_reference' => $refundResponse['refund_id'],
+            'status'            => $refundStatus,
+            'completed_at'      => ($refundStatus === 'completed')
+                ? now()
+                : null,
+            'failure_reason'    => null,
+            'notes'             => $adminNotes,
+            'approved_by'       => $approvedBy,
+            'refund_method'     => $gateway,
+        ]);
 
-        try {
-            $refundResponse = $this->razorpayService->refundPayment($paymentId, $refundAmount);
+        // Check cumulative refunds
+        $totalRefunded = Refund::where('order_id', $order->id)
+            ->whereIn('status', ['initiated', 'completed'])
+            ->sum('amount');
 
-            if (empty($refundResponse['refund_id'])) {
-                throw new Exception('Razorpay refund failed: no refund ID');
-            }
+        $fullyRefunded = $totalRefunded >= (float) $order->amount_paid;
 
-            $statusMap = [
-                'processing' => 'initiated',
-                'processed'  => 'completed',
-                'failed'     => 'failed',
-            ];
-            $refundStatus = $statusMap[$refundResponse['status']] ?? 'completed';
+        $order->update([
+            'refund_status' => $fullyRefunded ? 'completed' : 'partial',
+            'refunded_at'   => $fullyRefunded ? now() : $order->refunded_at,
+        ]);
 
-            $refund = Refund::create([
-                'order_id'          => $order->id,
-                'order_line_id'     =>  $orderLine->id,
-                'return_id'         => null,
-                'amount'            => $refundAmount,
-                'gateway_reference' => $refundResponse['refund_id'],
-                'status'            => $refundStatus,
-                'completed_at'      => ($refundStatus === 'completed') ? now() : null,
-                'failure_reason'    => null,
-                'notes'             => $adminNotes,
-                'approved_by'       => $approvedBy,
-                'refund_method'     => $gateway,
-            ]);
+        $this->generateCreditNoteForLine(
+            $order,
+            $orderLine,
+            $refund->id,
+            $reason,
+            $refundAmount
+        );
 
-            // Check cumulative refunds
-            $totalRefunded = Refund::where('order_id', $order->id)
-                ->whereIn('status', ['initiated', 'completed'])
-                ->sum('amount');
+        Log::info('Partial refund processed via line cancellation', [
+            'order_id'       => $order->id,
+            'order_line_id'  => $orderLine->id,
+            'refund_id'      => $refund->id,
+            'gateway'        => $gateway,
+            'amount'         => $refundAmount,
+            'total_refunded' => $totalRefunded,
+            'fully_refunded' => $fullyRefunded,
+        ]);
 
-            $fullyRefunded = $totalRefunded >= (float) $order->amount_paid;
-
-            $order->update([
-                'refund_status' => $fullyRefunded ? 'completed' : 'partial',
-                'refunded_at'   => $fullyRefunded ? now() : $order->refunded_at,
-            ]);
-
-            $this->generateCreditNoteForLine($order, $orderLine, $refund->id, $reason, $refundAmount);
-
-            Log::info('Partial refund processed via line cancellation', [
-                'order_id'       => $order->id,
-                'order_line_id'  => $orderLine->id,
-                'refund_id'      => $refund->id,
-                'amount'         => $refundAmount,
-                'total_refunded' => $totalRefunded,
-                'fully_refunded' => $fullyRefunded,
-            ]);
-        } catch (\Throwable $e) {
-            Log::error('Partial refund failed for order line cancellation', [
-                'order_id'      => $order->id,
-                'order_line_id' => $orderLine->id,
-                'error'         => $e->getMessage(),
-            ]);
-            throw $e;
-        }
-    }
-
-    /**
-     * Generate credit note for a cancelled line
-     */
-
-    protected function generateCreditNoteForLine(Order $order, OrderLine $orderLine, int $refundId, string $reason, $refundAmount): void
-    {
-        $creditNoteService = app(\App\Services\CreditNoteService::class);
-
-        $subtotal = (float) $orderLine->unit_price * $orderLine->quantity;
-        $tax = (float) ($orderLine->gst_amount ?? 0);
-        $lineTotal = $subtotal + $tax;
-
-        $items = [[
+    } catch (\Throwable $e) {
+        Log::error('Partial refund failed for order line cancellation', [
+            'order_id'      => $order->id,
             'order_line_id' => $orderLine->id,
-            'product_id'    => $orderLine->product_id,
-            'product_name'  => $orderLine->product?->name ?? 'Unknown',
-            'quantity'      => $orderLine->quantity,
-            'unit_price'    => (float) $orderLine->unit_price,
-            'gst_rate'      => (float) $orderLine->gst_rate,
-            'subtotal'      => $subtotal,
-            'tax'           => $tax,
-            'line_total'    => $lineTotal,
-            'reason'        => $reason,
-            'image_paths'   => [],
-            'return_status' => 'completed',
-        ]];
+            'gateway'       => $gateway,
+            'error'         => $e->getMessage(),
+        ]);
 
-        $returnOrder = new \App\Models\OrderReturn();
-        $returnOrder->order = $order;
-        $returnOrder->user_id = $order->user_id;
-        $returnOrder->type = 'cancellation';
-        $returnOrder->reason = $reason;
-        $returnOrder->items = $items;
-        $returnOrder->refund_subtotal = $subtotal;
-        $returnOrder->refund_tax = $tax;
-        $returnOrder->refund_shipping = 0; // Partial line cancellation – shipping not refunded proportionally? You can add logic if needed.
-        $returnOrder->total_refund_amount = $lineTotal; // or include proportional shipping if you want
-
-        $creditNoteService->generateFromReturn($returnOrder, $refundId, $refundAmount);
+        throw $e;
     }
+}
 
     /**
      * Process refund for cancelled/returned order (FR-CO-012)
@@ -7878,4 +8014,5 @@ class CheckoutService
             'is_manual' => $manualAllocation !== null,
         ]);
     }
+
 }
