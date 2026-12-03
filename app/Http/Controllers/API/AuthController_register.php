@@ -33,7 +33,7 @@ use App\Services\KycVerificationService;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
 
-class AuthController extends Controller
+class AuthController_register extends Controller
 {
     protected $airtelSmsService;
     protected NotificationService $notificationService;

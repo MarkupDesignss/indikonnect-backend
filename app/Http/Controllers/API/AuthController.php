@@ -256,201 +256,90 @@ class AuthController extends Controller
     //     }
     // }
 
-    // public function sendOtp(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone' => 'required|min:10|max:15'
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors()
-    //             ], 422);
-    //         }
-
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         // Block new registration only
-    //         if (!$user || (int) $user->is_registered !== 1) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'New registration is temporarily unavailable. Please try again later.',
-    //                 'registration_disabled' => true,
-    //             ], 403);
-    //         }
-
-    //         // Check if user exists and is a registered distributor
-    //         if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
-    //                 'account_type' => 'distributor',
-    //                 'is_registered' => true,
-    //                 'phone' => $request->phone
-    //             ], 403);
-    //         }
-
-    //         // ========== STATIC OTP MAPPING ==========
-    //         $staticOtps = app()->environment('testing') ? [
-    //             '+919980980980' => '111111',   // Customer
-    //             '+918800880088' => '222222',   // Distributor (phone)
-    //         ] : [];
-
-    //         // Generate OTP: static if in mapping, else random
-    //         if (array_key_exists($request->phone, $staticOtps)) {
-    //             $otp = $staticOtps[$request->phone];
-    //         } else {
-    //             $otp = random_int(100000, 999999);
-    //         }
-    //         // ========================================
-
-    //         if ($user) {
-    //             // Existing user (customer or unregistered distributor)
-    //             $user->update([
-    //                 'otp' => $otp,
-    //                 'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-    //             ]);
-
-    //             $message = $user->account_type == 'distributor'
-    //                 ? 'OTP sent successfully. Please complete your distributor registration.'
-    //                 : 'OTP sent successfully. Please verify to login.';
-    //         } else {
-    //             // New user
-    //             $user = User::create([
-    //                 'phone' => $request->phone,
-    //                 'otp' => $otp,
-    //                 'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-    //                 'is_registered' => 0,
-    //                 'account_type' => 'customer',
-    //             ]);
-
-    //             $message = 'OTP sent successfully. Please verify to complete registration.';
-    //         }
-
-    //         $this->deliverRegistrationSms($request->phone, $otp);
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => $message,
-    //             'phone' => $request->phone,
-    //             'is_registered' => $user->is_registered,
-    //             'account_type' => $user->account_type,
-    //             // Remove this in production
-    //             ...(app()->environment('testing') ? ['otp' => $otp] : []),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('Send OTP error: ' . $e->getMessage());
-
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'Something went wrong. Please try again later.'
-    //         ], 500);
-    //     }
-    // }
     public function sendOtp(Request $request)
-{
-    try {
-        $validator = Validator::make($request->all(), [
-            'phone' => 'required|min:10|max:15'
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors()
-            ], 422);
-        }
-
-        $user = User::where('phone', $request->phone)->first();
-
-        // Allow registration for test customer only
-        $isTestNumber = app()->environment('testing')
-            && $request->phone === '+919980980980';
-
-        // Block other new registrations
-        if (
-            (!$user || (int) $user->is_registered !== 1)
-            && !$isTestNumber
-        ) {
-            return response()->json([
-                'status' => false,
-                'message' => 'New registration is temporarily unavailable. Please try again later.',
-                'registration_disabled' => true,
-            ], 403);
-        }
-
-        // Registered distributor protection
-        if (
-            $user &&
-            $user->is_registered == 1 &&
-            $user->account_type == 'distributor'
-        ) {
-            return response()->json([
-                'status' => false,
-                'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
-                'account_type' => 'distributor',
-                'is_registered' => true,
-                'phone' => $request->phone
-            ], 403);
-        }
-
-        // Static OTP mapping
-        $staticOtps = app()->environment('testing') ? [
-            '+919980980980' => '111111',
-            '+918800880088' => '222222',
-        ] : [];
-
-        $otp = $staticOtps[$request->phone]
-            ?? random_int(100000, 999999);
-
-        if ($user) {
-            $user->update([
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(
-                    (int) setting('otp_expiry_minutes', 5)
-                ),
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone' => 'required|min:10|max:15'
             ]);
 
-            $message = $user->account_type == 'distributor'
-                ? 'OTP sent successfully. Please complete your distributor registration.'
-                : 'OTP sent successfully. Please verify to login.';
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors()
+                ], 422);
+            }
 
-        } else {
-            $user = User::create([
+            $user = User::where('phone', $request->phone)->first();
+
+            // Check if user exists and is a registered distributor
+            if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
+                    'account_type' => 'distributor',
+                    'is_registered' => true,
+                    'phone' => $request->phone
+                ], 403);
+            }
+
+            // ========== STATIC OTP MAPPING ==========
+            $staticOtps = app()->environment('testing') ? [
+                '+919980980980' => '111111',   // Customer
+                '+918800880088' => '222222',   // Distributor (phone)
+            ] : [];
+
+            // Generate OTP: static if in mapping, else random
+            if (array_key_exists($request->phone, $staticOtps)) {
+                $otp = $staticOtps[$request->phone];
+            } else {
+                $otp = random_int(100000, 999999);
+            }
+            // ========================================
+
+            if ($user) {
+                // Existing user (customer or unregistered distributor)
+                $user->update([
+                    'otp' => $otp,
+                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                ]);
+
+                $message = $user->account_type == 'distributor'
+                    ? 'OTP sent successfully. Please complete your distributor registration.'
+                    : 'OTP sent successfully. Please verify to login.';
+            } else {
+                // New user
+                $user = User::create([
+                    'phone' => $request->phone,
+                    'otp' => $otp,
+                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'is_registered' => 0,
+                    'account_type' => 'customer',
+                ]);
+
+                $message = 'OTP sent successfully. Please verify to complete registration.';
+            }
+
+            $this->deliverRegistrationSms($request->phone, $otp);
+
+            return response()->json([
+                'status' => true,
+                'message' => $message,
                 'phone' => $request->phone,
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(
-                    (int) setting('otp_expiry_minutes', 5)
-                ),
-                'is_registered' => 0,
-                'account_type' => 'customer',
+                'is_registered' => $user->is_registered,
+                'account_type' => $user->account_type,
+                // Remove this in production
+                ...(app()->environment('testing') ? ['otp' => $otp] : []),
             ]);
+        } catch (\Exception $e) {
+            Log::error('Send OTP error: ' . $e->getMessage());
 
-            $message = 'OTP sent successfully. Please verify to complete registration.';
+            return response()->json([
+                'status' => false,
+                'message' => 'Something went wrong. Please try again later.'
+            ], 500);
         }
-
-        $this->deliverRegistrationSms($request->phone, $otp);
-
-        return response()->json([
-            'status' => true,
-            'message' => $message,
-            'phone' => $request->phone,
-            'is_registered' => $user->is_registered,
-            'account_type' => $user->account_type,
-            ...(app()->environment('testing') ? ['otp' => $otp] : []),
-        ]);
-
-    } catch (\Exception $e) {
-        Log::error('Send OTP error: ' . $e->getMessage());
-
-        return response()->json([
-            'status' => false,
-            'message' => 'Something went wrong. Please try again later.'
-        ], 500);
     }
-}
 
     /**
      * STEP 2: Verify OTP
@@ -682,335 +571,158 @@ class AuthController extends Controller
     /**
      * CUSTOMER: Complete Registration - Single step
      */
-    // public function completeCustomerRegistration(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone' => 'required|min:10|max:15',
-    //             'temp_token' => 'required|string',
-    //             'full_name' => 'required|string|max:255',
-    //             // 'email' => [
-    //             //     'required',
-    //             //     'email',
-    //             //     Rule::unique('users', 'email')->where(function ($query) {
-    //             //         return $query->where('is_registered', 1);
-    //             //     })
-    //             // ],
-    //             'email' => 'required|email',
-    //             'country' => 'nullable|string|max:255',
-    //             'password' => 'nullable|string|min:8',
-    //             'terms_condition' => 'required|in:0,1',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors()
-    //             ], 422);
-    //         }
-
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         if (!$user) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'User not found. Please request OTP first.'
-    //             ], 422);
-    //         }
-
-    //         $emailExists = User::where('email', $request->email)
-    //             ->where('is_registered', 1)
-    //             ->when($user->id, function ($query) use ($user) {
-    //                 return $query->where('id', '!=', $user->id);
-    //             })
-    //             ->exists();
-
-    //         if ($emailExists) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Email is already registered. Please use a different email.'
-    //             ], 422);
-    //         }
-
-    //         if ($user->is_registered == 1) {
-    //             return $this->generateTokenForExistingUser($user);
-    //         }
-
-    //         // Verify temp token
-    //         if (!$this->verifyTempToken($user, $request->temp_token, $request->phone)) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Invalid verification token. Please verify OTP again.'
-    //             ], 422);
-    //         }
-
-    //         // Complete registration
-    //         $user->update([
-    //             'full_name' => $request->full_name,
-    //             'email' => $request->email,
-    //             'country' => $request->country,
-    //             'account_type' => 'customer',
-    //             'terms_condition' => $request->terms_condition,
-    //             'phone_verified_at' => now(),
-    //             'otp' => null,
-    //             'otp_expires_at' => null,
-    //             'temp_verification_token' => null,
-    //             'otp_verified_at' => null,
-    //             'is_registered' => 1,
-    //             'distributor_status' => 'active',
-    //             'password' => $request->filled('password') ? Hash::make($request->password) : null
-    //         ]);
-
-    //         $user->refresh();
-
-    //         // Clear cache
-    //         \Illuminate\Support\Facades\Cache::forget('registration_token_' . $request->phone);
-
-    //         UserNotificationSetting::updateOrCreate(
-    //             ['user_id' => $user->id],
-    //             [
-    //                 'email_notifications' => true,
-    //                 'order_updates' => true,
-    //                 'payment_alerts' => true,
-    //                 'promotional_emails' => true,
-    //                 'security_alerts' => true,
-    //             ]
-    //         );
-
-    //         // Assign role
-    //         $this->assignRoleToUser($user);
-
-    //         // Generate tokens
-    //         $token = $user->createToken('auth_token')->plainTextToken;
-    //         $refreshToken = Str::random(100);
-
-    //         RefreshToken::create([
-    //             'user_id' => $user->id,
-    //             'token' => hash('sha256', $refreshToken),
-    //             'expires_at' => now()->addDays(7),
-    //             'last_used_at' => now()
-    //         ]);
-
-    //         $role = $this->getUserRole($user);
-
-    //         /* =============================================
-    //             | SEND WELCOME SMS (AIRTEL)
-    //             ============================================= */
-    //         $phone = $user->phone;
-
-    //         if ($phone) {
-    //             $message = "Hi {$user->full_name}! Welcome to " . config('app.name') . ". "
-    //                 . "Your customer account has been created successfully. "
-    //                 . "Start shopping now!";
-
-    //             try {
-    //                 $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
-    //             } catch (\Throwable $e) {
-    //                 Log::error('Customer registration SMS failed', [
-    //                     'user_id' => $user->id,
-    //                     'error'   => $e->getMessage(),
-    //                 ]);
-    //             }
-    //         }
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => 'Customer account created successfully',
-    //             'token' => $token,
-    //             'expires_in' => 3600,
-    //             'refresh_token' => $refreshToken,
-    //             'user' => $user,
-    //             'role' => $role ? [
-    //                 'id' => $role->id,
-    //                 'name' => $role->name,
-    //                 'slug' => $role->slug
-    //             ] : null
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('Customer registration error: ' . $e->getMessage());
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
-
-    // public function completeCustomerRegistration(Request $request)
-    // {
-    //     return response()->json([
-    //         'status' => false,
-    //         'message' => 'New registration is temporarily unavailable. Please try again later.',
-    //         'registration_disabled' => true,
-    //     ], 403);
-    // }
-
     public function completeCustomerRegistration(Request $request)
-{
-    try {
-        // Allow registration for test customer only
-        if (
-            !app()->environment('testing') ||
-            $request->phone !== '+919980980980'
-        ) {
-            return response()->json([
-                'status' => false,
-                'message' => 'New registration is temporarily unavailable. Please try again later.',
-                'registration_disabled' => true,
-            ], 403);
-        }
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone' => 'required|min:10|max:15',
+                'temp_token' => 'required|string',
+                'full_name' => 'required|string|max:255',
+                // 'email' => [
+                //     'required',
+                //     'email',
+                //     Rule::unique('users', 'email')->where(function ($query) {
+                //         return $query->where('is_registered', 1);
+                //     })
+                // ],
+                'email' => 'required|email',
+                'country' => 'nullable|string|max:255',
+                'password' => 'nullable|string|min:8',
+                'terms_condition' => 'required|in:0,1',
+            ]);
 
-        $validator = Validator::make($request->all(), [
-            'phone' => 'required|min:10|max:15',
-            'temp_token' => 'required|string',
-            'full_name' => 'required|string|max:255',
-            'email' => 'required|email',
-            'country' => 'nullable|string|max:255',
-            'password' => 'nullable|string|min:8',
-            'terms_condition' => 'required|in:0,1',
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors()
-            ], 422);
-        }
-
-        $user = User::where('phone', $request->phone)->first();
-
-        if (!$user) {
-            return response()->json([
-                'status' => false,
-                'message' => 'User not found. Please request OTP first.'
-            ], 422);
-        }
-
-        if ((int) $user->is_registered === 1) {
-            return response()->json([
-                'status' => false,
-                'message' => 'User already registered. Please login.'
-            ], 422);
-        }
-
-        if ($user->account_type !== 'customer') {
-            return response()->json([
-                'status' => false,
-                'message' => 'Invalid account type.'
-            ], 422);
-        }
-
-        // Verify temporary token
-        if (!$this->verifyTempToken(
-            $user,
-            $request->temp_token,
-            $request->phone
-        )) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Invalid verification token. Please verify OTP again.'
-            ], 422);
-        }
-
-        $emailExists = User::where('email', $request->email)
-            ->where('is_registered', 1)
-            ->where('id', '!=', $user->id)
-            ->exists();
-
-        if ($emailExists) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Email is already registered. Please use a different email.'
-            ], 422);
-        }
-
-        // Complete registration
-        $user->update([
-            'full_name' => $request->full_name,
-            'email' => $request->email,
-            'country' => $request->country,
-            'account_type' => 'customer',
-            'terms_condition' => $request->terms_condition,
-            'phone_verified_at' => now(),
-            'otp' => null,
-            'otp_expires_at' => null,
-            'temp_verification_token' => null,
-            'otp_verified_at' => null,
-            'is_registered' => 1,
-            'distributor_status' => 'active',
-            'password' => $request->filled('password')
-                ? Hash::make($request->password)
-                : null
-        ]);
-
-        $user->refresh();
-
-        Cache::forget('registration_token_' . $request->phone);
-
-        UserNotificationSetting::updateOrCreate(
-            ['user_id' => $user->id],
-            [
-                'email_notifications' => true,
-                'order_updates' => true,
-                'payment_alerts' => true,
-                'promotional_emails' => true,
-                'security_alerts' => true,
-            ]
-        );
-
-        // Assign role
-        $this->assignRoleToUser($user);
-
-        // Generate tokens
-        $token = $user->createToken('auth_token')->plainTextToken;
-        $refreshToken = Str::random(100);
-
-        RefreshToken::create([
-            'user_id' => $user->id,
-            'token' => hash('sha256', $refreshToken),
-            'expires_at' => now()->addDays(7),
-            'last_used_at' => now()
-        ]);
-
-        $role = $this->getUserRole($user);
-
-        // Send welcome SMS
-        if ($user->phone) {
-            try {
-                $this->airtelSmsService->sendWelcomeSms(
-                    $user->phone,
-                    $user->full_name
-                );
-            } catch (\Throwable $e) {
-                Log::error('Customer registration SMS failed', [
-                    'user_id' => $user->id,
-                    'error' => $e->getMessage(),
-                ]);
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors()
+                ], 422);
             }
+
+            $user = User::where('phone', $request->phone)->first();
+
+            if (!$user) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'User not found. Please request OTP first.'
+                ], 422);
+            }
+
+            $emailExists = User::where('email', $request->email)
+                ->where('is_registered', 1)
+                ->when($user->id, function ($query) use ($user) {
+                    return $query->where('id', '!=', $user->id);
+                })
+                ->exists();
+
+            if ($emailExists) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Email is already registered. Please use a different email.'
+                ], 422);
+            }
+
+            if ($user->is_registered == 1) {
+                return $this->generateTokenForExistingUser($user);
+            }
+
+            // Verify temp token
+            if (!$this->verifyTempToken($user, $request->temp_token, $request->phone)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid verification token. Please verify OTP again.'
+                ], 422);
+            }
+
+            // Complete registration
+            $user->update([
+                'full_name' => $request->full_name,
+                'email' => $request->email,
+                'country' => $request->country,
+                'account_type' => 'customer',
+                'terms_condition' => $request->terms_condition,
+                'phone_verified_at' => now(),
+                'otp' => null,
+                'otp_expires_at' => null,
+                'temp_verification_token' => null,
+                'otp_verified_at' => null,
+                'is_registered' => 1,
+                'distributor_status' => 'active',
+                'password' => $request->filled('password') ? Hash::make($request->password) : null
+            ]);
+
+            $user->refresh();
+
+            // Clear cache
+            \Illuminate\Support\Facades\Cache::forget('registration_token_' . $request->phone);
+
+            UserNotificationSetting::updateOrCreate(
+                ['user_id' => $user->id],
+                [
+                    'email_notifications' => true,
+                    'order_updates' => true,
+                    'payment_alerts' => true,
+                    'promotional_emails' => true,
+                    'security_alerts' => true,
+                ]
+            );
+
+            // Assign role
+            $this->assignRoleToUser($user);
+
+            // Generate tokens
+            $token = $user->createToken('auth_token')->plainTextToken;
+            $refreshToken = Str::random(100);
+
+            RefreshToken::create([
+                'user_id' => $user->id,
+                'token' => hash('sha256', $refreshToken),
+                'expires_at' => now()->addDays(7),
+                'last_used_at' => now()
+            ]);
+
+            $role = $this->getUserRole($user);
+
+            /* =============================================
+                | SEND WELCOME SMS (AIRTEL)
+                ============================================= */
+            $phone = $user->phone;
+
+            if ($phone) {
+                $message = "Hi {$user->full_name}! Welcome to " . config('app.name') . ". "
+                    . "Your customer account has been created successfully. "
+                    . "Start shopping now!";
+
+                try {
+                    $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
+                } catch (\Throwable $e) {
+                    Log::error('Customer registration SMS failed', [
+                        'user_id' => $user->id,
+                        'error'   => $e->getMessage(),
+                    ]);
+                }
+            }
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Customer account created successfully',
+                'token' => $token,
+                'expires_in' => 3600,
+                'refresh_token' => $refreshToken,
+                'user' => $user,
+                'role' => $role ? [
+                    'id' => $role->id,
+                    'name' => $role->name,
+                    'slug' => $role->slug
+                ] : null
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Customer registration error: ' . $e->getMessage());
+            return response()->json([
+                'status' => false,
+                'message' => $e->getMessage()
+            ], 500);
         }
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Customer account created successfully',
-            'token' => $token,
-            'expires_in' => 3600,
-            'refresh_token' => $refreshToken,
-            'user' => $user,
-            'role' => $role ? [
-                'id' => $role->id,
-                'name' => $role->name,
-                'slug' => $role->slug
-            ] : null
-        ]);
-
-    } catch (\Exception $e) {
-        Log::error('Customer registration error: ' . $e->getMessage());
-
-        return response()->json([
-            'status' => false,
-            'message' => 'Something went wrong. Please try again later.'
-        ], 500);
     }
-}
 
     // ============ DISTRIBUTOR REGISTRATION (Multi-step) ============
     /**
@@ -1887,15 +1599,306 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
-
     public function sendVerificationOtp(Request $request)
-    {
+{
+    try {
+
+        $validator = Validator::make($request->all(), [
+            'type' => 'required|in:phone,email',
+            'phone' => 'required_if:type,phone|min:10|max:15',
+            'email' => 'required_if:type,email|email',
+            'temp_token' => 'nullable|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors()
+            ], 422);
+        }
+
+        // Try to find user by temp_token first
+        $userByToken = null;
+        if ($request->filled('temp_token')) {
+            $userByToken = User::where('temp_token', $request->temp_token)
+                ->where('is_registered', 0)
+                ->first();
+        }
+
+        // ========== STATIC OTP MAPPING ==========
+        $staticOtps = app()->environment('testing') ? [
+            '+919980980980'           => '111111',   // Customer phone
+            '+918800880088'           => '222222',   // Distributor phone
+            'qatest02md@gmail.com'    => '333333',   // Distributor email
+        ] : [];
+        // ========================================
+
+        // For phone OTP
+        if ($request->type === 'phone') {
+            // Check if phone exists and is registered as customer
+            $user = User::where('phone', $request->phone)
+                ->where('account_type', 'customer')
+                ->first();
+
+            if ($user && $user->is_registered == 1) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'This phone number is already registered as a customer.'
+                ], 422);
+            }
+
+            // Check if phone exists with any other role (admin, vendor, etc.)
+            $userOtherRole = User::where('phone', $request->phone)
+                ->where('account_type', '!=', 'customer')
+                ->where('is_registered', 1)
+                ->first();
+
+            if ($userOtherRole) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'This phone number is already registered with a different account type.'
+                ], 422);
+            }
+
+            // Generate OTP (static or random)
+            if (array_key_exists($request->phone, $staticOtps)) {
+                $otp = $staticOtps[$request->phone];
+            } else {
+                $otp = random_int(100000, 999999);
+            }
+
+            // Case 1: User exists with this phone
+            if ($user) {
+                $user->update([
+                    'otp' => $otp,
+                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'phone_verified' => 0,
+                ]);
+                $foundUser = $user;
+            }
+            // Case 2: User exists with temp_token
+            elseif ($userByToken) {
+                $userByToken->update([
+                    'phone' => $request->phone,
+                    'otp' => $otp,
+                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'phone_verified' => 0,
+                ]);
+                $foundUser = $userByToken;
+            }
+            // Case 3: Check if phone exists in any unregistered user with email
+            else {
+                $existingUser = User::where(function ($query) use ($request) {
+                    $query->where('email', $request->email)
+                        ->orWhere('phone', $request->phone);
+                })->where('is_registered', 0)->first();
+
+                if ($existingUser) {
+                    $existingUser->update([
+                        'phone' => $request->phone,
+                        'otp' => $otp,
+                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'phone_verified' => 0,
+                    ]);
+                    $foundUser = $existingUser;
+                }
+                // Case 4: Create new user
+                else {
+                    $foundUser = User::create([
+                        'phone' => $request->phone,
+                        'otp' => $otp,
+                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'is_registered' => 0,
+                        'registration_step' => 0,
+                        'account_type' => 'customer',
+                        'temp_token' => Str::random(60),
+                    ]);
+                }
+            }
+
+            if (empty($foundUser->temp_token)) {
+                $foundUser->update([
+                    'temp_token' => Str::random(60)
+                ]);
+                $foundUser->refresh();
+            }
+
+            // Send SMS OTP
+            $this->deliverRegistrationSms($foundUser->phone, $otp);
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Phone OTP sent successfully',
+                'phone' => $foundUser->phone,
+                ...(app()->environment('testing') ? ['otp' => $otp] : []),
+                'expires_in' => 10,
+                'temp_token' => $foundUser->temp_token,
+            ]);
+        }
+
+        // ============================================================
+        // For email OTP  ← FIXED BRANCH
+        // ============================================================
+
+        // Check if email exists and is registered as customer
+        $user = User::where('email', $request->email)
+            ->where('account_type', 'customer')
+            ->first();
+
+        if ($user && $user->is_registered == 1) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This email is already registered as a customer.'
+            ], 422);
+        }
+
+        // Check if email exists with any other role (admin, vendor, etc.)
+        $userOtherRole = User::where('email', $request->email)
+            ->where('account_type', '!=', 'customer')
+            ->where('is_registered', 1)
+            ->first();
+
+        if ($userOtherRole) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This email is already registered with a different account type.'
+            ], 422);
+        }
+
+        // Generate OTP (static or random) for email
+        if (array_key_exists($request->email, $staticOtps)) {
+            $emailOtp = $staticOtps[$request->email];
+        } else {
+            $emailOtp = random_int(100000, 999999);
+        }
+
+        // Case 1: User exists with this email
+        if ($user) {
+            $user->update([
+                'email_otp' => $emailOtp,
+                'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+            ]);
+            $foundUser = $user;
+        }
+        // Case 2: User exists with temp_token
+        elseif ($userByToken) {
+            $userByToken->update([
+                'email' => $request->email,
+                'email_otp' => $emailOtp,
+                'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+            ]);
+            $foundUser = $userByToken;
+        }
+        // Case 3: Check if email or phone exists in any unregistered user
+        else {
+            $existingUser = User::where(function ($query) use ($request) {
+                $query->where('email', $request->email)
+                    ->orWhere('phone', $request->phone);
+            })->where('is_registered', 0)->first();
+
+            if ($existingUser) {
+                $existingUser->update([
+                    'email' => $request->email,
+                    'email_otp' => $emailOtp,
+                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                ]);
+                $foundUser = $existingUser;
+            }
+            // Case 4: Create new user
+            else {
+                $foundUser = User::create([
+                    'email' => $request->email,
+                    'email_otp' => $emailOtp,
+                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'is_registered' => 0,
+                    'registration_step' => 0,
+                    'account_type' => 'customer',
+                    'temp_token' => Str::random(60),
+                ]);
+            }
+        }
+
+        if (empty($foundUser->temp_token)) {
+            $foundUser->update([
+                'temp_token' => Str::random(60)
+            ]);
+            $foundUser->refresh();
+        }
+
+        // ============================================================
+        // Send email OTP
+        // ============================================================
+        // Changes vs original:
+        //   1. Removed `!app()->environment('testing')` guard
+        //      (testing env relies on MAIL_MAILER config; static OTP
+        //      is still returned in the response for test assertions).
+        //   2. Wrapped in try/catch — mail errors are logged with full
+        //      context (mailer, from, host, port) so you can diagnose.
+        //   3. Response shape is unchanged.
+        // ============================================================
+
+        $mailFailed = false;
+
+        try {
+            Log::info('Email OTP: attempting send', [
+                'user_id'      => $foundUser->id,
+                'email'        => $foundUser->email,
+                'mailer'       => config('mail.default'),
+                'from_address' => config('mail.from.address'),
+                'host'         => config('mail.mailers.smtp.host'),
+                'port'         => config('mail.mailers.smtp.port'),
+                'encryption'   => config('mail.mailers.smtp.encryption'),
+            ]);
+
+            Mail::raw(
+                'Your IndieKonnect verification code is ' . $emailOtp,
+                function ($message) use ($foundUser) {
+                    $message->to($foundUser->email)
+                        ->subject('Email verification OTP');
+                }
+            );
+
+            Log::info('Email OTP: sent OK', [
+                'user_id' => $foundUser->id,
+                'email'   => $foundUser->email,
+            ]);
+        } catch (\Throwable $mailEx) {
+            $mailFailed = true;
+
+            Log::error('Email OTP: send FAILED', [
+                'user_id' => $foundUser->id,
+                'email'   => $foundUser->email,
+                'mailer'  => config('mail.default'),
+                'error'   => $mailEx->getMessage(),
+                'trace'   => $mailEx->getTraceAsString(),
+            ]);
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => $mailFailed
+                ? 'OTP generated but email delivery failed. Please contact support.'
+                : 'Email OTP sent successfully',
+            'email' => $foundUser->email,
+            ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
+            'expires_in' => 10,
+            'temp_token' => $foundUser->temp_token,
+        ]);
+
+    } catch (\Exception $e) {
+        Log::error('Send verification OTP error: ' . $e->getMessage(), [
+            'type'      => $request->type,
+            'email'     => $request->email,
+            'phone'     => $request->phone,
+            'exception' => $e,
+        ]);
+
         return response()->json([
             'status' => false,
-            'message' => 'New registration is temporarily unavailable. Please try again later.',
-            'registration_disabled' => true,
-        ], 403);
+            'message' => $e->getMessage()
+        ], 500);
     }
+}
 
     // public function sendVerificationOtp(Request $request)
     // {
@@ -2476,128 +2479,115 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
-    // public function distributorStep1Personal(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone' => 'required|min:10|max:15',
-    //             'email' => [
-    //                 'required',
-    //                 'email',
-    //                 Rule::unique('users', 'email')->where(function ($query) {
-    //                     return $query->where('is_registered', 1);
-    //                 })
-    //             ],
-    //             'full_name' => 'required|string|max:255',
-
-    //             'account_type' => 'nullable',
-    //             'country' => 'nullable|string|max:255',
-    //             'password' => 'nullable|string|min:8',
-    //             'date_of_birth' => 'required|date|before:-18 years',
-    //             'terms_condition' => 'required|in:0,1',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors()
-    //             ], 422);
-    //         }
-
-    //         // Find user by phone
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         if (!$user) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'User not found. Please verify your phone first.'
-    //             ], 422);
-    //         }
-
-    //         // Check if phone is verified
-    //         if (!$user->phone_verified) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Please verify your phone number first.'
-    //             ], 422);
-    //         }
-
-    //         // Check if email is verified
-    //         if (!$user->email_verified_at) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Please verify your email first.'
-    //             ], 422);
-    //         }
-
-    //         // Check if email is already used by another registered user
-    //         $existingEmail = User::where('email', $request->email)
-    //             ->where('is_registered', 1)
-    //             ->where('id', '!=', $user->id)
-    //             ->first();
-
-    //         if ($existingEmail) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'This email is already registered with another account.'
-    //             ], 422);
-    //         }
-
-    //         // Update user with personal information
-    //         $user->update([
-    //             'full_name' => $request->full_name,
-    //             'email' => $request->email,
-    //             'country' => $request->country,
-
-    //             'account_type' => 'distributor',
-    //             'terms_condition' => $request->terms_condition,
-    //             'date_of_birth' => $request->date_of_birth,
-    //             'password' => $request->filled('password')
-    //                 ? Hash::make($request->password)
-    //                 : $user->password,
-    //             'is_registered' => 0,
-    //             'registration_step' => max($user->registration_step ?? 0, 1),
-    //         ]);
-
-    //         // Create distributor profile if not exists
-    //         $businessProfile = DistributorProfile::where('user_id', $user->id)->first();
-    //         if (!$businessProfile) {
-    //             $businessProfile = DistributorProfile::create([
-    //                 'user_id' => $user->id,
-    //                 'kyc_status' => 'pending',
-
-    //             ]);
-    //         }
-
-    //         // return response()->json([
-    //         //     'status' => true,
-    //         //     'message' => 'Personal information saved successfully',
-    //         //     'step' => 1,
-    //         //     'next_step' => 2,
-    //         //     'user' => $user,
-    //         //     'phone_verified' => true,
-    //         //     'email_verified' => true,
-    //         // ]);
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'New registration is temporarily unavailable. Please try again later.',
-    //             'registration_disabled' => true,
-    //         ], 403);
-    //     } catch (\Exception $e) {
-    //         Log::error('Distributor step 1 error: ' . $e->getMessage());
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
     public function distributorStep1Personal(Request $request)
     {
-        return response()->json([
-            'status' => false,
-            'message' => 'New registration is temporarily unavailable. Please try again later.',
-            'registration_disabled' => true,
-        ], 403);
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone' => 'required|min:10|max:15',
+                'email' => [
+                    'required',
+                    'email',
+                    Rule::unique('users', 'email')->where(function ($query) {
+                        return $query->where('is_registered', 1);
+                    })
+                ],
+                'full_name' => 'required|string|max:255',
+
+                'account_type' => 'nullable',
+                'country' => 'nullable|string|max:255',
+                'password' => 'nullable|string|min:8',
+                'date_of_birth' => 'required|date|before:-18 years',
+                'terms_condition' => 'required|in:0,1',
+            ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors()
+                ], 422);
+            }
+
+            // Find user by phone
+            $user = User::where('phone', $request->phone)->first();
+
+            if (!$user) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'User not found. Please verify your phone first.'
+                ], 422);
+            }
+
+            // Check if phone is verified
+            if (!$user->phone_verified) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please verify your phone number first.'
+                ], 422);
+            }
+
+            // Check if email is verified
+            if (!$user->email_verified_at) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please verify your email first.'
+                ], 422);
+            }
+
+            // Check if email is already used by another registered user
+            $existingEmail = User::where('email', $request->email)
+                ->where('is_registered', 1)
+                ->where('id', '!=', $user->id)
+                ->first();
+
+            if ($existingEmail) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'This email is already registered with another account.'
+                ], 422);
+            }
+
+            // Update user with personal information
+            $user->update([
+                'full_name' => $request->full_name,
+                'email' => $request->email,
+                'country' => $request->country,
+
+                'account_type' => 'distributor',
+                'terms_condition' => $request->terms_condition,
+                'date_of_birth' => $request->date_of_birth,
+                'password' => $request->filled('password')
+                    ? Hash::make($request->password)
+                    : $user->password,
+                'is_registered' => 0,
+                'registration_step' => max($user->registration_step ?? 0, 1),
+            ]);
+
+            // Create distributor profile if not exists
+            $businessProfile = DistributorProfile::where('user_id', $user->id)->first();
+            if (!$businessProfile) {
+                $businessProfile = DistributorProfile::create([
+                    'user_id' => $user->id,
+                    'kyc_status' => 'pending',
+
+                ]);
+            }
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Personal information saved successfully',
+                'step' => 1,
+                'next_step' => 2,
+                'user' => $user,
+                'phone_verified' => true,
+                'email_verified' => true,
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Distributor step 1 error: ' . $e->getMessage());
+            return response()->json([
+                'status' => false,
+                'message' => $e->getMessage()
+            ], 500);
+        }
     }
 
 
@@ -2698,7 +2688,9 @@ class AuthController extends Controller
     //             'phone'         => 'required|min:10|max:15',
     //             'ba_id'         => 'nullable|string|max:50',
     //             'sponsor_id'    => 'required|string|max:50',
-    //             'placement_leg' => 'nullable|in:left,right',
+    //             'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
+    //             'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
+    //             'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
     //         ]);
 
     //         if ($validator->fails()) {
@@ -2717,7 +2709,6 @@ class AuthController extends Controller
     //             ], 422);
     //         }
 
-    //         // Step 1 check
     //         if (!$user->phone_verified || !$user->email_verified_at) {
     //             return response()->json([
     //                 'status'  => false,
@@ -2727,12 +2718,12 @@ class AuthController extends Controller
 
     //         $sponsorId = trim($request->sponsor_id);
 
-    //         // ============ IGNITE: Validate Sponsor ============
     //         try {
-    //             $response = $this->ignite->memberDetails($sponsorId);
+    //             $response = $this->ignite->validateSponsor($sponsorId);
     //         } catch (\Exception $e) {
-    //             Log::error('[Step2-Sponsor] Ignite call failed', [
+    //             Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
     //                 'user_id' => $user->id,
+    //                 'sponsor' => $sponsorId,
     //                 'error'   => $e->getMessage(),
     //             ]);
 
@@ -2742,23 +2733,74 @@ class AuthController extends Controller
     //             ], 503);
     //         }
 
-    //         if ($response['code'] !== 0) {
+    //         if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    //             Log::warning('[Step2-Sponsor] validateSponsor rejected', [
+    //                 'user_id' => $user->id,
+    //                 'sponsor' => $sponsorId,
+    //                 'code'    => $response['code'] ?? null,
+    //                 'msg'     => $response['msg'] ?? null,
+    //             ]);
+
     //             return response()->json([
     //                 'status'  => false,
     //                 'message' => 'Invalid sponsor ID: ' . ($response['msg'] ?? 'Not found'),
+    //                 'code'    => $response['code'] ?? null,
     //             ], 422);
     //         }
 
-    //         $sponsorData = $response['data'];
+    //         $sponsorData = $response['data'] ?? [];
 
-    //         // ============ SAVE ============
-    //         $updateData = [
-    //             'sponsor_id'        => $sponsorId,
-    //             'placement_leg'     => $request->placement_leg,
-    //             'registration_step' => max($user->registration_step ?? 0, 2),
+    //         $preferredId = null;
+    //         $trackingCentre = null;
+
+    //         if (!$request->filled('ba_id')) {
+
+    //             $preferredId = $this->placementMainBaId(
+    //                 $request->preferred_placement_ba_id
+    //             );
+
+    //             $trackingCentre = $request->placement_tracking_centre;
+
+    //             try {
+    //                 $options = $this->getRegistrationPlacementOptions(
+    //                     $sponsorId,
+    //                     $preferredId
+    //                 );
+
+    //                 $selectedTc = collect($options['tracking_centres'])
+    //                     ->firstWhere('value', $trackingCentre);
+
+    //                 $selectedSide = collect(
+    //                     $selectedTc['placement_sides'] ?? []
+    //                 )->firstWhere('value', $request->placement_leg);
+
+    //                 if (!$selectedTc || !$selectedSide) {
+    //                     return response()->json([
+    //                         'status' => false,
+    //                         'message' => 'Invalid placement selection.',
+    //                     ], 422);
+    //                 }
+
+    //             } catch (\Illuminate\Validation\ValidationException $e) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => $e->getMessage(),
+    //                     'errors' => $e->errors(),
+    //                 ], 422);
+    //             }
+    //         }
+
+    //        $updateData = [
+    //             'sponsor_id' => $sponsorId,
+    //             'preferred_placement_ba_id' => $preferredId,
+    //             'placement_tracking_centre' => $trackingCentre,
+    //             'placement_leg' => $request->placement_leg,
+    //             'registration_step' => max(
+    //                 $user->registration_step ?? 0,
+    //                 2
+    //             ),
     //         ];
 
-    //         // If ba_id is provided, save it as distributor_id
     //         if ($request->filled('ba_id')) {
     //             $updateData['distributor_id'] = trim($request->ba_id);
     //         }
@@ -2771,8 +2813,11 @@ class AuthController extends Controller
     //             'step'      => 2,
     //             'next_step' => 3,
     //             'sponsor'   => [
-    //                 'ba_id'     => $sponsorData['ba_id'],
-    //                 'member_id' => $sponsorData['member_id'],
+    //                 'ba_id'      => $sponsorData['ba_id']      ?? $sponsorId,
+    //                 'member_id'  => $sponsorData['member_id']  ?? null,
+    //                 'full_name'  => $sponsorData['name']       ?? null,
+    //                 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
+    //                 'plan'       => $sponsorData['plan']       ?? null,
     //             ],
     //             'user' => $user->fresh(),
     //         ]);
@@ -2785,154 +2830,214 @@ class AuthController extends Controller
     //     }
     // }
 
-    public function distributorStep2Sponsor(Request $request)
-    {
+
+public function distributorStep2Sponsor(Request $request)
+{
+    try {
+        $validator = Validator::make($request->all(), [
+            'phone' => 'required|min:10|max:15',
+            'ba_id' => 'nullable|string|max:50',
+            'sponsor_id' => 'required|string|max:50',
+            'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
+            'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
+            'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $user = User::where('phone', $request->phone)->first();
+
+        if (!$user) {
+            return response()->json([
+                'status' => false,
+                'message' => 'User not found.',
+            ], 422);
+        }
+
+        if (!$user->phone_verified || !$user->email_verified_at) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Please complete step 1 first.',
+            ], 422);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Normalize Sponsor ID
+        |--------------------------------------------------------------------------
+        */
+
+        $sponsorId = $this->placementMainBaId(
+            $request->sponsor_id
+        );
+
+        $sponsorValidationId = preg_replace(
+            '/-001$/',
+            '',
+            $sponsorId
+        );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate Sponsor
+        |--------------------------------------------------------------------------
+        */
+
         try {
-            $validator = Validator::make($request->all(), [
-                'phone'         => 'required|min:10|max:15',
-                'ba_id'         => 'nullable|string|max:50',
-                'sponsor_id'    => 'required|string|max:50',
-                'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
-                'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
-                'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
+            $response = $this->ignite->validateSponsor(
+                $sponsorValidationId
+            );
+        } catch (\Exception $e) {
+            Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
+                'user_id' => $user->id,
+                'sponsor' => $sponsorId,
+                'validation_id' => $sponsorValidationId,
+                'error' => $e->getMessage(),
             ]);
 
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
-            }
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to validate sponsor right now. Please try again.',
+            ], 503);
+        }
 
-            $user = User::where('phone', $request->phone)->first();
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
+            Log::warning('[Step2-Sponsor] validateSponsor rejected', [
+                'user_id' => $user->id,
+                'sponsor' => $sponsorId,
+                'validation_id' => $sponsorValidationId,
+                'code' => $response['code'] ?? null,
+                'msg' => $response['msg']
+                    ?? $response['message']
+                    ?? null,
+            ]);
 
-            if (!$user) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'User not found.'
-                ], 422);
-            }
+            return response()->json([
+                'status' => false,
+                'message' => 'Invalid sponsor ID: ' . (
+                    $response['msg']
+                    ?? $response['message']
+                    ?? 'Not found'
+                ),
+                'code' => $response['code'] ?? null,
+            ], 422);
+        }
 
-            if (!$user->phone_verified || !$user->email_verified_at) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Please complete step 1 first.'
-                ], 422);
-            }
+        $sponsorData = $response['data'] ?? [];
 
-            $sponsorId = trim($request->sponsor_id);
+        $preferredId = null;
+        $trackingCentre = null;
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate Placement for New Distributor
+        |--------------------------------------------------------------------------
+        */
+
+        if (!$request->filled('ba_id')) {
+
+            $preferredId = $this->placementMainBaId(
+                $request->preferred_placement_ba_id
+            );
+
+            $trackingCentre = (string) $request->placement_tracking_centre;
 
             try {
-                $response = $this->ignite->validateSponsor($sponsorId);
-            } catch (\Exception $e) {
-                Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
-                    'user_id' => $user->id,
-                    'sponsor' => $sponsorId,
-                    'error'   => $e->getMessage(),
-                ]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Unable to validate sponsor right now. Please try again.',
-                ], 503);
-            }
-
-            if (($response['code'] ?? null) !== ResultCode::OK->value) {
-                Log::warning('[Step2-Sponsor] validateSponsor rejected', [
-                    'user_id' => $user->id,
-                    'sponsor' => $sponsorId,
-                    'code'    => $response['code'] ?? null,
-                    'msg'     => $response['msg'] ?? null,
-                ]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Invalid sponsor ID: ' . ($response['msg'] ?? 'Not found'),
-                    'code'    => $response['code'] ?? null,
-                ], 422);
-            }
-
-            $sponsorData = $response['data'] ?? [];
-
-            $preferredId = null;
-            $trackingCentre = null;
-
-            if (!$request->filled('ba_id')) {
-
-                $preferredId = $this->placementMainBaId(
-                    $request->preferred_placement_ba_id
+                $options = $this->getRegistrationPlacementOptions(
+                    $sponsorId,
+                    $preferredId
                 );
 
-                $trackingCentre = $request->placement_tracking_centre;
+                $selectedTc = collect(
+                    $options['tracking_centres'] ?? []
+                )->firstWhere('value', $trackingCentre);
 
-                try {
-                    $options = $this->getRegistrationPlacementOptions(
-                        $sponsorId,
-                        $preferredId
-                    );
+                $selectedSide = collect(
+                    $selectedTc['placement_sides'] ?? []
+                )->firstWhere(
+                    'value',
+                    $request->placement_leg
+                );
 
-                    $selectedTc = collect($options['tracking_centres'])
-                        ->firstWhere('value', $trackingCentre);
-
-                    $selectedSide = collect(
-                        $selectedTc['placement_sides'] ?? []
-                    )->firstWhere('value', $request->placement_leg);
-
-                    if (!$selectedTc || !$selectedSide) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => 'Invalid placement selection.',
-                        ], 422);
-                    }
-
-                } catch (\Illuminate\Validation\ValidationException $e) {
+                if (!$selectedTc || !$selectedSide) {
                     return response()->json([
                         'status' => false,
-                        'message' => $e->getMessage(),
-                        'errors' => $e->errors(),
+                        'message' => 'Invalid placement selection.',
                     ], 422);
                 }
+
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                return response()->json([
+                    'status' => false,
+                    'message' => $e->getMessage(),
+                    'errors' => $e->errors(),
+                ], 422);
             }
-
-           $updateData = [
-                'sponsor_id' => $sponsorId,
-                'preferred_placement_ba_id' => $preferredId,
-                'placement_tracking_centre' => $trackingCentre,
-                'placement_leg' => $request->placement_leg,
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    2
-                ),
-            ];
-
-            if ($request->filled('ba_id')) {
-                $updateData['distributor_id'] = trim($request->ba_id);
-            }
-
-            $user->update($updateData);
-
-            return response()->json([
-                'status'    => true,
-                'message'   => 'Sponsor validated and saved.',
-                'step'      => 2,
-                'next_step' => 3,
-                'sponsor'   => [
-                    'ba_id'      => $sponsorData['ba_id']      ?? $sponsorId,
-                    'member_id'  => $sponsorData['member_id']  ?? null,
-                    'full_name'  => $sponsorData['name']       ?? null,
-                    'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
-                    'plan'       => $sponsorData['plan']       ?? null,
-                ],
-                'user' => $user->fresh(),
-            ]);
-        } catch (\Exception $e) {
-            Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
-            return response()->json([
-                'status'  => false,
-                'message' => 'Something went wrong. Please try again.'
-            ], 500);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Save Registration Step 2
+        |--------------------------------------------------------------------------
+        */
+
+        $updateData = [
+            'sponsor_id' => $sponsorId,
+            'preferred_placement_ba_id' => $preferredId,
+            'placement_tracking_centre' => $trackingCentre,
+            'placement_leg' => $request->placement_leg,
+            'registration_step' => max(
+                $user->registration_step ?? 0,
+                2
+            ),
+        ];
+
+        if ($request->filled('ba_id')) {
+            $updateData['distributor_id'] = trim(
+                $request->ba_id
+            );
+        }
+
+        $user->update($updateData);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Final Response
+        |--------------------------------------------------------------------------
+        */
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Sponsor validated and saved.',
+            'step' => 2,
+            'next_step' => 3,
+            'sponsor' => [
+                'ba_id' => $sponsorData['ba_id'] ?? $sponsorId,
+                'member_id' => $sponsorData['member_id'] ?? null,
+                'full_name' => $sponsorData['name'] ?? null,
+                'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
+                'plan' => $sponsorData['plan'] ?? null,
+            ],
+            'user' => $user->fresh(),
+        ]);
+
+    } catch (\Exception $e) {
+        Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
+
+        return response()->json([
+            'status' => false,
+            'message' => 'Something went wrong. Please try again.',
+        ], 500);
     }
+}
 
     /**
      * DISTRIBUTOR: Step 3 - Aadhaar Verification
@@ -4098,9 +4203,22 @@ class AuthController extends Controller
                         ], 422);
                     }
 
+                    // $igniteResponse = $this->ignite->registerMember(
+                    //     partnerMemberRef: $partnerRef,
+                    //     sponsorBaId: $user->sponsor_id,
+                    //     fullname: $user->full_name,
+                    //     placementParent: (int) $selectedSide['placement_member_id'],
+                    //     side: (int) $selectedSide['side'],
+                    // );
+                    $sponsorBaId = preg_replace(
+                        '/(?:-\d{3,})+$/',
+                        '',
+                        strtoupper(trim($user->sponsor_id))
+                    );
+
                     $igniteResponse = $this->ignite->registerMember(
                         partnerMemberRef: $partnerRef,
-                        sponsorBaId: $user->sponsor_id,
+                        sponsorBaId: $sponsorBaId,
                         fullname: $user->full_name,
                         placementParent: (int) $selectedSide['placement_member_id'],
                         side: (int) $selectedSide['side'],
@@ -5196,13 +5314,11 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
-
     public function profile()
     {
         try {
 
-            //$user = Auth::user();
-            $user = Auth::guard('sanctum')->user();
+            $user = Auth::user();
 
             if (!$user) {
                 return response()->json([
@@ -5325,8 +5441,7 @@ class AuthController extends Controller
 
             if ($user->account_type === 'distributor') {
                 $extra['distributor_link'] =
-                    //'https://www.markupdesigns.net/indikonnect/distributor/'
-                    'https://www.indikonnect.com/distributor/'
+                    'https://www.markupdesigns.net/indikonnect/distributor/'
                     . $user->distributor_id;
             }
 
@@ -5367,8 +5482,7 @@ class AuthController extends Controller
         } catch (\Exception $e) {
 
             Log::error('Profile API failed.', [
-                //'user_id' => Auth::id(),
-                'user_id' => Auth::guard('sanctum')->id(),
+                'user_id' => Auth::id(),
                 'error'   => $e->getMessage(),
             ]);
 
@@ -6243,21 +6357,324 @@ class AuthController extends Controller
         return preg_replace('/(?:-\d{3,})+$/', '', $baId) . '-001';
     }
 
-    private function getRegistrationPlacementOptions(
-    string $sponsorId,
-    string $preferredId
-    ): array {
-        $sponsorResponse = $this->ignite->validateSponsor($sponsorId);
+    // private function getPlacementMemberDetails(string $baId): array
+    // {
+    //     $baId = strtoupper(trim($baId));
 
-        if (($sponsorResponse['code'] ?? null) !== ResultCode::OK->value) {
+    //     // Add default TC suffix if missing.
+    //     if (!preg_match('/-\d{3,}$/', $baId)) {
+    //         $baId .= '-001';
+    //     }
+
+    //     // First try with tracking centre suffix.
+    //     $response = $this->ignite->memberDetails($baId);
+
+    //     Log::info('[Ignite] Member details validation', [
+    //         'ba_id' => $baId,
+    //         'code' => $response['code'] ?? null,
+    //         'message' => $response['message'] ?? null,
+    //     ]);
+
+    //     if (
+    //         (string) ($response['code'] ?? '') ===
+    //         (string) ResultCode::OK->value
+    //         && !empty($response['data']['member_id'])
+    //     ) {
+    //         return $response;
+    //     }
+
+    //     // Only TC-001 can be retried using the base BA ID.
+    //     if (str_ends_with($baId, '-001')) {
+
+    //         $baseBaId = preg_replace('/-001$/', '', $baId);
+
+    //         $fallback = $this->ignite->memberDetails($baseBaId);
+
+    //         Log::info('[Ignite] Member details fallback', [
+    //             'ba_id' => $baseBaId,
+    //             'code' => $fallback['code'] ?? null,
+    //             'message' => $fallback['message'] ?? null,
+    //         ]);
+
+    //         $returnedBaId = strtoupper(trim(
+    //             (string) data_get($fallback, 'data.ba_id', '')
+    //         ));
+
+    //         if (
+    //             (string) ($fallback['code'] ?? '') ===
+    //             (string) ResultCode::OK->value
+    //             && !empty($fallback['data']['member_id'])
+    //             && $returnedBaId === $baId
+    //         ) {
+    //             return $fallback;
+    //         }
+    //     }
+
+    //     return $response;
+    // }
+
+
+private function getPlacementMemberDetails(string $baId): array
+{
+    $baId = strtoupper(trim($baId));
+
+    /*
+    |--------------------------------------------------------------------------
+    | Normalize Tracking Centre ID
+    |--------------------------------------------------------------------------
+    */
+
+    if (!preg_match('/-\d{3,}$/', $baId)) {
+        $baId .= '-001';
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | First Attempt: With TC Suffix
+    |--------------------------------------------------------------------------
+    */
+
+    $response = $this->ignite->memberDetails($baId);
+
+    Log::info('[Ignite] Member details validation', [
+        'ba_id' => $baId,
+        'code' => $response['code'] ?? null,
+        'message' => $response['msg']
+            ?? $response['message']
+            ?? null,
+    ]);
+
+    if (
+        (string) ($response['code'] ?? '') ===
+        (string) ResultCode::OK->value
+        && !empty($response['data']['member_id'])
+    ) {
+        return $response;
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Second Attempt: Without TC-001 Suffix
+    |--------------------------------------------------------------------------
+    | Fallback is applicable only for the primary tracking centre.
+    |--------------------------------------------------------------------------
+    */
+
+    if (str_ends_with($baId, '-001')) {
+
+        $baseBaId = preg_replace('/-001$/', '', $baId);
+
+        $fallback = $this->ignite->memberDetails(
+            $baseBaId
+        );
+
+        $returnedBaId = strtoupper(trim(
+            (string) data_get($fallback, 'data.ba_id', '')
+        ));
+
+        Log::info('[Ignite] Member details fallback', [
+            'requested_ba_id' => $baseBaId,
+            'returned_ba_id' => $returnedBaId,
+            'code' => $fallback['code'] ?? null,
+            'message' => $fallback['msg']
+                ?? $fallback['message']
+                ?? null,
+            'member_id' => data_get($fallback, 'data.member_id'),
+        ]);
+
+        if (
+            (string) ($fallback['code'] ?? '') ===
+            (string) ResultCode::OK->value
+            && !empty($fallback['data']['member_id'])
+            && in_array(
+                $returnedBaId,
+                [$baId, $baseBaId],
+                true
+            )
+        ) {
+            return $fallback;
+        }
+    }
+
+    return $response;
+}
+
+
+    // private function getRegistrationPlacementOptions(
+    // string $sponsorId,
+    // string $preferredId
+    // ): array {
+    //     //$sponsorResponse = $this->ignite->validateSponsor($sponsorId);
+    //     $sponsorValidationId = preg_replace(
+    //         '/(?:-\d{3,})+$/',
+    //         '',
+    //         strtoupper(trim($sponsorId))
+    //     );
+        
+    //     $sponsorResponse = $this->ignite->validateSponsor(
+    //         $sponsorValidationId
+    //     );
+
+    //     if (($sponsorResponse['code'] ?? null) !== ResultCode::OK->value) {
+    //         throw \Illuminate\Validation\ValidationException::withMessages([
+    //             'sponsor_id' => 'Unable to validate sponsor ID.',
+    //         ]);
+    //     }
+
+    //     $preferredResponse = $this->ignite->memberDetails($preferredId);
+
+    //     if (($preferredResponse['code'] ?? null) !== ResultCode::OK->value) {
+    //         throw \Illuminate\Validation\ValidationException::withMessages([
+    //             'preferred_placement_ba_id' =>
+    //                 'Unable to verify preferred distributor.',
+    //         ]);
+    //     }
+
+    //     $preferredMember = $preferredResponse['data'] ?? [];
+
+    //     // Verify preferred distributor within sponsor's binary tree.
+    //     if ($preferredId !== $sponsorId) {
+    //         $treeResponse = $this->ignite->binaryTree($sponsorId, 5);
+
+    //         if (($treeResponse['code'] ?? null) !== ResultCode::OK->value) {
+    //             throw \Illuminate\Validation\ValidationException::withMessages([
+    //                 'sponsor_id' => 'Unable to verify sponsor network.',
+    //             ]);
+    //         }
+
+    //         $isEligible = collect(
+    //             $treeResponse['data']['rows'] ?? []
+    //         )->contains(function ($row) use ($preferredMember) {
+    //             return !empty($preferredMember['member_id'])
+    //                 && (int) ($row['member_id'] ?? 0)
+    //                     === (int) $preferredMember['member_id'];
+    //         });
+
+    //         if (!$isEligible) {
+    //             throw \Illuminate\Validation\ValidationException::withMessages([
+    //                 'preferred_placement_ba_id' =>
+    //                     'Distributor could not be verified within the sponsor network.',
+    //             ]);
+    //         }
+    //     }
+
+    //     $baseBaId = preg_replace('/-001$/', '', $preferredId);
+
+    //     $trackingCentres = [];
+
+    //     foreach (['001', '002', '003'] as $tc) {
+    //         $tcBaId = $baseBaId . '-' . $tc;
+
+    //         $response = $tc === '001'
+    //             ? $preferredResponse
+    //             : $this->ignite->memberDetails($tcBaId);
+
+    //         if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    //             continue;
+    //         }
+
+    //         $member = $response['data'] ?? [];
+
+    //         if (empty($member['member_id'])) {
+    //             continue;
+    //         }
+
+    //         $trackingCentres[] = [
+    //             'label' => 'TC-' . $tc,
+    //             'value' => $tc,
+    //             'ba_id' => $tcBaId,
+
+    //             'placement_sides' => [
+    //                 [
+    //                     'label' => 'Left',
+    //                     'value' => 'left',
+    //                     'side' => 1,
+    //                     'placement_member_id' =>
+    //                         (int) ($member['far_left_id']
+    //                             ?? $member['member_id']),
+    //                 ],
+    //                 [
+    //                     'label' => 'Right',
+    //                     'value' => 'right',
+    //                     'side' => 2,
+    //                     'placement_member_id' =>
+    //                         (int) ($member['far_right_id']
+    //                             ?? $member['member_id']),
+    //                 ],
+    //             ],
+    //         ];
+    //     }
+
+    //     $distributor = User::where(
+    //         'distributor_id',
+    //         $preferredId
+    //     )->first();
+
+    //     $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
+
+    //     $distributorName = $preferredId === $sponsorId
+    //         ? $sponsorName
+    //         : ($preferredMember['fullname_masked'] ?? $distributor?->full_name);
+
+    //     return [
+    //         'sponsor_id' => $sponsorId,
+    //         'preferred_placement_ba_id' => $preferredId,
+    //         'fullname_masked' => $sponsorName,
+    //         'distributor_name' => $distributorName,
+    //         'tracking_centres' => $trackingCentres,
+    //     ];
+    // }
+
+
+    private function getRegistrationPlacementOptions(
+        string $sponsorId,
+        string $preferredId
+    ): array {
+
+        // Normalize both IDs for internal placement.
+        $sponsorId = $this->placementMainBaId($sponsorId);
+        $preferredId = $this->placementMainBaId($preferredId);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate Sponsor Without TC Suffix
+        |--------------------------------------------------------------------------
+        */
+
+        $sponsorValidationId = preg_replace(
+            '/-001$/',
+            '',
+            $sponsorId
+        );
+
+        $sponsorResponse = $this->ignite->validateSponsor(
+            $sponsorValidationId
+        );
+
+        if (
+            (string) ($sponsorResponse['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'sponsor_id' => 'Unable to validate sponsor ID.',
             ]);
         }
 
-        $preferredResponse = $this->ignite->memberDetails($preferredId);
+        /*
+        |--------------------------------------------------------------------------
+        | Verify Preferred Distributor
+        |--------------------------------------------------------------------------
+        */
 
-        if (($preferredResponse['code'] ?? null) !== ResultCode::OK->value) {
+        $preferredResponse = $this->getPlacementMemberDetails(
+            $preferredId
+        );
+
+        if (
+            (string) ($preferredResponse['code'] ?? '') !==
+            (string) ResultCode::OK->value
+            || empty($preferredResponse['data']['member_id'])
+        ) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'preferred_placement_ba_id' =>
                     'Unable to verify preferred distributor.',
@@ -6266,19 +6683,33 @@ class AuthController extends Controller
 
         $preferredMember = $preferredResponse['data'] ?? [];
 
-        // Verify preferred distributor within sponsor's binary tree.
-        if ($preferredId !== $sponsorId) {
-            $treeResponse = $this->ignite->binaryTree($sponsorId, 5);
+        /*
+        |--------------------------------------------------------------------------
+        | Verify Preferred Distributor Within Sponsor Network
+        |--------------------------------------------------------------------------
+        */
 
-            if (($treeResponse['code'] ?? null) !== ResultCode::OK->value) {
+        if ($preferredId !== $sponsorId) {
+
+            $treeResponse = $this->ignite->binaryTree(
+                $sponsorId,
+                5
+            );
+
+            if (
+                (string) ($treeResponse['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
-                    'sponsor_id' => 'Unable to verify sponsor network.',
+                    'sponsor_id' =>
+                        'Unable to verify sponsor network.',
                 ]);
             }
 
             $isEligible = collect(
                 $treeResponse['data']['rows'] ?? []
             )->contains(function ($row) use ($preferredMember) {
+
                 return !empty($preferredMember['member_id'])
                     && (int) ($row['member_id'] ?? 0)
                         === (int) $preferredMember['member_id'];
@@ -6292,18 +6723,28 @@ class AuthController extends Controller
             }
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | Get Available Tracking Centres
+        |--------------------------------------------------------------------------
+        */
+
         $baseBaId = preg_replace('/-001$/', '', $preferredId);
 
         $trackingCentres = [];
 
         foreach (['001', '002', '003'] as $tc) {
+
             $tcBaId = $baseBaId . '-' . $tc;
 
             $response = $tc === '001'
                 ? $preferredResponse
-                : $this->ignite->memberDetails($tcBaId);
+                : $this->getPlacementMemberDetails($tcBaId);
 
-            if (($response['code'] ?? null) !== ResultCode::OK->value) {
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
                 continue;
             }
 
@@ -6324,31 +6765,51 @@ class AuthController extends Controller
                         'value' => 'left',
                         'side' => 1,
                         'placement_member_id' =>
-                            (int) ($member['far_left_id']
-                                ?? $member['member_id']),
+                            (int) (
+                                $member['far_left_id']
+                                ?? $member['member_id']
+                            ),
                     ],
                     [
                         'label' => 'Right',
                         'value' => 'right',
                         'side' => 2,
                         'placement_member_id' =>
-                            (int) ($member['far_right_id']
-                                ?? $member['member_id']),
+                            (int) (
+                                $member['far_right_id']
+                                ?? $member['member_id']
+                            ),
                     ],
                 ],
             ];
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Distributor Information
+        |--------------------------------------------------------------------------
+        */
 
         $distributor = User::where(
             'distributor_id',
             $preferredId
         )->first();
 
-        $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
+        $sponsorName =
+            $sponsorResponse['data']['fullname_masked'] ?? null;
 
         $distributorName = $preferredId === $sponsorId
             ? $sponsorName
-            : ($preferredMember['fullname_masked'] ?? $distributor?->full_name);
+            : (
+                $preferredMember['fullname_masked']
+                ?? $distributor?->full_name
+            );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Final Response
+        |--------------------------------------------------------------------------
+        */
 
         return [
             'sponsor_id' => $sponsorId,
@@ -6358,6 +6819,7 @@ class AuthController extends Controller
             'tracking_centres' => $trackingCentres,
         ];
     }
+
 
     private function deliverRegistrationSms(string $phone, string $otp): void
     {
