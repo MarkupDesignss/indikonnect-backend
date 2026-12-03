@@ -285,8 +285,8 @@ class AuthController extends Controller
 
             // ========== STATIC OTP MAPPING ==========
             $staticOtps = app()->environment('testing') ? [
-                '+919980980980' => '111111',   // Customer
-                '+918800880088' => '222222',   // Distributor (phone)
+                '+919980980980' => '654321',   // Customer
+                '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
 
             // Generate OTP: static if in mapping, else random
@@ -1627,9 +1627,9 @@ class AuthController extends Controller
 
         // ========== STATIC OTP MAPPING ==========
         $staticOtps = app()->environment('testing') ? [
-            '+919980980980'           => '111111',   // Customer phone
-            '+918800880088'           => '222222',   // Distributor phone
-            'qatest02md@gmail.com'    => '333333',   // Distributor email
+            '+919980980980'           => '654321',   // Customer phone
+            '+918800880088'           => '756432',   // Distributor phone
+            'qatest02md@gmail.com'    => '543190',   // Distributor email
         ] : [];
         // ========================================
 
@@ -2057,8 +2057,8 @@ class AuthController extends Controller
 
             // ========== STATIC OTP MAPPING ==========
             $staticOtps = app()->environment('testing') ? [
-                '+919980980980' => '111111',   // Customer
-                '+918800880088' => '222222',   // Distributor (phone)
+                '+919980980980' => '654321',   // Customer
+                '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
 
             if (array_key_exists($request->phone, $staticOtps)) {
