@@ -5318,7 +5318,8 @@ public function distributorStep2Sponsor(Request $request)
     {
         try {
 
-            $user = Auth::user();
+            //$user = Auth::user();
+            $user = auth('sanctum')->user();
 
             if (!$user) {
                 return response()->json([
