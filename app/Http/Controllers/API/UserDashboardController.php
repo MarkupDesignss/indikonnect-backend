@@ -34,34 +34,54 @@ class UserDashboardController extends Controller
         $this->ignite = $ignite;
     }
 
+
     public function getPincode($pincode)
     {
         try {
-
-            if (!preg_match('/^[0-9]{6}$/', $pincode)) {
+            // Validate 6-digit Indian pincode
+            if (!preg_match('/^[1-9][0-9]{5}$/', (string) $pincode)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid pincode.',
+                    [
+                        'Message' => 'Invalid pincode.',
+                        'Status' => 'Error',
+                        'PostOffice' => null,
+                    ]
                 ], 422);
             }
 
-            $response = Http::timeout(15)
+            // Call external postal pincode API
+            $response = Http::acceptJson()
+                ->connectTimeout(5)
+                ->timeout(15)
                 ->get("https://api.postalpincode.in/pincode/{$pincode}");
 
             if (!$response->successful()) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Unable to fetch pincode details.',
+                    [
+                        'Message' => 'Unable to fetch pincode details.',
+                        'Status' => 'Error',
+                        'PostOffice' => null,
+                    ]
                 ], 502);
             }
 
-            return response()->json($response->json());
-        } catch (\Exception $e) {
+            // Return exact original API response
+            return response($response->body(), 200)
+                ->header('Content-Type', 'application/json');
+        } catch (\Throwable $e) {
+
+            Log::error('Pincode API failed', [
+                'pincode' => $pincode,
+                'error' => $e->getMessage(),
+            ]);
 
             return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong.',
-            ], 500);
+                [
+                    'Message' => 'Pincode service temporarily unavailable.',
+                    'Status' => 'Error',
+                    'PostOffice' => null,
+                ]
+            ], 503);
         }
     }
 
