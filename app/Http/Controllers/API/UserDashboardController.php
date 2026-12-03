@@ -35,6 +35,7 @@ class UserDashboardController extends Controller
     }
 
 
+
     public function getPincode($pincode)
     {
         try {
@@ -49,13 +50,42 @@ class UserDashboardController extends Controller
                 ], 422);
             }
 
-            // Call external postal pincode API
-            $response = Http::acceptJson()
-                ->connectTimeout(5)
-                ->timeout(15)
-                ->get("https://api.postalpincode.in/pincode/{$pincode}");
+            $url = "https://api.postalpincode.in/pincode/{$pincode}";
+
+            try {
+                $response = Http::acceptJson()
+                    ->withHeaders([
+                        'User-Agent' => 'Mozilla/5.0',
+                    ])
+                    ->connectTimeout(15)
+                    ->timeout(30)
+                    ->retry(2, 1000)
+                    ->get($url);
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+
+                Log::error('Pincode API Connection Failed', [
+                    'pincode' => $pincode,
+                    'url' => $url,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return response()->json([
+                    [
+                        'Message' => 'Unable to connect to pincode service.',
+                        'Status' => 'Error',
+                        'PostOffice' => null,
+                    ]
+                ], 503);
+            }
 
             if (!$response->successful()) {
+
+                Log::error('Pincode API HTTP Error', [
+                    'pincode' => $pincode,
+                    'status' => $response->status(),
+                    'response' => $response->body(),
+                ]);
+
                 return response()->json([
                     [
                         'Message' => 'Unable to fetch pincode details.',
@@ -72,7 +102,10 @@ class UserDashboardController extends Controller
 
             Log::error('Pincode API failed', [
                 'pincode' => $pincode,
+                'exception' => get_class($e),
                 'error' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
             ]);
 
             return response()->json([
@@ -84,6 +117,7 @@ class UserDashboardController extends Controller
             ], 503);
         }
     }
+
 
     public function verifyEmail(Request $request)
     {
