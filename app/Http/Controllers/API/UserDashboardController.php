@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
+use Illuminate\Support\Facades\Http;
 
 class UserDashboardController extends Controller
 {
@@ -31,6 +32,37 @@ class UserDashboardController extends Controller
     ) {
         $this->distributorService = $distributorService;
         $this->ignite = $ignite;
+    }
+
+    public function getPincode($pincode)
+    {
+        try {
+
+            if (!preg_match('/^[0-9]{6}$/', $pincode)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid pincode.',
+                ], 422);
+            }
+
+            $response = Http::timeout(15)
+                ->get("https://api.postalpincode.in/pincode/{$pincode}");
+
+            if (!$response->successful()) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Unable to fetch pincode details.',
+                ], 502);
+            }
+
+            return response()->json($response->json());
+        } catch (\Exception $e) {
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Something went wrong.',
+            ], 500);
+        }
     }
 
     public function verifyEmail(Request $request)
