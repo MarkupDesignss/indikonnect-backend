@@ -6547,8 +6547,13 @@ class ProductController extends Controller
     public function getProductSections(Request $request)
     {
         //  FIX: Use Auth user's account_type instead of request query
-        $user = $request->user();
-        $userType = ($user && $user->account_type === 'distributor') ? 'distributor' : 'customer';
+        $userId = $request->query('user_id');
+
+        $user = $userId ? User::find($userId) : null;
+
+        $userType = ($user && $user->account_type === 'distributor')
+            ? 'distributor'
+            : 'customer';
 
         // 1. NEW ARRIVALS - Products created within last 30 days
         $newArrivals = Product::with([
