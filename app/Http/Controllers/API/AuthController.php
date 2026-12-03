@@ -6073,62 +6073,161 @@ public function distributorStep2Sponsor(Request $request)
     /**
      * Forgot Password - Send OTP
      */
+    // public function forgotPassword(Request $request)
+    // {
+    //     try {
+    //         $request->validate([
+    //             'email' => 'required|email|max:255'
+    //         ]);
+
+    //         $user = User::where('email', $request->email)->first();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Email not registered'
+    //             ], 422);
+    //         }
+
+    //         if ($user->is_registered == 0) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete your registration first'
+    //             ], 422);
+    //         }
+
+    //         if ($user && $user->account_type == 'customer') {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please enter a valid email address registered with a Distributor account.',
+    //             ], 422);
+    //         }
+
+    //         $otp = random_int(100000, 999999);
+
+    //         $user->update([
+    //             'otp' => $otp,
+    //             'otp_expires_at' => Carbon::now()->addMinutes(10)
+    //         ]);
+
+    //         // Send OTP via email
+    //         // You can use Mail facade or your email service
+    //         // Mail::to($user->email)->send(new OtpMail($otp));
+
+    //         // Or if you want to use Airtel for SMS to the user's phone
+    //         $this->deliverRegistrationSms($user->phone, $otp);
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'OTP sent to your email',
+    //             ...(app()->environment('testing') ? ['otp' => $otp] : []),
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
     public function forgotPassword(Request $request)
-    {
-        try {
-            $request->validate([
-                'email' => 'required|email|max:255'
-            ]);
+{
+    try {
+        $validator = Validator::make($request->all(), [
+            'email' => 'required|email|max:255',
+        ]);
 
-            $user = User::where('email', $request->email)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Email not registered'
-                ], 422);
-            }
-
-            if ($user->is_registered == 0) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete your registration first'
-                ], 422);
-            }
-
-            if ($user && $user->account_type == 'customer') {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please enter a valid email address registered with a Distributor account.',
-                ], 422);
-            }
-
-            $otp = random_int(100000, 999999);
-
-            $user->update([
-                'otp' => $otp,
-                'otp_expires_at' => Carbon::now()->addMinutes(10)
-            ]);
-
-            // Send OTP via email
-            // You can use Mail facade or your email service
-            // Mail::to($user->email)->send(new OtpMail($otp));
-
-            // Or if you want to use Airtel for SMS to the user's phone
-            $this->deliverRegistrationSms($user->phone, $otp);
-
-            return response()->json([
-                'status' => true,
-                'message' => 'OTP sent to your email',
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
-            ]);
-        } catch (\Exception $e) {
+        if ($validator->fails()) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
+                'errors' => $validator->errors(),
+            ], 422);
         }
+
+        $user = User::where('email', $request->email)->first();
+
+        if (!$user) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Email not registered',
+            ], 422);
+        }
+
+        if ($user->is_registered == 0) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Please complete your registration first',
+            ], 422);
+        }
+
+        if ($user->account_type == 'customer') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Please enter a valid email address registered with a Distributor account.',
+            ], 422);
+        }
+
+        // Generate secure OTP
+        $otp = random_int(100000, 999999);
+
+        // Store OTP with expiry
+        $user->update([
+            'otp' => $otp,
+            'otp_expires_at' => now()->addMinutes(10),
+        ]);
+
+        // Send OTP through Mailgun API
+        try {
+            Mail::raw(
+                "Your IndieKonnect password reset OTP is {$otp}. "
+                . "This OTP is valid for 10 minutes. "
+                . "Please do not share this OTP with anyone.",
+                function ($message) use ($user) {
+                    $message->to($user->email)
+                        ->subject('IndieKonnect Password Reset OTP');
+                }
+            );
+
+            Log::info('Password reset OTP accepted by Mailgun', [
+                'user_id' => $user->id,
+                'mailer' => config('mail.default'),
+            ]);
+
+        } catch (\Throwable $mailEx) {
+
+            Log::error('Mailgun password reset OTP failed', [
+                'user_id' => $user->id,
+                'exception' => get_class($mailEx),
+                'code' => $mailEx->getCode(),
+            ]);
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to send OTP. Please try again.',
+            ], 503);
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => 'OTP sent to your email',
+            ...(app()->environment('testing') ? [
+                'otp' => $otp,
+            ] : []),
+        ]);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Forgot password failed', [
+            'exception' => get_class($e),
+            'code' => $e->getCode(),
+        ]);
+
+        return response()->json([
+            'status' => false,
+            'message' => 'Something went wrong. Please try again later.',
+        ], 500);
     }
+}
 
     /**
      * Verify reset password OTP
