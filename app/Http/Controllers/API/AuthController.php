@@ -1380,9 +1380,9 @@ class AuthController extends Controller
 
     //         // ========== STATIC OTP MAPPING ==========
     //         $staticOtps = app()->environment('testing') ? [
-    //             '+919980980980'           => '111111',   // Customer phone
-    //             '+918800880088'           => '222222',   // Distributor phone
-    //             'qatest02md@gmail.com' => '333333',   // Distributor email
+    //             '+919980980980'           => '654321',   // Customer phone
+    //             '+918800880088'           => '756432',   // Distributor phone
+    //             'qatest02md@gmail.com'    => '543190',   // Distributor email
     //         ] : [];
     //         // ========================================
 
@@ -1488,167 +1488,363 @@ class AuthController extends Controller
     //                 'temp_token' => $foundUser->temp_token,
     //             ]);
     //         }
-    //         // For email OTP
+
+    //         // ============================================================
+    //         // For email OTP  ← FIXED BRANCH
+    //         // ============================================================
+
+    //         // Check if email exists and is registered as customer
+    //         $user = User::where('email', $request->email)
+    //             ->where('account_type', 'customer')
+    //             ->first();
+
+    //         if ($user && $user->is_registered == 1) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'This email is already registered as a customer.'
+    //             ], 422);
+    //         }
+
+    //         // Check if email exists with any other role (admin, vendor, etc.)
+    //         $userOtherRole = User::where('email', $request->email)
+    //             ->where('account_type', '!=', 'customer')
+    //             ->where('is_registered', 1)
+    //             ->first();
+
+    //         if ($userOtherRole) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'This email is already registered with a different account type.'
+    //             ], 422);
+    //         }
+
+    //         // Generate OTP (static or random) for email
+    //         if (array_key_exists($request->email, $staticOtps)) {
+    //             $emailOtp = $staticOtps[$request->email];
+    //         } else {
+    //             $emailOtp = random_int(100000, 999999);
+    //         }
+
+    //         // Case 1: User exists with this email
+    //         if ($user) {
+    //             $user->update([
+    //                 'email_otp' => $emailOtp,
+    //                 'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //             ]);
+    //             $foundUser = $user;
+    //         }
+    //         // Case 2: User exists with temp_token
+    //         elseif ($userByToken) {
+    //             $userByToken->update([
+    //                 'email' => $request->email,
+    //                 'email_otp' => $emailOtp,
+    //                 'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //             ]);
+    //             $foundUser = $userByToken;
+    //         }
+    //         // Case 3: Check if email or phone exists in any unregistered user
     //         else {
-    //             // Check if email exists and is registered as customer
-    //             $user = User::where('email', $request->email)
-    //                 ->where('account_type', 'customer')
-    //                 ->first();
+    //             $existingUser = User::where(function ($query) use ($request) {
+    //                 $query->where('email', $request->email)
+    //                     ->orWhere('phone', $request->phone);
+    //             })->where('is_registered', 0)->first();
 
-    //             if ($user && $user->is_registered == 1) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'This email is already registered as a customer.'
-    //                 ], 422);
-    //             }
-
-    //             // Check if email exists with any other role (admin, vendor, etc.)
-    //             $userOtherRole = User::where('email', $request->email)
-    //                 ->where('account_type', '!=', 'customer')
-    //                 ->where('is_registered', 1)
-    //                 ->first();
-
-    //             if ($userOtherRole) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'This email is already registered with a different account type.'
-    //                 ], 422);
-    //             }
-
-    //             // Generate OTP (static or random) for email
-    //             if (array_key_exists($request->email, $staticOtps)) {
-    //                 $emailOtp = $staticOtps[$request->email];
-    //             } else {
-    //                 $emailOtp = random_int(100000, 999999);
-    //             }
-
-    //             // Case 1: User exists with this email
-    //             if ($user) {
-    //                 $user->update([
-    //                     'email_otp' => $emailOtp,
-    //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-    //                 ]);
-    //                 $foundUser = $user;
-    //             }
-    //             // Case 2: User exists with temp_token
-    //             elseif ($userByToken) {
-    //                 $userByToken->update([
+    //             if ($existingUser) {
+    //                 $existingUser->update([
     //                     'email' => $request->email,
     //                     'email_otp' => $emailOtp,
     //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                 ]);
-    //                 $foundUser = $userByToken;
+    //                 $foundUser = $existingUser;
     //             }
-    //             // Case 3: Check if email or phone exists in any unregistered user
+    //             // Case 4: Create new user
     //             else {
-    //                 $existingUser = User::where(function ($query) use ($request) {
-    //                     $query->where('email', $request->email)
-    //                         ->orWhere('phone', $request->phone);
-    //                 })->where('is_registered', 0)->first();
-
-    //                 if ($existingUser) {
-    //                     $existingUser->update([
-    //                         'email' => $request->email,
-    //                         'email_otp' => $emailOtp,
-    //                         'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-    //                     ]);
-    //                     $foundUser = $existingUser;
-    //                 }
-    //                 // Case 4: Create new user
-    //                 else {
-    //                     $foundUser = User::create([
-    //                         'email' => $request->email,
-    //                         'email_otp' => $emailOtp,
-    //                         'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-    //                         'is_registered' => 0,
-    //                         'registration_step' => 0,
-    //                         'account_type' => 'customer',
-    //                         'temp_token' => Str::random(60),
-    //                     ]);
-    //                 }
-    //             }
-
-    //             if (empty($foundUser->temp_token)) {
-    //                 $foundUser->update([
-    //                     'temp_token' => Str::random(60)
+    //                 $foundUser = User::create([
+    //                     'email' => $request->email,
+    //                     'email_otp' => $emailOtp,
+    //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                     'is_registered' => 0,
+    //                     'registration_step' => 0,
+    //                     'account_type' => 'customer',
+    //                     'temp_token' => Str::random(60),
     //                 ]);
-    //                 $foundUser->refresh();
     //             }
+    //         }
 
-    //             // Send email OTP
-    //             if (!app()->environment('testing')) {
-    //                 Mail::raw('Your IndieKonnect verification code is ' . $emailOtp, function ($message) use ($foundUser) {
-    //                     $message->to($foundUser->email)->subject('Email verification OTP');
-    //                 });
-    //             }
+    //         if (empty($foundUser->temp_token)) {
+    //             $foundUser->update([
+    //                 'temp_token' => Str::random(60)
+    //             ]);
+    //             $foundUser->refresh();
+    //         }
 
-    //             return response()->json([
-    //                 'status' => true,
-    //                 'message' => 'Email OTP sent successfully',
-    //                 'email' => $foundUser->email,
-    //                 ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
-    //                 'expires_in' => 10,
-    //                 'temp_token' => $foundUser->temp_token,
+    //         // ============================================================
+    //         // Send email OTP
+    //         // ============================================================
+    //         // Changes vs original:
+    //         //   1. Removed `!app()->environment('testing')` guard
+    //         //      (testing env relies on MAIL_MAILER config; static OTP
+    //         //      is still returned in the response for test assertions).
+    //         //   2. Wrapped in try/catch — mail errors are logged with full
+    //         //      context (mailer, from, host, port) so you can diagnose.
+    //         //   3. Response shape is unchanged.
+    //         // ============================================================
+
+    //         $mailFailed = false;
+
+    //         try {
+    //             Log::info('Email OTP: attempting send', [
+    //                 'user_id'      => $foundUser->id,
+    //                 'email'        => $foundUser->email,
+    //                 'mailer'       => config('mail.default'),
+    //                 'from_address' => config('mail.from.address'),
+    //                 'host'         => config('mail.mailers.smtp.host'),
+    //                 'port'         => config('mail.mailers.smtp.port'),
+    //                 'encryption'   => config('mail.mailers.smtp.encryption'),
+    //             ]);
+
+    //             Mail::raw(
+    //                 'Your IndieKonnect verification code is ' . $emailOtp,
+    //                 function ($message) use ($foundUser) {
+    //                     $message->to($foundUser->email)
+    //                         ->subject('Email verification OTP');
+    //                 }
+    //             );
+
+    //             Log::info('Email OTP: sent OK', [
+    //                 'user_id' => $foundUser->id,
+    //                 'email'   => $foundUser->email,
+    //             ]);
+    //         } catch (\Throwable $mailEx) {
+    //             $mailFailed = true;
+
+    //             Log::error('Email OTP: send FAILED', [
+    //                 'user_id' => $foundUser->id,
+    //                 'email'   => $foundUser->email,
+    //                 'mailer'  => config('mail.default'),
+    //                 'error'   => $mailEx->getMessage(),
+    //                 'trace'   => $mailEx->getTraceAsString(),
     //             ]);
     //         }
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => $mailFailed
+    //                 ? 'OTP generated but email delivery failed. Please contact support.'
+    //                 : 'Email OTP sent successfully',
+    //             'email' => $foundUser->email,
+    //             ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
+    //             'expires_in' => 10,
+    //             'temp_token' => $foundUser->temp_token,
+    //         ]);
+
     //     } catch (\Exception $e) {
-    //         Log::error('Send verification OTP error: ' . $e->getMessage());
+    //         Log::error('Send verification OTP error: ' . $e->getMessage(), [
+    //             'type'      => $request->type,
+    //             'email'     => $request->email,
+    //             'phone'     => $request->phone,
+    //             'exception' => $e,
+    //         ]);
+
     //         return response()->json([
     //             'status' => false,
     //             'message' => $e->getMessage()
     //         ], 500);
     //     }
     // }
+
     public function sendVerificationOtp(Request $request)
-{
-    try {
+    {
+        try {
 
-        $validator = Validator::make($request->all(), [
-            'type' => 'required|in:phone,email',
-            'phone' => 'required_if:type,phone|min:10|max:15',
-            'email' => 'required_if:type,email|email',
-            'temp_token' => 'nullable|string',
-        ]);
+            $validator = Validator::make($request->all(), [
+                'type' => 'required|in:phone,email',
+                'phone' => 'required_if:type,phone|min:10|max:15',
+                'email' => 'required_if:type,email|email',
+                'temp_token' => 'nullable|string',
+            ]);
 
-        if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors()
-            ], 422);
-        }
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors()
+                ], 422);
+            }
 
-        // Try to find user by temp_token first
-        $userByToken = null;
-        if ($request->filled('temp_token')) {
-            $userByToken = User::where('temp_token', $request->temp_token)
-                ->where('is_registered', 0)
-                ->first();
-        }
+            // Try to find user by temp_token first
+            $userByToken = null;
 
-        // ========== STATIC OTP MAPPING ==========
-        $staticOtps = app()->environment('testing') ? [
-            '+919980980980'           => '654321',   // Customer phone
-            '+918800880088'           => '756432',   // Distributor phone
-            'qatest02md@gmail.com'    => '543190',   // Distributor email
-        ] : [];
-        // ========================================
+            if ($request->filled('temp_token')) {
+                $userByToken = User::where('temp_token', $request->temp_token)
+                    ->where('is_registered', 0)
+                    ->first();
+            }
 
-        // For phone OTP
-        if ($request->type === 'phone') {
-            // Check if phone exists and is registered as customer
-            $user = User::where('phone', $request->phone)
+            // ========== STATIC OTP MAPPING ==========
+            $staticOtps = app()->environment('testing') ? [
+                '+919980980980'        => '654321',
+                '+918800880088'        => '756432',
+                'qatest02md@gmail.com' => '543190',
+            ] : [];
+            // ========================================
+
+            /*
+            |--------------------------------------------------------------------------
+            | PHONE OTP - AIRTEL SMS
+            |--------------------------------------------------------------------------
+            */
+
+            if ($request->type === 'phone') {
+
+                // Check if phone exists and is registered as customer
+                $user = User::where('phone', $request->phone)
+                    ->where('account_type', 'customer')
+                    ->first();
+
+                if ($user && $user->is_registered == 1) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'This phone number is already registered as a customer.'
+                    ], 422);
+                }
+
+                // Check if phone exists with any other role
+                $userOtherRole = User::where('phone', $request->phone)
+                    ->where('account_type', '!=', 'customer')
+                    ->where('is_registered', 1)
+                    ->first();
+
+                if ($userOtherRole) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'This phone number is already registered with a different account type.'
+                    ], 422);
+                }
+
+                // Generate OTP (static or random)
+                if (array_key_exists($request->phone, $staticOtps)) {
+                    $otp = $staticOtps[$request->phone];
+                } else {
+                    $otp = random_int(100000, 999999);
+                }
+
+                // Case 1: User exists with this phone
+                if ($user) {
+
+                    $user->update([
+                        'otp' => $otp,
+                        'otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
+                        'phone_verified' => 0,
+                    ]);
+
+                    $foundUser = $user;
+
+                }
+
+                // Case 2: User exists with temp_token
+                elseif ($userByToken) {
+
+                    $userByToken->update([
+                        'phone' => $request->phone,
+                        'otp' => $otp,
+                        'otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
+                        'phone_verified' => 0,
+                    ]);
+
+                    $foundUser = $userByToken;
+
+                }
+
+                // Case 3: Check existing unregistered user
+                else {
+
+                    $existingUser = User::where(function ($query) use ($request) {
+                        $query->where('email', $request->email)
+                            ->orWhere('phone', $request->phone);
+                    })->where('is_registered', 0)->first();
+
+                    if ($existingUser) {
+
+                        $existingUser->update([
+                            'phone' => $request->phone,
+                            'otp' => $otp,
+                            'otp_expires_at' => now()->addMinutes(
+                                (int) setting('otp_expiry_minutes', 5)
+                            ),
+                            'phone_verified' => 0,
+                        ]);
+
+                        $foundUser = $existingUser;
+
+                    }
+
+                    // Case 4: Create new user
+                    else {
+
+                        $foundUser = User::create([
+                            'phone' => $request->phone,
+                            'otp' => $otp,
+                            'otp_expires_at' => now()->addMinutes(
+                                (int) setting('otp_expiry_minutes', 5)
+                            ),
+                            'is_registered' => 0,
+                            'registration_step' => 0,
+                            'account_type' => 'customer',
+                            'temp_token' => Str::random(60),
+                        ]);
+                    }
+                }
+
+                // Generate temporary token if not available
+                if (empty($foundUser->temp_token)) {
+
+                    $foundUser->update([
+                        'temp_token' => Str::random(60)
+                    ]);
+
+                    $foundUser->refresh();
+                }
+
+                // Send SMS OTP - Existing Airtel implementation
+                // Do not remove or modify
+                $this->deliverRegistrationSms($foundUser->phone, $otp);
+
+                return response()->json([
+                    'status' => true,
+                    'message' => 'Phone OTP sent successfully',
+                    'phone' => $foundUser->phone,
+                    ...(app()->environment('testing') ? [
+                        'otp' => $otp
+                    ] : []),
+                    'expires_in' => 10,
+                    'temp_token' => $foundUser->temp_token,
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | EMAIL OTP - MAILGUN API
+            |--------------------------------------------------------------------------
+            */
+
+            // Check if email exists and is registered as customer
+            $user = User::where('email', $request->email)
                 ->where('account_type', 'customer')
                 ->first();
 
             if ($user && $user->is_registered == 1) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'This phone number is already registered as a customer.'
+                    'message' => 'This email is already registered as a customer.'
                 ], 422);
             }
 
-            // Check if phone exists with any other role (admin, vendor, etc.)
-            $userOtherRole = User::where('phone', $request->phone)
+            // Check if email exists with any other role
+            $userOtherRole = User::where('email', $request->email)
                 ->where('account_type', '!=', 'customer')
                 ->where('is_registered', 1)
                 ->first();
@@ -1656,58 +1852,77 @@ class AuthController extends Controller
             if ($userOtherRole) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'This phone number is already registered with a different account type.'
+                    'message' => 'This email is already registered with a different account type.'
                 ], 422);
             }
 
-            // Generate OTP (static or random)
-            if (array_key_exists($request->phone, $staticOtps)) {
-                $otp = $staticOtps[$request->phone];
+            // Generate email OTP (static or random)
+            if (array_key_exists($request->email, $staticOtps)) {
+                $emailOtp = $staticOtps[$request->email];
             } else {
-                $otp = random_int(100000, 999999);
+                $emailOtp = random_int(100000, 999999);
             }
 
-            // Case 1: User exists with this phone
+            // Case 1: User exists with this email
             if ($user) {
+
                 $user->update([
-                    'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    'phone_verified' => 0,
+                    'email_otp' => $emailOtp,
+                    'email_otp_expires_at' => now()->addMinutes(
+                        (int) setting('otp_expiry_minutes', 5)
+                    ),
                 ]);
+
                 $foundUser = $user;
+
             }
+
             // Case 2: User exists with temp_token
             elseif ($userByToken) {
+
                 $userByToken->update([
-                    'phone' => $request->phone,
-                    'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    'phone_verified' => 0,
+                    'email' => $request->email,
+                    'email_otp' => $emailOtp,
+                    'email_otp_expires_at' => now()->addMinutes(
+                        (int) setting('otp_expiry_minutes', 5)
+                    ),
                 ]);
+
                 $foundUser = $userByToken;
+
             }
-            // Case 3: Check if phone exists in any unregistered user with email
+
+            // Case 3: Check existing unregistered user
             else {
+
                 $existingUser = User::where(function ($query) use ($request) {
                     $query->where('email', $request->email)
                         ->orWhere('phone', $request->phone);
                 })->where('is_registered', 0)->first();
 
                 if ($existingUser) {
+
                     $existingUser->update([
-                        'phone' => $request->phone,
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                        'phone_verified' => 0,
+                        'email' => $request->email,
+                        'email_otp' => $emailOtp,
+                        'email_otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
                     ]);
+
                     $foundUser = $existingUser;
+
                 }
+
                 // Case 4: Create new user
                 else {
+
                     $foundUser = User::create([
-                        'phone' => $request->phone,
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'email' => $request->email,
+                        'email_otp' => $emailOtp,
+                        'email_otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
                         'is_registered' => 0,
                         'registration_step' => 0,
                         'account_type' => 'customer',
@@ -1716,321 +1931,100 @@ class AuthController extends Controller
                 }
             }
 
+            // Generate temporary token if not available
             if (empty($foundUser->temp_token)) {
+
                 $foundUser->update([
                     'temp_token' => Str::random(60)
                 ]);
+
                 $foundUser->refresh();
             }
 
-            // Send SMS OTP
-            $this->deliverRegistrationSms($foundUser->phone, $otp);
+            /*
+            |--------------------------------------------------------------------------
+            | SEND EMAIL OTP THROUGH MAILGUN API
+            |--------------------------------------------------------------------------
+            */
+
+            $mailFailed = false;
+
+            try {
+
+                Log::info('Email OTP: Mailgun request started', [
+                    'user_id'      => $foundUser->id,
+                    'mailer'       => 'mailgun',
+                    'from_address' => config('mail.from.address'),
+                    'domain'       => config('services.mailgun.domain'),
+                    'endpoint'     => config('services.mailgun.endpoint'),
+                ]);
+
+                $sentMessage = Mail::mailer('mailgun')->raw(
+                    'Your IndieKonnect verification code is ' . $emailOtp,
+                    function ($message) use ($foundUser) {
+
+                        $message->to($foundUser->email)
+                            ->subject('Email verification OTP');
+                    }
+                );
+
+                if (!$sentMessage) {
+                    throw new \RuntimeException(
+                        'Mailgun did not return a sent message.'
+                    );
+                }
+
+                Log::info('Email OTP: Mailgun accepted email', [
+                    'user_id'    => $foundUser->id,
+                    'message_id' => $sentMessage->getMessageId(),
+                ]);
+
+            } catch (\Throwable $mailEx) {
+
+                $mailFailed = true;
+
+                Log::error('Email OTP: Mailgun failed', [
+                    'user_id'   => $foundUser->id,
+                    'mailer'    => 'mailgun',
+                    'exception' => get_class($mailEx),
+                    'code'      => $mailEx->getCode(),
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | EMAIL OTP RESPONSE - EXISTING STRUCTURE
+            |--------------------------------------------------------------------------
+            */
 
             return response()->json([
                 'status' => true,
-                'message' => 'Phone OTP sent successfully',
-                'phone' => $foundUser->phone,
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
+                'message' => $mailFailed
+                    ? 'OTP generated but email delivery failed. Please contact support.'
+                    : 'Email OTP sent successfully',
+                'email' => $foundUser->email,
+                ...(app()->environment('testing') ? [
+                    'otp' => $emailOtp
+                ] : []),
                 'expires_in' => 10,
                 'temp_token' => $foundUser->temp_token,
             ]);
-        }
 
-        // ============================================================
-        // For email OTP  ← FIXED BRANCH
-        // ============================================================
+        } catch (\Exception $e) {
 
-        // Check if email exists and is registered as customer
-        $user = User::where('email', $request->email)
-            ->where('account_type', 'customer')
-            ->first();
+            Log::error('Send verification OTP error: ' . $e->getMessage(), [
+                'type'      => $request->type,
+                'email'     => $request->email,
+                'phone'     => $request->phone,
+                'exception' => $e,
+            ]);
 
-        if ($user && $user->is_registered == 1) {
             return response()->json([
                 'status' => false,
-                'message' => 'This email is already registered as a customer.'
-            ], 422);
+                'message' => $e->getMessage()
+            ], 500);
         }
-
-        // Check if email exists with any other role (admin, vendor, etc.)
-        $userOtherRole = User::where('email', $request->email)
-            ->where('account_type', '!=', 'customer')
-            ->where('is_registered', 1)
-            ->first();
-
-        if ($userOtherRole) {
-            return response()->json([
-                'status' => false,
-                'message' => 'This email is already registered with a different account type.'
-            ], 422);
-        }
-
-        // Generate OTP (static or random) for email
-        if (array_key_exists($request->email, $staticOtps)) {
-            $emailOtp = $staticOtps[$request->email];
-        } else {
-            $emailOtp = random_int(100000, 999999);
-        }
-
-        // Case 1: User exists with this email
-        if ($user) {
-            $user->update([
-                'email_otp' => $emailOtp,
-                'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-            ]);
-            $foundUser = $user;
-        }
-        // Case 2: User exists with temp_token
-        elseif ($userByToken) {
-            $userByToken->update([
-                'email' => $request->email,
-                'email_otp' => $emailOtp,
-                'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-            ]);
-            $foundUser = $userByToken;
-        }
-        // Case 3: Check if email or phone exists in any unregistered user
-        else {
-            $existingUser = User::where(function ($query) use ($request) {
-                $query->where('email', $request->email)
-                    ->orWhere('phone', $request->phone);
-            })->where('is_registered', 0)->first();
-
-            if ($existingUser) {
-                $existingUser->update([
-                    'email' => $request->email,
-                    'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                ]);
-                $foundUser = $existingUser;
-            }
-            // Case 4: Create new user
-            else {
-                $foundUser = User::create([
-                    'email' => $request->email,
-                    'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    'is_registered' => 0,
-                    'registration_step' => 0,
-                    'account_type' => 'customer',
-                    'temp_token' => Str::random(60),
-                ]);
-            }
-        }
-
-        if (empty($foundUser->temp_token)) {
-            $foundUser->update([
-                'temp_token' => Str::random(60)
-            ]);
-            $foundUser->refresh();
-        }
-
-        // ============================================================
-        // Send email OTP
-        // ============================================================
-        // Changes vs original:
-        //   1. Removed `!app()->environment('testing')` guard
-        //      (testing env relies on MAIL_MAILER config; static OTP
-        //      is still returned in the response for test assertions).
-        //   2. Wrapped in try/catch — mail errors are logged with full
-        //      context (mailer, from, host, port) so you can diagnose.
-        //   3. Response shape is unchanged.
-        // ============================================================
-
-        $mailFailed = false;
-
-        try {
-            Log::info('Email OTP: attempting send', [
-                'user_id'      => $foundUser->id,
-                'email'        => $foundUser->email,
-                'mailer'       => config('mail.default'),
-                'from_address' => config('mail.from.address'),
-                'host'         => config('mail.mailers.smtp.host'),
-                'port'         => config('mail.mailers.smtp.port'),
-                'encryption'   => config('mail.mailers.smtp.encryption'),
-            ]);
-
-            Mail::raw(
-                'Your IndieKonnect verification code is ' . $emailOtp,
-                function ($message) use ($foundUser) {
-                    $message->to($foundUser->email)
-                        ->subject('Email verification OTP');
-                }
-            );
-
-            Log::info('Email OTP: sent OK', [
-                'user_id' => $foundUser->id,
-                'email'   => $foundUser->email,
-            ]);
-        } catch (\Throwable $mailEx) {
-            $mailFailed = true;
-
-            Log::error('Email OTP: send FAILED', [
-                'user_id' => $foundUser->id,
-                'email'   => $foundUser->email,
-                'mailer'  => config('mail.default'),
-                'error'   => $mailEx->getMessage(),
-                'trace'   => $mailEx->getTraceAsString(),
-            ]);
-        }
-
-        return response()->json([
-            'status' => true,
-            'message' => $mailFailed
-                ? 'OTP generated but email delivery failed. Please contact support.'
-                : 'Email OTP sent successfully',
-            'email' => $foundUser->email,
-            ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
-            'expires_in' => 10,
-            'temp_token' => $foundUser->temp_token,
-        ]);
-
-    } catch (\Exception $e) {
-        Log::error('Send verification OTP error: ' . $e->getMessage(), [
-            'type'      => $request->type,
-            'email'     => $request->email,
-            'phone'     => $request->phone,
-            'exception' => $e,
-        ]);
-
-        return response()->json([
-            'status' => false,
-            'message' => $e->getMessage()
-        ], 500);
     }
-}
-
-    // public function sendVerificationOtp(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'type'  => 'required|in:phone,email',
-    //             'phone' => 'required_if:type,phone|min:10|max:15',
-    //             'email' => 'required_if:type,email|email',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors()
-    //             ], 422);
-    //         }
-
-    //         // ========== STATIC OTP MAPPING ==========
-    //         $staticOtps = [
-    //             '+919980980980'        => '111111',
-    //             '+918800880088'        => '222222',
-    //             'qatest02md@gmail.com' => '333333',
-    //         ];
-    //         // ========================================
-
-    //         $expiryMinutes = (int) setting('otp_expiry_minutes', 5);
-
-    //         // ================= PHONE OTP =================
-    //         if ($request->type === 'phone') {
-    //             //  Sirf REGISTERED users ko block karo (partial users nahi)
-    //             $registeredUser = User::where('phone', $request->phone)
-    //                 ->where('is_registered', 1)
-    //                 ->first();
-
-    //             if ($registeredUser) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'This phone number is already registered.'
-    //                 ], 422);
-    //             }
-
-    //             //  Verified flag check — agar flag hai to matlab abhi kisi flow mein use ho raha hai
-    //             // TTL 3 min hai, isliye stale nahi rahega
-    //             $verifiedKey = 'phone_verified_' . $request->phone;
-    //             if (Cache::has($verifiedKey)) {
-    //                 // Agar verified flag abhi bhi hai, matlab user ne OTP verify kiya
-    //                 // lekin step1 complete nahi kiya. User ko allow karo dobara OTP lene ka
-    //                 // (kyunki ho sakta hai usne step1 fail kiya ho)
-    //                 Cache::forget($verifiedKey);
-    //             }
-
-    //             //  Purana OTP cache clear karo (re-send allow)
-    //             $otpKey = 'otp_phone_' . $request->phone;
-    //             Cache::forget($otpKey);
-
-    //             // Generate OTP
-    //             $otp = array_key_exists($request->phone, $staticOtps)
-    //                 ? $staticOtps[$request->phone]
-    //                 : rand(100000, 999999);
-
-    //             // Store OTP in cache (NO DB entry)
-    //             Cache::put($otpKey, [
-    //                 'otp'        => $otp,
-    //                 'expires_at' => now()->addMinutes($expiryMinutes),
-    //             ], now()->addMinutes($expiryMinutes));
-
-    //             // Send SMS OTP
-    //             // $this->airtelSmsService->sendOtp($request->phone, $otp);
-
-    //             return response()->json([
-    //                 'status'     => true,
-    //                 'message'    => 'Phone OTP sent successfully',
-    //                 'phone'      => $request->phone,
-    //                 'otp'        => $otp, // Remove in production
-    //                 'expires_in' => $expiryMinutes,
-    //             ]);
-    //         }
-
-    //         // ================= EMAIL OTP =================
-    //         else {
-    //             //  Sirf REGISTERED users ko block karo
-    //             $registeredUser = User::where('email', $request->email)
-    //                 ->where('is_registered', 1)
-    //                 ->first();
-
-    //             if ($registeredUser) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'This email is already registered.'
-    //                 ], 422);
-    //             }
-
-    //             //  Verified flag clear (stale na rahe)
-    //             $verifiedKey = 'email_verified_' . $request->email;
-    //             if (Cache::has($verifiedKey)) {
-    //                 Cache::forget($verifiedKey);
-    //             }
-
-    //             //  Purana OTP cache clear karo
-    //             $otpKey = 'otp_email_' . $request->email;
-    //             Cache::forget($otpKey);
-
-    //             // Generate OTP
-    //             $otp = array_key_exists($request->email, $staticOtps)
-    //                 ? $staticOtps[$request->email]
-    //                 : rand(100000, 999999);
-
-    //             // Store OTP in cache
-    //             Cache::put($otpKey, [
-    //                 'otp'        => $otp,
-    //                 'expires_at' => now()->addMinutes($expiryMinutes),
-    //             ], now()->addMinutes($expiryMinutes));
-
-    //             // Send email OTP
-    //             // Mail::to($request->email)->send(new EmailVerificationMail($otp));
-
-    //             return response()->json([
-    //                 'status'     => true,
-    //                 'message'    => 'Email OTP sent successfully',
-    //                 'email'      => $request->email,
-    //                 'otp'        => $otp, // Remove in production
-    //                 'expires_in' => $expiryMinutes,
-    //             ]);
-    //         }
-    //     } catch (\Exception $e) {
-    //         Log::error('Send verification OTP error: ' . $e->getMessage());
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
 
     public function resendOtp(Request $request)
     {
@@ -6073,161 +6067,104 @@ public function distributorStep2Sponsor(Request $request)
     /**
      * Forgot Password - Send OTP
      */
-    // public function forgotPassword(Request $request)
-    // {
-    //     try {
-    //         $request->validate([
-    //             'email' => 'required|email|max:255'
-    //         ]);
-
-    //         $user = User::where('email', $request->email)->first();
-
-    //         if (!$user) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Email not registered'
-    //             ], 422);
-    //         }
-
-    //         if ($user->is_registered == 0) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Please complete your registration first'
-    //             ], 422);
-    //         }
-
-    //         if ($user && $user->account_type == 'customer') {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Please enter a valid email address registered with a Distributor account.',
-    //             ], 422);
-    //         }
-
-    //         $otp = random_int(100000, 999999);
-
-    //         $user->update([
-    //             'otp' => $otp,
-    //             'otp_expires_at' => Carbon::now()->addMinutes(10)
-    //         ]);
-
-    //         // Send OTP via email
-    //         // You can use Mail facade or your email service
-    //         // Mail::to($user->email)->send(new OtpMail($otp));
-
-    //         // Or if you want to use Airtel for SMS to the user's phone
-    //         $this->deliverRegistrationSms($user->phone, $otp);
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => 'OTP sent to your email',
-    //             ...(app()->environment('testing') ? ['otp' => $otp] : []),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
-
     public function forgotPassword(Request $request)
-{
-    try {
-        $validator = Validator::make($request->all(), [
-            'email' => 'required|email|max:255',
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
-        }
-
-        $user = User::where('email', $request->email)->first();
-
-        if (!$user) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Email not registered',
-            ], 422);
-        }
-
-        if ($user->is_registered == 0) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Please complete your registration first',
-            ], 422);
-        }
-
-        if ($user->account_type == 'customer') {
-            return response()->json([
-                'status' => false,
-                'message' => 'Please enter a valid email address registered with a Distributor account.',
-            ], 422);
-        }
-
-        // Generate secure OTP
-        $otp = random_int(100000, 999999);
-
-        // Store OTP with expiry
-        $user->update([
-            'otp' => $otp,
-            'otp_expires_at' => now()->addMinutes(10),
-        ]);
-
-        // Send OTP through Mailgun API
+    {
         try {
-            Mail::raw(
-                "Your IndieKonnect password reset OTP is {$otp}. "
-                . "This OTP is valid for 10 minutes. "
-                . "Please do not share this OTP with anyone.",
-                function ($message) use ($user) {
-                    $message->to($user->email)
-                        ->subject('IndieKonnect Password Reset OTP');
-                }
-            );
-
-            Log::info('Password reset OTP accepted by Mailgun', [
-                'user_id' => $user->id,
-                'mailer' => config('mail.default'),
+            $validator = Validator::make($request->all(), [
+                'email' => 'required|email|max:255',
             ]);
 
-        } catch (\Throwable $mailEx) {
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
 
-            Log::error('Mailgun password reset OTP failed', [
-                'user_id' => $user->id,
-                'exception' => get_class($mailEx),
-                'code' => $mailEx->getCode(),
+            $user = User::where('email', $request->email)->first();
+
+            if (!$user) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Email not registered',
+                ], 422);
+            }
+
+            if ($user->is_registered == 0) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please complete your registration first',
+                ], 422);
+            }
+
+            if ($user->account_type == 'customer') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please enter a valid email address registered with a Distributor account.',
+                ], 422);
+            }
+
+            // Generate secure OTP
+            $otp = random_int(100000, 999999);
+
+            // Store OTP with expiry
+            $user->update([
+                'otp' => $otp,
+                'otp_expires_at' => now()->addMinutes(10),
+            ]);
+
+            // Send OTP through Mailgun API
+            try {
+                Mail::raw(
+                    "Your IndieKonnect password reset OTP is {$otp}. "
+                    . "This OTP is valid for 10 minutes. "
+                    . "Please do not share this OTP with anyone.",
+                    function ($message) use ($user) {
+                        $message->to($user->email)
+                            ->subject('IndieKonnect Password Reset OTP');
+                    }
+                );
+
+                Log::info('Password reset OTP accepted by Mailgun', [
+                    'user_id' => $user->id,
+                    'mailer' => config('mail.default'),
+                ]);
+
+            } catch (\Throwable $mailEx) {
+
+                Log::error('Mailgun password reset OTP failed', [
+                    'user_id' => $user->id,
+                    'exception' => get_class($mailEx),
+                    'code' => $mailEx->getCode(),
+                ]);
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Unable to send OTP. Please try again.',
+                ], 503);
+            }
+
+            return response()->json([
+                'status' => true,
+                'message' => 'OTP sent to your email',
+                ...(app()->environment('testing') ? [
+                    'otp' => $otp,
+                ] : []),
+            ]);
+
+        } catch (\Throwable $e) {
+
+            Log::error('Forgot password failed', [
+                'exception' => get_class($e),
+                'code' => $e->getCode(),
             ]);
 
             return response()->json([
                 'status' => false,
-                'message' => 'Unable to send OTP. Please try again.',
-            ], 503);
+                'message' => 'Something went wrong. Please try again later.',
+            ], 500);
         }
-
-        return response()->json([
-            'status' => true,
-            'message' => 'OTP sent to your email',
-            ...(app()->environment('testing') ? [
-                'otp' => $otp,
-            ] : []),
-        ]);
-
-    } catch (\Throwable $e) {
-
-        Log::error('Forgot password failed', [
-            'exception' => get_class($e),
-            'code' => $e->getCode(),
-        ]);
-
-        return response()->json([
-            'status' => false,
-            'message' => 'Something went wrong. Please try again later.',
-        ], 500);
     }
-}
 
     /**
      * Verify reset password OTP

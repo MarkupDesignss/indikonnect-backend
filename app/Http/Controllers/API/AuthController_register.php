@@ -33,7 +33,7 @@ use App\Services\KycVerificationService;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
 
-class AuthController_register extends Controller
+class AuthController extends Controller
 {
     protected $airtelSmsService;
     protected NotificationService $notificationService;
@@ -285,8 +285,8 @@ class AuthController_register extends Controller
 
             // ========== STATIC OTP MAPPING ==========
             $staticOtps = app()->environment('testing') ? [
-                '+919980980980' => '111111',   // Customer
-                '+918800880088' => '222222',   // Distributor (phone)
+                '+919980980980' => '654321',   // Customer
+                '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
 
             // Generate OTP: static if in mapping, else random
@@ -1627,9 +1627,9 @@ class AuthController_register extends Controller
 
         // ========== STATIC OTP MAPPING ==========
         $staticOtps = app()->environment('testing') ? [
-            '+919980980980'           => '111111',   // Customer phone
-            '+918800880088'           => '222222',   // Distributor phone
-            'qatest02md@gmail.com'    => '333333',   // Distributor email
+            '+919980980980'           => '654321',   // Customer phone
+            '+918800880088'           => '756432',   // Distributor phone
+            'qatest02md@gmail.com'    => '543190',   // Distributor email
         ] : [];
         // ========================================
 
@@ -2057,8 +2057,8 @@ class AuthController_register extends Controller
 
             // ========== STATIC OTP MAPPING ==========
             $staticOtps = app()->environment('testing') ? [
-                '+919980980980' => '111111',   // Customer
-                '+918800880088' => '222222',   // Distributor (phone)
+                '+919980980980' => '654321',   // Customer
+                '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
 
             if (array_key_exists($request->phone, $staticOtps)) {
@@ -5318,7 +5318,8 @@ public function distributorStep2Sponsor(Request $request)
     {
         try {
 
-            $user = Auth::user();
+            //$user = Auth::user();
+            $user = auth('sanctum')->user();
 
             if (!$user) {
                 return response()->json([
@@ -6075,56 +6076,98 @@ public function distributorStep2Sponsor(Request $request)
     public function forgotPassword(Request $request)
     {
         try {
-            $request->validate([
-                'email' => 'required|email|max:255'
+            $validator = Validator::make($request->all(), [
+                'email' => 'required|email|max:255',
             ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
 
             $user = User::where('email', $request->email)->first();
 
             if (!$user) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'Email not registered'
+                    'message' => 'Email not registered',
                 ], 422);
             }
 
             if ($user->is_registered == 0) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'Please complete your registration first'
+                    'message' => 'Please complete your registration first',
                 ], 422);
             }
 
-            if ($user && $user->account_type == 'customer') {
+            if ($user->account_type == 'customer') {
                 return response()->json([
                     'status' => false,
                     'message' => 'Please enter a valid email address registered with a Distributor account.',
                 ], 422);
             }
 
+            // Generate secure OTP
             $otp = random_int(100000, 999999);
 
+            // Store OTP with expiry
             $user->update([
                 'otp' => $otp,
-                'otp_expires_at' => Carbon::now()->addMinutes(10)
+                'otp_expires_at' => now()->addMinutes(10),
             ]);
 
-            // Send OTP via email
-            // You can use Mail facade or your email service
-            // Mail::to($user->email)->send(new OtpMail($otp));
+            // Send OTP through Mailgun API
+            try {
+                Mail::raw(
+                    "Your IndieKonnect password reset OTP is {$otp}. "
+                    . "This OTP is valid for 10 minutes. "
+                    . "Please do not share this OTP with anyone.",
+                    function ($message) use ($user) {
+                        $message->to($user->email)
+                            ->subject('IndieKonnect Password Reset OTP');
+                    }
+                );
 
-            // Or if you want to use Airtel for SMS to the user's phone
-            $this->deliverRegistrationSms($user->phone, $otp);
+                Log::info('Password reset OTP accepted by Mailgun', [
+                    'user_id' => $user->id,
+                    'mailer' => config('mail.default'),
+                ]);
+
+            } catch (\Throwable $mailEx) {
+
+                Log::error('Mailgun password reset OTP failed', [
+                    'user_id' => $user->id,
+                    'exception' => get_class($mailEx),
+                    'code' => $mailEx->getCode(),
+                ]);
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Unable to send OTP. Please try again.',
+                ], 503);
+            }
 
             return response()->json([
                 'status' => true,
                 'message' => 'OTP sent to your email',
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
+                ...(app()->environment('testing') ? [
+                    'otp' => $otp,
+                ] : []),
             ]);
-        } catch (\Exception $e) {
+
+        } catch (\Throwable $e) {
+
+            Log::error('Forgot password failed', [
+                'exception' => get_class($e),
+                'code' => $e->getCode(),
+            ]);
+
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Something went wrong. Please try again later.',
             ], 500);
         }
     }
