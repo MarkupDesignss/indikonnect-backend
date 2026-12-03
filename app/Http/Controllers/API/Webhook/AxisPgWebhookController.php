@@ -46,7 +46,6 @@ class AxisPgWebhookController extends Controller
                 $payload = $axisPgService->decryptResponse(
                     $request->all()
                 );
-
             } catch (Throwable $e) {
 
                 Log::warning('AxisPG callback verification failed', [
@@ -166,15 +165,24 @@ class AxisPgWebhookController extends Controller
                 $customerBase = rtrim(
                     config(
                         'services.frontend.customer_url',
-                       // 'https://www.markupdesigns.net/indiekonnect-web'
+                        // 'https://www.markupdesigns.net/indiekonnect-web'
                         'https://www.indiekonnect.com/'
                     ),
                     '/'
                 );
 
+                // $historyUrl = $isDistributor
+                //     ? $distributorBase . '/distributor/order-history/'
+                //     : $customerBase . '/profile/?tab=orders';
                 $historyUrl = $isDistributor
-                    ? $distributorBase . '/distributor/order-history/'
-                    : $customerBase . '/profile/?tab=orders';
+                    ? $distributorBase . '/order-confirmation/?' . http_build_query([
+                        'order_reference' => $order->order_reference,
+                        'order_id'        => $order->id,
+                    ])
+                    : $customerBase . '/order-confirmation/?' . http_build_query([
+                        'order_reference' => $order->order_reference,
+                        'order_id'        => $order->id,
+                    ]);
 
                 $checkoutBase = $isDistributor
                     ? $distributorBase . '/checkout/'
@@ -387,12 +395,10 @@ class AxisPgWebhookController extends Controller
                     'success' => false,
                     'message' => 'Unknown payment status',
                 ], 422);
-
             } finally {
 
                 $lock->release();
             }
-
         } catch (Throwable $e) {
 
             Log::error('AxisPG webhook processing error', [

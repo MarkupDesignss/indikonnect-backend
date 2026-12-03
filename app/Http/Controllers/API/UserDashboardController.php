@@ -33,6 +33,36 @@ class UserDashboardController extends Controller
         $this->ignite = $ignite;
     }
 
+    public function verifyEmail(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'email' => 'required|email',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status'  => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
+        }
+
+        $user = User::where('email', $request->email)
+            ->where('is_registered', true)
+            ->first();
+
+        if (!$user) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'This email is not registered. Please check your email or sign up.',
+            ], 404);
+        }
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Email verified successfully. Please enter your password.',
+        ], 200);
+    }
+
     /**
      * Display the user dashboard.
      */

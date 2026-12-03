@@ -525,7 +525,7 @@ class CheckoutController extends Controller
             ->firstOrFail();
 
         // ----------------------------------------------------------
-        // 1. Basic guards
+        // 1. Basic guards  
         // ----------------------------------------------------------
         if ((float) $order->amount_paid > 0 || $order->status === 'confirmed') {
             return response()->json([

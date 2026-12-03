@@ -2845,10 +2845,11 @@ class ProductController extends Controller
                 'commission_value' => $child->commission_value ?? null,
 
                 // both prices
-                'retail_price'      => $child->retail_price + $child->shipping_charge,
-                'retail_mrp'        => $child->retail_mrp  + $child->shipping_charge,
-                'distributor_price' => $child->distributor_price  + $child->shipping_charge,
-                'distributor_mrp'   => $child->distributor_mrp  + $child->shipping_charge,
+                'retail_price'      => $child->retail_price,
+                'retail_mrp'        => $child->retail_mrp,
+                'distributor_price' => $child->distributor_price,
+                'distributor_mrp'   => $child->distributor_mrp,
+                'shipping_charge'   => $child->shipping_charge,
 
                 // up to 2 images (primary first)
                 'images'            => $images,
@@ -6666,7 +6667,8 @@ class ProductController extends Controller
                 }
 
                 // Current price includes shipping
-                $currentPrice = $basePrice + $shipping;
+                $currentPrice = $basePrice;
+                // $currentPrice = $basePrice + $shipping;
 
                 //  FIX: Discounted price matches current price (since retail_price is already discounted in DB).
                 $discountedPrice = $currentPrice;
