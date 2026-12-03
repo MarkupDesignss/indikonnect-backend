@@ -189,4 +189,11 @@ return [
         'test_mode' => env('AIRTEL_SMS_TEST_MODE', false),
     ],
 
+    'mailgun' => [
+    'domain' => env('MAILGUN_DOMAIN'),
+    'secret' => env('MAILGUN_SECRET'),
+    'endpoint' => env('MAILGUN_ENDPOINT', 'api.mailgun.net'),
+    'scheme' => env('MAILGUN_SCHEME', 'https'),
+    ],
+
 ];
