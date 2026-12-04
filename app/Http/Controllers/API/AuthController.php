@@ -7128,4 +7128,116 @@ class AuthController extends Controller
             throw new \RuntimeException('Unable to send SMS OTP. Please try again.');
         }
     }
+
+    public function hqWithoutKit(Request $request): JsonResponse
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'page'     => 'nullable|integer|min:1',
+                'per_page' => 'nullable|integer|min:1|max:500',
+                'search'   => 'nullable|string|max:191',
+            ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Validation failed.',
+                    'errors'  => $validator->errors(),
+                ], 422);
+            }
+
+            $perPage = (int) $request->input('per_page', 100);
+            $kitProductId = 32;
+
+            $query = User::query()
+                ->select([
+                    'users.id',
+                    'users.distributor_id',
+                    'users.full_name',
+                    'users.email',
+                    'users.phone',
+                    'users.sponsor_id',
+                    'users.account_type',
+                    'users.distributor_status',
+                    'users.is_registered',
+                    'users.is_active',
+                    'users.activation_date',
+                    'users.registration_completed_at',
+                    'users.created_at',
+                ])
+                ->where('users.account_type', 'distributor')
+                ->where('users.is_registered', 1)
+                ->whereNotNull('users.distributor_id')
+                ->where('users.distributor_id', '!=', '')
+                ->whereNotExists(function ($subQuery) use ($kitProductId) {
+                    $subQuery->selectRaw('1')
+                        ->from('orders')
+                        ->join(
+                            'order_lines',
+                            'order_lines.order_id',
+                            '=',
+                            'orders.id'
+                        )
+                        ->whereColumn('orders.user_id', 'users.id')
+                        ->where('order_lines.product_id', $kitProductId)
+                        ->whereNotNull('orders.confirmed_at')
+                        ->whereNull('orders.deleted_at')
+                        ->whereNull('orders.cancelled_at')
+                        ->whereNull('order_lines.cancelled_at')
+                        ->whereNull('order_lines.buyback_refunded_at')
+                        ->whereColumn(
+                            'order_lines.quantity',
+                            '>',
+                            'order_lines.returned_quantity'
+                        );
+                });
+
+            // Optional search
+            if ($request->filled('search')) {
+                $search = trim($request->input('search'));
+
+                $query->where(function ($q) use ($search) {
+                    $q->where('users.distributor_id', 'like', "%{$search}%")
+                        ->orWhere('users.full_name', 'like', "%{$search}%")
+                        ->orWhere('users.email', 'like', "%{$search}%")
+                        ->orWhere('users.phone', 'like', "%{$search}%");
+                });
+            }
+
+            $members = $query
+                ->orderBy('users.id', 'asc')
+                ->paginate($perPage);
+
+            return response()->json([
+                'status'  => true,
+                'message' => 'Members without KIT fetched successfully.',
+                'kit_product_id' => $kitProductId,
+                'total_members'  => $members->total(),
+                'data'           => $members->items(),
+                'pagination'     => [
+                    'current_page' => $members->currentPage(),
+                    'per_page'     => $members->perPage(),
+                    'total'        => $members->total(),
+                    'last_page'    => $members->lastPage(),
+                    'from'         => $members->firstItem(),
+                    'to'           => $members->lastItem(),
+                    'has_more'     => $members->hasMorePages(),
+                ],
+            ], 200);
+
+        } catch (\Throwable $e) {
+
+            Log::error('[HQ][WithoutKit] Failed to fetch members', [
+                'error' => $e->getMessage(),
+                'file'  => $e->getFile(),
+                'line'  => $e->getLine(),
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unable to fetch members without KIT.',
+            ], 500);
+        }
+    }
+
 }
