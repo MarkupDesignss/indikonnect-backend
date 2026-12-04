@@ -32,6 +32,7 @@ use App\Services\NotificationService;
 use App\Services\KycVerificationService;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
+use Illuminate\Http\JsonResponse;
 
 class AuthController extends Controller
 {
