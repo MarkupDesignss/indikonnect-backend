@@ -3276,25 +3276,6 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            /*
-            |--------------------------------------------------------------------------
-            | Validate registration authorization
-            |--------------------------------------------------------------------------
-            */
-
-            if (
-                empty($user->temp_token) ||
-                !hash_equals(
-                    (string) $user->temp_token,
-                    (string) $request->temp_token
-                )
-            ) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid registration token.',
-                ], 403);
-            }
-
             if (
                 !$user->phone_verified ||
                 !$user->email_verified_at
@@ -3337,11 +3318,11 @@ class AuthController extends Controller
 
                 if (
                     (int) $user->is_registered === 1 ||
-                    empty($user->temp_token) ||
-                    !hash_equals(
-                        (string) $user->temp_token,
-                        (string) $request->temp_token
-                    )
+                    $user->account_type !== 'distributor' ||
+                    (string) $user->phone !== (string) $request->phone ||
+                    !$user->phone_verified ||
+                    !$user->email_verified_at ||
+                    (int) $user->registration_step < 2
                 ) {
                     return response()->json([
                         'status' => false,
@@ -3426,10 +3407,6 @@ class AuthController extends Controller
                         [
                             'session_id' => $sessionId,
                             'user_id' => $user->id,
-                            'token_hash' => hash(
-                                'sha256',
-                                $request->temp_token
-                            ),
                             'aadhaar_consent' => 1,
                             'created_at' => now()->timestamp,
                         ],
@@ -3467,10 +3444,6 @@ class AuthController extends Controller
                     !hash_equals(
                         (string) ($cachedSession['session_id'] ?? ''),
                         $sessionId
-                    ) ||
-                    !hash_equals(
-                        (string) ($cachedSession['token_hash'] ?? ''),
-                        hash('sha256', $request->temp_token)
                     )
                 ) {
                     return response()->json([
@@ -3747,10 +3720,11 @@ class AuthController extends Controller
 
                     if (
                         (int) $lockedUser->is_registered === 1 ||
-                        !hash_equals(
-                            (string) $lockedUser->temp_token,
-                            (string) $request->temp_token
-                        ) ||
+                        $lockedUser->account_type !== 'distributor' ||
+                        (string) $lockedUser->phone !== (string) $request->phone ||
+                        !$lockedUser->phone_verified ||
+                        !$lockedUser->email_verified_at ||
+                        (int) $lockedUser->registration_step < 2 ||
                         $lockedUser->full_name !== $user->full_name ||
                         (string) $lockedUser->date_of_birth
                             !== (string) $user->date_of_birth
