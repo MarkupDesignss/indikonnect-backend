@@ -628,22 +628,16 @@ class WarehouseStockController extends Controller
     {
         $validated = $request->validate([
             'warehouse_id' => ['required', 'exists:warehouses,id'],
-
             'product_id' => ['required', 'array', 'min:1'],
             'product_id.*' => ['required', 'exists:products,id'],
-
             'variant_id' => ['nullable', 'array'],
             'variant_id.*' => ['nullable', 'exists:product_variants,id'],
-
-            'quantity' => ['nullable', 'integer', 'min:0'],
         ]);
 
         $warehouseId = $validated['warehouse_id'];
         $productIds = $validated['product_id'];
         $variantIds = $validated['variant_id'] ?? [];
-        $quantity = $validated['quantity'] ?? 0;
 
-        // Make sure variant_id count matches product_id count
         if (!empty($variantIds) && count($variantIds) !== count($productIds)) {
             return response()->json([
                 'message' => 'The number of variant_id values must match the number of product_id values.',
@@ -657,41 +651,54 @@ class WarehouseStockController extends Controller
             $warehouseId,
             $productIds,
             $variantIds,
-            $quantity,
             &$createdStocks,
             &$duplicates
         ) {
+            $processedProducts = [];
+
             foreach ($productIds as $index => $productId) {
 
                 $variantId = $variantIds[$index] ?? null;
 
-                // Check duplicate
-                $query = WarehouseStock::where('warehouse_id', $warehouseId)
-                    ->where('product_id', $productId);
-
-                if ($variantId === null) {
-                    $query->whereNull('variant_id');
-                } else {
-                    $query->where('variant_id', $variantId);
+                // Prevent duplicate product in the same request
+                if (in_array($productId, $processedProducts)) {
+                    $duplicates[] = [
+                        'product_id' => $productId,
+                        'variant_id' => $variantId,
+                        'message' => 'Product already exists in this request.',
+                    ];
+                    continue;
                 }
 
-                $exists = $query->exists();
+                $processedProducts[] = $productId;
+
+                // Check if product is already assigned to this warehouse
+                $exists = WarehouseStock::where('warehouse_id', $warehouseId)
+                    ->where('product_id', $productId)
+                    ->exists();
 
                 if ($exists) {
                     $duplicates[] = [
                         'product_id' => $productId,
                         'variant_id' => $variantId,
-                        'message' => 'This warehouse/product/variant combination already exists.',
+                        'message' => 'This product is already assigned to this warehouse. Please use update instead.',
                     ];
 
                     continue;
                 }
 
+                $product = Product::find($productId);
+
+                if (!$product) {
+                    continue;
+                }
+
+                // Create only when product is not already assigned
                 $stock = WarehouseStock::create([
                     'warehouse_id' => $warehouseId,
                     'product_id' => $productId,
                     'variant_id' => $variantId,
-                    'quantity' => $quantity,
+                    'quantity' => (int) ($product->stock ?? 0),
                 ]);
 
                 $stock->load([
@@ -710,6 +717,7 @@ class WarehouseStockController extends Controller
             'duplicates' => $duplicates,
         ], 201);
     }
+
 
     // ============================================================
     // UPDATE
