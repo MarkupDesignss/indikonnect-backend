@@ -623,7 +623,7 @@ class AxisPgService
         // Validate mandatory SHA-256 response signature.
         if (
             !isset($payload['signature']) ||
-            !is_string($payload['signature']) ||
+            !is_string($payload['signature']) ||  
             $payload['signature'] === ''
         ) {
             throw new RuntimeException(
