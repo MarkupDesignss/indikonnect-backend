@@ -134,6 +134,7 @@ return [
         'api_secret'  => env('KYC_API_SECRET'),
         'api_version' => env('KYC_API_VERSION', '1.0.0'),
         'environment' => env('KYC_ENV', 'sandbox'),
+        'digilocker_redirect_url' => env('KYC_DIGILOCKER_REDIRECT_URL'),
     ],
 
     // Company details for GSTIN and invoice generation
