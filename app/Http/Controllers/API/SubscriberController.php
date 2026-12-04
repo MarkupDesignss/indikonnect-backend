@@ -80,7 +80,8 @@ class SubscriberController extends Controller
                 Log::warning('ADMIN_MAIL not set in .env file');
                 return;
             }
-            Mail::to($adminEmail)->send(new NewSubscriptionMail($subscriber));
+            // Mail::to($adminEmail)->send(new NewSubscriptionMail($subscriber));
+            Mail::mailer('mailgun')->to($adminEmail)->send(new NewSubscriptionMail($subscriber));
             Log::info('Admin notification sent to: ' . $adminEmail);
         } catch (\Throwable $th) {
             Log::error('Failed to send admin notification: ' . $th->getMessage());

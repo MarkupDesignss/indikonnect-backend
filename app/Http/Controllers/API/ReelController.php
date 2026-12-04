@@ -53,7 +53,7 @@ class ReelController extends Controller
             'title' => ['required', 'string', 'max:255'],
             'creator_handle' => ['required', 'string', 'max:255'],
             'followers_count' => ['nullable', 'integer', 'min:0'],
-            'product_id' => ['required', 'exists:products,id'],
+            'product_id' => ['nullable', 'exists:products,id'],
             'is_published' => ['nullable', 'boolean'],
             'sort_order' => ['nullable', 'integer'],
 

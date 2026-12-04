@@ -337,7 +337,14 @@ class NotificationService
         array $rendered
     ): void {
         try {
-            Mail::to($user->email)
+            // Mail::to($user->email)
+            //     ->queue(new \App\Mail\NotificationMail(
+            //         user: $user,
+            //         emailSubject: $rendered['subject'],
+            //         body: $rendered['body'],
+            //         template: $template,
+            //     ));
+            Mail::mailer('mailgun')->to($user->email)
                 ->queue(new \App\Mail\NotificationMail(
                     user: $user,
                     emailSubject: $rendered['subject'],

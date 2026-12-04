@@ -1184,7 +1184,8 @@ class AuthController extends Controller
         );
 
         // Send OTP email
-        Mail::to($request->email)->send(new AdminResetOtpMail($otp));
+        // Mail::to($request->email)->send(new AdminResetOtpMail($otp));
+        Mail::mailer('mailgun')->to($request->email)->send(new AdminResetOtpMail($otp));
 
         return response()->json([
             'success' => true,
@@ -2030,7 +2031,7 @@ class AuthController extends Controller
                 'ignite_error'      => null,
             ];
         } catch (\Throwable $e) {
-            \Log::warning('buildIgnitePayoutSummary failed', [
+            Log::warning('buildIgnitePayoutSummary failed', [
                 'user_id' => $user->id,
                 'ba_id'   => $baId,
                 'error'   => $e->getMessage(),
@@ -2258,7 +2259,7 @@ class AuthController extends Controller
                     }
                 }
             } catch (\Throwable $e) {
-                \Log::warning('pointTxs failed', ['user_id' => $user->id, 'error' => $e->getMessage()]);
+                Log::warning('pointTxs failed', ['user_id' => $user->id, 'error' => $e->getMessage()]);
             }
 
             // 3) Current settled week pairings (optional)
@@ -2311,7 +2312,7 @@ class AuthController extends Controller
                 'ignite_error'       => null,
             ];
         } catch (\Throwable $e) {
-            \Log::error('buildIgnitePayoutDetail failed', [
+            Log::error('buildIgnitePayoutDetail failed', [
                 'user_id' => $user->id,
                 'ba_id'   => $baId,
                 'error'   => $e->getMessage(),
@@ -2711,7 +2712,11 @@ class AuthController extends Controller
                 $message .= "Thank you for choosing " . config('app.name') . ".";
             }
 
-            Mail::raw($message, function ($mail) use ($user, $subject) {
+            // Mail::raw($message, function ($mail) use ($user, $subject) {
+            //     $mail->to($user->email)
+            //         ->subject($subject);
+            // });
+            Mail::mailer('mailgun')->raw($message, function ($mail) use ($user, $subject) {
                 $mail->to($user->email)
                     ->subject($subject);
             });

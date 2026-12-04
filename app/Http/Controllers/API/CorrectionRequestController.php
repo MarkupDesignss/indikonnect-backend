@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Mail;
 
 class CorrectionRequestController extends Controller
 {
@@ -136,12 +137,20 @@ class CorrectionRequestController extends Controller
 
         $cr->refresh();
 
+        // if ($cr->type === 'phone_request') {
+        //     Mail::to($cr->email)->send(new PhoneUpdateLinkMail($cr, $token));
+        // } elseif ($cr->type === 'email_request') {
+        //     Mail::to($cr->email)->send(new EmailUpdateLinkMail($cr, $token));
+        // } else {
+        //     Mail::to($cr->email)
+        //         ->send(new \App\Mail\CorrectionLinkMail($cr));
+        // }
         if ($cr->type === 'phone_request') {
-            \Illuminate\Support\Facades\Mail::to($cr->email)->send(new PhoneUpdateLinkMail($cr, $token));
+            Mail::mailer('mailgun')->to($cr->email)->send(new PhoneUpdateLinkMail($cr, $token));
         } elseif ($cr->type === 'email_request') {
-            \Illuminate\Support\Facades\Mail::to($cr->email)->send(new EmailUpdateLinkMail($cr, $token));
+            Mail::mailer('mailgun')->to($cr->email)->send(new EmailUpdateLinkMail($cr, $token));
         } else {
-            \Illuminate\Support\Facades\Mail::to($cr->email)
+            Mail::mailer('mailgun')->to($cr->email)
                 ->send(new \App\Mail\CorrectionLinkMail($cr));
         }
 

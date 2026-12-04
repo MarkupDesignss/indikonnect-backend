@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Mail\DistributorWelcomeMail;
 use App\Models\User;
 use App\Models\DistributorProfile;
 use App\Models\Order;
@@ -19,6 +20,7 @@ use App\Services\NotificationService;
 use App\Services\KycVerificationService;
 use App\Sdks\Partner\IgniteClient;
 use App\Services\AirtelSmsService;
+use Illuminate\Support\Facades\Mail;
 
 class AdminUserController extends Controller
 {
@@ -666,6 +668,7 @@ class AdminUserController extends Controller
                     'security_alerts' => true,
                 ]
             );
+            Mail::mailer('mailgun')->to($user->email)->send(new DistributorWelcomeMail($user, $request->password));
 
             DB::commit();
 

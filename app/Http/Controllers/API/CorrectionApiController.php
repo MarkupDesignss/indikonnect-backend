@@ -101,10 +101,12 @@ class CorrectionApiController extends Controller
             ]);
 
             // Send email to admin
-            Mail::to($adminEmail)->send(new AdminCorrectionMail($req));
+            // Mail::to($adminEmail)->send(new AdminCorrectionMail($req));
+            Mail::mailer('mailgun')->to($adminEmail)->send(new AdminCorrectionMail($req));
 
             // Send acknowledgement email to user
-            Mail::to($user->email)->send(new UserAckMail($req));
+            // Mail::to($user->email)->send(new UserAckMail($req));
+            Mail::mailer('mailgun')->to($user->email)->send(new UserAckMail($req));
 
             return response()->json([
                 'status'  => true,
