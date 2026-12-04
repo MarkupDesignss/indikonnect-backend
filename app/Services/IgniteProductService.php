@@ -293,16 +293,26 @@ class IgniteProductService
             }
 
             Log::info('Ignite catalog currency conversion', [
-                'product_id'        => $product->id,
-                'product_code'      => $product->product_code,
-                'exchange_rate'     => $exchangeRate,
-                'retail_price_inr'  => $product->retail_price,
-                'member_price_inr'  => $product->distributor_price
-                    ?? $product->retail_price,
-                'retail_price_usd'  => $line['retail_price'],
-                'member_price_usd'  => $line['member_price'],
-                'catalog_item_id'   => $existingCatalogItemId,
-            ]);
+            'product_id'       => $product->id,
+            'product_code'     => $product->product_code,
+            'exchange_rate'    => $exchangeRate,
+            'retail_price_inr' => $product->retail_price,
+            'member_price_inr' => $product->distributor_price
+                ?? $product->retail_price,
+            'retail_price_usd' => $line['retail_price'],
+            'member_price_usd' => $line['member_price'],
+
+            // CV and coins verification
+            'commission_value' => $product->commission_value,
+            'cv'               => $line['cv'],
+            'green_coin'       => $line['green_coin'],
+            'blue_coin'        => $line['blue_coin'],
+            'is_enabled'       => $line['is_enabled'],
+
+            'catalog_item_id'  => $existingCatalogItemId,
+            'partner_batch_ref' => $batchRef,
+            'request_payload'  => [$line],
+        ]);
 
             $res = $this->ignite->saveCatalogLines(
                 [$line],
