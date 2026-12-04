@@ -1700,7 +1700,6 @@ class SalesReportController extends Controller
     public function financeSalesReport(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            //  added "undelivered"
             'status' => 'nullable|string|in:dispatched,shipped,delivered,undelivered,partial_dispatched,partial_shipped,partial_delivered',
             'from' => 'nullable|date',
             'to' => 'nullable|date|after_or_equal:from',
@@ -1716,7 +1715,6 @@ class SalesReportController extends Controller
         }
 
         try {
-            // only the four line-level statuses by default
             $allowedStatuses = $request->filled('status')
                 ? [$request->status]
                 : ['dispatched', 'shipped', 'delivered', 'undelivered'];
@@ -1739,9 +1737,7 @@ class SalesReportController extends Controller
                 ->whereNotNull('gst_in')
                 ->groupBy('user_id');
 
-            /*
-         * INVOICE AGGREGATE — KEYED BY order_line_id (per item)
-         */
+            // Invoice aggregate
             $invoiceSub = DB::table('invoices')
                 ->select('order_line_id')
                 ->selectRaw('MIN(invoice_number) AS invoice_number')
@@ -1751,45 +1747,8 @@ class SalesReportController extends Controller
 
             /*
          * LINE AGGREGATE
-         * Used ONLY for Order-level totals / meta context
          */
             $taxRate = 'COALESCE(order_lines.gst_rate, tax_categories.rate, 0)';
-
-            $productTax = "
-        (
-            COALESCE(order_lines.line_total, 0)
-            -
-            (
-                COALESCE(order_lines.line_total, 0)
-                / (1 + ($taxRate / 100))
-            )
-        )
-        ";
-
-            $shippingTax = "
-        (
-            COALESCE(order_lines.shipping_charge, 0)
-            -
-            (
-                COALESCE(order_lines.shipping_charge, 0)
-                / (1 + ($taxRate / 100))
-            )
-        )
-        ";
-
-            $productWithoutTax = "
-        (
-            COALESCE(order_lines.line_total, 0)
-            / (1 + ($taxRate / 100))
-        )
-        ";
-
-            $shippingWithoutTax = "
-        (
-            COALESCE(order_lines.shipping_charge, 0)
-            / (1 + ($taxRate / 100))
-        )
-        ";
 
             $lineAggSub = DB::table('order_lines')
                 ->join('products', 'products.id', '=', 'order_lines.product_id')
@@ -1797,12 +1756,8 @@ class SalesReportController extends Controller
                 ->join('orders', 'orders.id', '=', 'order_lines.order_id')
                 ->leftJoin('addresses as delivery_addr', 'delivery_addr.id', '=', 'orders.delivery_address_id')
                 ->leftJoin('addresses as billing_addr', 'billing_addr.id', '=', 'orders.billing_address_id')
-
-                //  order-header meta reflects ONLY the qualifying lines
                 ->whereIn('order_lines.delivery_status', $allowedStatuses)
-
                 ->select('order_lines.order_id')
-
                 ->selectRaw('SUM(order_lines.quantity) AS total_items')
                 ->selectRaw('SUM(order_lines.quantity * COALESCE(products.commission_value, 0)) AS total_cv')
                 ->selectRaw('MAX(order_lines.delivery_status) AS item_delivery_status')
@@ -1813,43 +1768,25 @@ class SalesReportController extends Controller
                 ->selectRaw('MAX(delivery_addr.state) AS delivery_state')
                 ->selectRaw('MAX(billing_addr.billing_state) AS billing_state')
                 ->selectRaw("
-            CASE
-                WHEN SUM(CASE WHEN order_lines.delivery_status = 'delivered' THEN 1 ELSE 0 END) = COUNT(*) THEN 'delivered'
-                WHEN SUM(CASE WHEN order_lines.delivery_status = 'delivered' THEN 1 ELSE 0 END) > 0 THEN 'partial_delivered'
-                WHEN SUM(CASE WHEN order_lines.delivery_status = 'shipped' THEN 1 ELSE 0 END) > 0
-                    AND SUM(CASE WHEN order_lines.delivery_status NOT IN ('shipped','delivered') THEN 1 ELSE 0 END) > 0
-                    THEN 'partial_shipped'
-                WHEN SUM(CASE WHEN order_lines.delivery_status NOT IN ('shipped','delivered') THEN 1 ELSE 0 END) = 0 THEN 'shipped'
-                WHEN SUM(CASE WHEN order_lines.delivery_status = 'dispatched' THEN 1 ELSE 0 END) > 0
-                    AND SUM(CASE WHEN order_lines.delivery_status NOT IN ('dispatched','shipped','delivered') THEN 1 ELSE 0 END) > 0
-                    THEN 'partial_dispatched'
-                WHEN SUM(CASE WHEN order_lines.delivery_status = 'dispatched' THEN 1 ELSE 0 END) > 0 THEN 'dispatched'
-                WHEN SUM(CASE WHEN order_lines.delivery_status = 'undelivered' THEN 1 ELSE 0 END) = COUNT(*) THEN 'undelivered'
-                ELSE 'confirmed'
-            END AS overall_delivery_status
-        ")
+                CASE
+                    WHEN SUM(CASE WHEN order_lines.delivery_status = 'delivered' THEN 1 ELSE 0 END) = COUNT(*) THEN 'delivered'
+                    WHEN SUM(CASE WHEN order_lines.delivery_status = 'delivered' THEN 1 ELSE 0 END) > 0 THEN 'partial_delivered'
+                    WHEN SUM(CASE WHEN order_lines.delivery_status = 'shipped' THEN 1 ELSE 0 END) > 0
+                        AND SUM(CASE WHEN order_lines.delivery_status NOT IN ('shipped','delivered') THEN 1 ELSE 0 END) > 0
+                        THEN 'partial_shipped'
+                    WHEN SUM(CASE WHEN order_lines.delivery_status NOT IN ('shipped','delivered') THEN 1 ELSE 0 END) = 0 THEN 'shipped'
+                    WHEN SUM(CASE WHEN order_lines.delivery_status = 'dispatched' THEN 1 ELSE 0 END) > 0
+                        AND SUM(CASE WHEN order_lines.delivery_status NOT IN ('dispatched','shipped','delivered') THEN 1 ELSE 0 END) > 0
+                        THEN 'partial_dispatched'
+                    WHEN SUM(CASE WHEN order_lines.delivery_status = 'dispatched' THEN 1 ELSE 0 END) > 0 THEN 'dispatched'
+                    WHEN SUM(CASE WHEN order_lines.delivery_status = 'undelivered' THEN 1 ELSE 0 END) = COUNT(*) THEN 'undelivered'
+                    ELSE 'confirmed'
+                END AS overall_delivery_status
+            ")
                 ->groupBy('order_lines.order_id');
 
             /*
-         * PRODUCT DETAILS — joined to invoice per line.
-         *
-         * Layout (16 fields — added category_name + line_delivery_status):
-         *  0  order_line_id
-         *  1  item_reference_id
-         *  2  name
-         *  3  slug
-         *  4  hsn_code
-         *  5  product_code
-         *  6  quantity
-         *  7  unit_price
-         *  8  line_total
-         *  9  gst_rate
-         *  10 shipping_charge
-         *  11 invoice_number
-         *  12 invoice_created_at
-         *  13 service_charge
-         *  14 category_name
-         *  15 line_delivery_status   <-- NEW
+         * PRODUCT DETAILS
          */
             $productAggSub = DB::table('order_lines')
                 ->join('products', 'products.id', '=', 'order_lines.product_id')
@@ -1858,54 +1795,49 @@ class SalesReportController extends Controller
                 ->leftJoinSub($invoiceSub, 'invoice_data', function ($join) {
                     $join->on('invoice_data.order_line_id', '=', 'order_lines.id');
                 })
-
-                // HE KEY FIX: filter at order_lines level
                 ->whereIn('order_lines.delivery_status', $allowedStatuses)
-
                 ->select('order_lines.order_id')
-
                 ->selectRaw("
-            GROUP_CONCAT(
-                CONCAT_WS('::',
-                    COALESCE(order_lines.id, 0),
-                    COALESCE(order_lines.item_reference_id, ''),
-                    COALESCE(products.name, ''),
-                    COALESCE(products.slug, ''),
-                    COALESCE(products.hsn_code, ''),
-                    COALESCE(products.product_code, ''),
-                    COALESCE(order_lines.quantity, 0),
-                    COALESCE(order_lines.unit_price, 0),
-                    COALESCE(order_lines.line_total, 0),
-                    COALESCE(order_lines.gst_rate, tax_categories.rate, 0),
-                    COALESCE(order_lines.shipping_charge, 0),
-                    COALESCE(invoice_data.invoice_number, ''),
-                    COALESCE(invoice_data.invoice_created_at, ''),
-                    COALESCE(products.service_charge, 0),
-                    COALESCE(categories.title, ''),
-                    COALESCE(order_lines.delivery_status, '')
-                )
-                ORDER BY products.name SEPARATOR '||'
-            ) AS products_concat
-        ")
-
+                GROUP_CONCAT(
+                    CONCAT_WS('::',
+                        COALESCE(order_lines.id, 0),
+                        COALESCE(order_lines.item_reference_id, ''),
+                        COALESCE(products.name, ''),
+                        COALESCE(products.slug, ''),
+                        COALESCE(products.hsn_code, ''),
+                        COALESCE(products.product_code, ''),
+                        COALESCE(order_lines.quantity, 0),
+                        COALESCE(order_lines.unit_price, 0),
+                        COALESCE(order_lines.line_total, 0),
+                        COALESCE(order_lines.gst_rate, tax_categories.rate, 0),
+                        COALESCE(order_lines.shipping_charge, 0),
+                        COALESCE(invoice_data.invoice_number, ''),
+                        COALESCE(invoice_data.invoice_created_at, ''),
+                        COALESCE(products.service_charge, 0),
+                        COALESCE(categories.title, ''),
+                        COALESCE(order_lines.delivery_status, '')
+                    )
+                    ORDER BY products.name SEPARATOR '||'
+                ) AS products_concat
+            ")
                 ->groupBy('order_lines.order_id');
 
             /*
-         * COURIER AGGREGATE (per line)
+         * COURIER AGGREGATE
          */
             $shippingAggSub = DB::table('order_shipping_details as osd')
                 ->join('order_lines as ol', 'ol.id', '=', 'osd.order_line_id')
                 ->select('ol.order_id')
                 ->selectRaw("
-            GROUP_CONCAT(
-                CONCAT_WS('::',
-                    COALESCE(osd.order_line_id, 0),
-                    COALESCE(osd.courier_company, ''),
-                    COALESCE(osd.courier_tracking_number, '')
-                )
-                ORDER BY osd.id SEPARATOR '||'
-            ) AS courier_concat
-        ")
+                GROUP_CONCAT(
+                    CONCAT_WS('::',
+                        COALESCE(osd.order_line_id, 0),
+                        COALESCE(osd.courier_company, ''),
+                        COALESCE(osd.courier_tracking_number, '')
+                    )
+                    ORDER BY osd.id SEPARATOR '||'
+                ) AS courier_concat
+            ")
                 ->groupBy('ol.order_id');
 
             /*
@@ -1913,7 +1845,6 @@ class SalesReportController extends Controller
          */
             $query = Order::query()
                 ->join('users', 'users.id', '=', 'orders.user_id')
-
                 ->leftJoinSub($refundSub, 'refund_sum', function ($join) {
                     $join->on('refund_sum.order_id', '=', 'orders.id');
                 })
@@ -1929,22 +1860,27 @@ class SalesReportController extends Controller
                 ->leftJoinSub($shippingAggSub, 'shipping_agg', function ($join) {
                     $join->on('shipping_agg.order_id', '=', 'orders.id');
                 })
-
-                //  removed ->whereIn('line_agg.overall_delivery_status', ...)
-                //  only keep orders that actually have a qualifying line
                 ->whereNotNull('product_agg.products_concat')
                 ->whereNull('orders.deleted_at');
 
             if ($request->filled('from')) {
-                $query->where('orders.created_at', '>=', $request->from . ' 00:00:00');
+                $query->where(
+                    'orders.created_at',
+                    '>=',
+                    $request->from . ' 00:00:00'
+                );
             }
 
             if ($request->filled('to')) {
-                $query->where('orders.created_at', '<=', $request->to . ' 23:59:59');
+                $query->where(
+                    'orders.created_at',
+                    '<=',
+                    $request->to . ' 23:59:59'
+                );
             }
 
             /*
-         * SELECT — Order level fields
+         * SELECT
          */
             $query->select([
                 'orders.order_reference AS order_reference',
@@ -1987,6 +1923,99 @@ class SalesReportController extends Controller
 
             $query->orderBy('orders.created_at', 'desc');
 
+            /*
+         * FINANCE SUMMARY
+         *
+         * Pending and payment_failed orders are excluded.
+         * Summary is independent of pagination.
+         */
+            $summaryQuery = DB::table('order_lines')
+                ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+                ->join('products', 'products.id', '=', 'order_lines.product_id')
+                ->leftJoin('tax_categories', 'tax_categories.id', '=', 'products.tax_category_id')
+                ->whereIn('order_lines.delivery_status', $allowedStatuses)
+                ->whereNotIn('orders.status', ['pending', 'payment_failed'])
+                ->whereNull('orders.deleted_at');
+
+            if ($request->filled('from')) {
+                $summaryQuery->where(
+                    'orders.created_at',
+                    '>=',
+                    $request->from . ' 00:00:00'
+                );
+            }
+
+            if ($request->filled('to')) {
+                $summaryQuery->where(
+                    'orders.created_at',
+                    '<=',
+                    $request->to . ' 23:59:59'
+                );
+            }
+
+            $summaryTaxRate = 'COALESCE(order_lines.gst_rate, tax_categories.rate, 0)';
+            $summaryDivisor = "(1 + ($summaryTaxRate / 100))";
+
+            $summary = $summaryQuery
+                ->selectRaw("
+                COALESCE(
+                    SUM(
+                        COALESCE(order_lines.line_total, 0)
+                        + COALESCE(order_lines.shipping_charge, 0)
+                        + (
+                            COALESCE(products.service_charge, 0)
+                            * COALESCE(order_lines.quantity, 0)
+                        )
+                    ),
+                    0
+                ) AS total_sales,
+
+                COALESCE(
+                    SUM(
+                        (
+                            COALESCE(order_lines.line_total, 0)
+                            / $summaryDivisor
+                        )
+                        +
+                        (
+                            COALESCE(order_lines.shipping_charge, 0)
+                            / $summaryDivisor
+                        )
+                    ),
+                    0
+                ) AS sub_total,
+
+                COALESCE(
+                    SUM(
+                        (
+                            COALESCE(order_lines.line_total, 0)
+                            -
+                            (
+                                COALESCE(order_lines.line_total, 0)
+                                / $summaryDivisor
+                            )
+                        )
+                        +
+                        (
+                            COALESCE(order_lines.shipping_charge, 0)
+                            -
+                            (
+                                COALESCE(order_lines.shipping_charge, 0)
+                                / $summaryDivisor
+                            )
+                        )
+                    ),
+                    0
+                ) AS total_gst,
+
+                COALESCE(
+                    SUM(COALESCE(order_lines.shipping_charge, 0)),
+                    0
+                ) AS shipping_charges
+            ")
+                ->first();
+
+            // PAGINATION
             $paginated = $query->paginate($perPage);
 
             /*
@@ -2014,11 +2043,10 @@ class SalesReportController extends Controller
                 'paytm' => 'Paytm',
             ];
 
-            // Supplier State from Config
             $supplierState = strtolower(trim(config('app.supplier_state', 'Punjab')));
 
             /*
-         * FORMAT RESPONSE — FLATTENED PER ITEM
+         * FLATTEN — ONE ROW PER ORDER LINE
          */
             $flatData = [];
 
@@ -2026,7 +2054,7 @@ class SalesReportController extends Controller
                 $stateNormalize,
                 $gatewayDisplayMap,
                 $supplierState,
-                $allowedStatuses,   //  pass in
+                $allowedStatuses,
                 &$flatData
             ) {
                 $billingRaw = strtoupper(trim((string) ($row->billing_state ?? '')));
@@ -2035,7 +2063,6 @@ class SalesReportController extends Controller
                 $billingState = $stateNormalize[$billingRaw] ?? ($row->billing_state ?? '');
                 $deliveryState = $stateNormalize[$deliveryRaw] ?? ($row->delivery_state ?? '');
 
-                // Normalize delivery state for comparison
                 $deliveryStateLower = strtolower(trim($deliveryState));
 
                 // Couriers keyed by order_line_id
@@ -2063,7 +2090,6 @@ class SalesReportController extends Controller
                     foreach (explode('||', $row->products_concat) as $productStr) {
                         $parts = explode('::', $productStr);
 
-                        //  now 16 fields
                         if (count($parts) >= 16) {
                             $lineId = (int) $parts[0];
                             $itemReferenceId = $parts[1];
@@ -2079,16 +2105,15 @@ class SalesReportController extends Controller
                             $invoiceCreatedAt = $parts[12] !== '' ? $parts[12] : null;
                             $serviceChargePerUnit = (float) $parts[13];
                             $categoryName = $parts[14] !== '' ? $parts[14] : null;
-                            $lineDeliveryStatus = $parts[15] ?? '';  //
+                            $lineDeliveryStatus = $parts[15] ?? '';
 
-                            //  belt-and-braces: skip if somehow not allowed
                             if (!in_array($lineDeliveryStatus, $allowedStatuses, true)) {
                                 continue;
                             }
 
                             $divisor = 1 + ($taxRate / 100);
 
-                            // 1. GST Extraction for Product
+                            // Product GST
                             $lineTotalWithoutGst = $divisor > 0
                                 ? $lineTotal / $divisor
                                 : $lineTotal;
@@ -2099,18 +2124,19 @@ class SalesReportController extends Controller
 
                             $productGst = $lineTotal - $lineTotalWithoutGst;
 
-                            // 2. GST Extraction for Shipping
+                            // Shipping GST
                             $shippingWithoutGst = $divisor > 0
                                 ? $shippingCharge / $divisor
                                 : $shippingCharge;
 
                             $shippingGst = $shippingCharge - $shippingWithoutGst;
 
-                            // 3. Service Charge Calculation (per item)
+                            // Service charge
                             $totalServiceCharge = $serviceChargePerUnit * $qty;
 
-                            // 4. Total Item Amount (Base + Shipping + Service)
-                            $totalItemAmount = $lineTotal + $shippingCharge + $totalServiceCharge;
+                            $totalItemAmount = $lineTotal
+                                + $shippingCharge
+                                + $totalServiceCharge;
 
                             $products[] = [
                                 'order_line_id' => $lineId,
@@ -2128,7 +2154,6 @@ class SalesReportController extends Controller
 
                                 'quantity' => $qty,
 
-                                // Extracted values for this specific item
                                 'unit_price_without_gst' => round($unitPriceWithoutGst, 2),
                                 'line_total_without_gst' => round($lineTotalWithoutGst, 2),
                                 'shipping_charge_without_gst' => round($shippingWithoutGst, 2),
@@ -2142,7 +2167,7 @@ class SalesReportController extends Controller
                                 'gst_amount' => round($productGst, 2),
                                 'shipping_gst' => round($shippingGst, 2),
 
-                                'line_delivery_status' => $lineDeliveryStatus,  //
+                                'line_delivery_status' => $lineDeliveryStatus,
 
                                 'line_couriers' => $couriersByLine[$lineId] ?? [],
                             ];
@@ -2151,12 +2176,10 @@ class SalesReportController extends Controller
                 }
 
                 $paymentGatewayRaw = strtolower(trim((string) ($row->payment_gateway ?? '')));
+
                 $paymentGatewayDisplay = $gatewayDisplayMap[$paymentGatewayRaw]
                     ?? ($row->payment_gateway ?? '');
 
-                /*
-             * ORDER-LEVEL fields (Header)
-             */
                 $orderHeader = [
                     'order_reference' => (string) ($row->order_reference ?? ''),
 
@@ -2180,15 +2203,19 @@ class SalesReportController extends Controller
                     'order_date' => $row->order_date
                         ? Carbon::parse($row->order_date)->format('d-m-Y H:i')
                         : '',
+
                     'confirmed_at' => $row->confirmed_at
                         ? Carbon::parse($row->confirmed_at)->format('d-m-Y H:i')
                         : '',
+
                     'dispatched_at' => $row->dispatched_at
                         ? Carbon::parse($row->dispatched_at)->format('d-m-Y H:i')
                         : '',
+
                     'shipping_date' => $row->shipping_date
                         ? Carbon::parse($row->shipping_date)->format('d-m-Y H:i')
                         : '',
+
                     'delivered_at' => $row->delivered_at
                         ? Carbon::parse($row->delivered_at)->format('d-m-Y H:i')
                         : '',
@@ -2197,14 +2224,15 @@ class SalesReportController extends Controller
                     'gateway_transaction_id' => $row->gateway_transaction_id ?? null,
                 ];
 
-                //  no qualifying products → skip order entirely
                 if (empty($products)) {
                     return;
                 }
 
                 foreach ($products as $p) {
-                    // Compare Supplier State with Delivery State
-                    $isIntraState = ($supplierState === $deliveryStateLower && !empty($deliveryStateLower));
+                    $isIntraState = (
+                        $supplierState === $deliveryStateLower
+                        && !empty($deliveryStateLower)
+                    );
 
                     $totalItemGst = $p['gst_amount'] + $p['shipping_gst'];
 
@@ -2213,10 +2241,10 @@ class SalesReportController extends Controller
                     $itemIgst = !$isIntraState ? round($totalItemGst, 2) : 0;
 
                     $flatData[] = array_merge($orderHeader, [
-                        'total_items' => $p['quantity'], // PER ITEM QUANTITY
+                        'total_items' => $p['quantity'],
 
                         'invoice_number' => $p['invoice_number'] ?? '',
-                        'invoice_date'   => $p['invoice_date'] ?? '',
+                        'invoice_date' => $p['invoice_date'] ?? '',
 
                         'order_line_id' => $p['order_line_id'],
                         'item_reference_id' => $p['item_reference_id'],
@@ -2227,10 +2255,12 @@ class SalesReportController extends Controller
                         'category_name' => $p['category_name'],
                         'quantity' => $p['quantity'],
 
-                        // Per-item values mapped to the original keys
                         'product_subtotal' => $p['line_total_without_gst'],
                         'shipping_charge_without_gst' => $p['shipping_charge_without_gst'],
-                        'product_total_shipping_charge_without_gst' => round($p['line_total_without_gst'] + $p['shipping_charge_without_gst'], 2),
+                        'product_total_shipping_charge_without_gst' => round(
+                            $p['line_total_without_gst'] + $p['shipping_charge_without_gst'],
+                            2
+                        ),
 
                         'product_gst' => $p['gst_amount'],
                         'shipping_gst' => $p['shipping_gst'],
@@ -2242,7 +2272,6 @@ class SalesReportController extends Controller
                             'igst' => $itemIgst,
                         ],
 
-                        // Per-item sub-values
                         'unit_price_without_gst' => $p['unit_price_without_gst'],
                         'line_total_without_gst' => $p['line_total_without_gst'],
                         'line_shipping_charge_without_gst' => $p['shipping_charge_without_gst'],
@@ -2254,7 +2283,7 @@ class SalesReportController extends Controller
                         'line_tax_rate' => $p['tax_rate'],
                         'line_gst_amount' => $p['gst_amount'],
                         'line_shipping_gst' => $p['shipping_gst'],
-                        'line_delivery_status' => $p['line_delivery_status'], //
+                        'line_delivery_status' => $p['line_delivery_status'],
                         'line_couriers' => $p['line_couriers'],
                     ]);
                 }
@@ -2262,7 +2291,16 @@ class SalesReportController extends Controller
 
             return response()->json([
                 'success' => true,
+
+                'summary' => [
+                    'total_sales' => round((float) ($summary->total_sales ?? 0), 2),
+                    'sub_total' => round((float) ($summary->sub_total ?? 0), 2),
+                    'total_gst' => round((float) ($summary->total_gst ?? 0), 2),
+                    'shipping_charges' => round((float) ($summary->shipping_charges ?? 0), 2),
+                ],
+
                 'data' => $flatData,
+
                 'meta' => [
                     'total' => $paginated->total(),
                     'per_page' => $paginated->perPage(),
@@ -2272,7 +2310,7 @@ class SalesReportController extends Controller
                 ],
             ]);
         } catch (\Exception $e) {
-            Log::error('Sales report failed: ' . $e->getMessage(), [
+            Log::error('Finance sales report failed: ' . $e->getMessage(), [
                 'trace' => $e->getTraceAsString(),
             ]);
 
