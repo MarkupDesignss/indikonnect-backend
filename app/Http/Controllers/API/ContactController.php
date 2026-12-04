@@ -85,6 +85,7 @@ class ContactController extends Controller
 
             // TEMPORARILY COMMENT MAIL
             // Mail::to($contact->email)->send(new ContactConfirmation($contact));
+            Mail::mailer('mailgun')->to($contact->email)->send(new ContactConfirmation($contact));
 
             return response()->json([
                 'success' => true,

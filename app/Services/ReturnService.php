@@ -479,7 +479,19 @@ class ReturnService
             }
 
             try {
-                Mail::to($order->user->email)->send(
+                // Mail::to($order->user->email)->send(
+                //     new ReturnInitiatedMail(
+                //         $returnOrder,
+                //         $returnItems,
+                //         [
+                //             'order_paid' => $orderPaidAmount,
+                //             'deduction'  => $deductionAmount,
+                //             'total'      => $refundTotal,
+                //         ],
+                //         $order->user->name ?? 'Customer'
+                //     )
+                // );
+                Mail::mailer('mailgun')->to($order->user->email)->send(
                     new ReturnInitiatedMail(
                         $returnOrder,
                         $returnItems,

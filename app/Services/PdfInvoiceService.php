@@ -70,7 +70,8 @@ class PdfInvoiceService
             Storage::disk('public')->put($pdfPath, $pdfContent);
 
             // Send email with PDF attachment
-            Mail::to($order->user->email)->send(new InvoiceMail($order, $invoice, $pdfContent));
+            // Mail::to($order->user->email)->send(new InvoiceMail($order, $invoice, $pdfContent));
+            Mail::mailer('mailgun')->to($order->user->email)->send(new InvoiceMail($order, $invoice, $pdfContent));
 
             // Update invoice with PDF path (store the public path)
             $invoice->update([

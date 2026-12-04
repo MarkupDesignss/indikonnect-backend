@@ -46,16 +46,19 @@ class AdminCorrectionApiController extends Controller
 
         switch ($req->type) {
             case 'phone_request':
-                Mail::to($req->email)->send(new PhoneUpdateLinkMail($req, $token));
+                // Mail::to($req->email)->send(new PhoneUpdateLinkMail($req, $token));
+                Mail::mailer('mailgun')->to($req->email)->send(new PhoneUpdateLinkMail($req, $token));
                 break;
 
             case 'email_request':
-                Mail::to($req->email)->send(new EmailUpdateLinkMail($req, $token));
+                // Mail::to($req->email)->send(new EmailUpdateLinkMail($req, $token));
+                Mail::mailer('mailgun')->to($req->email)->send(new EmailUpdateLinkMail($req, $token));
                 break;
 
             case 'name_dob_request':
             default:
-                Mail::to($req->email)->send(new CorrectionLinkMail($req));
+                // Mail::to($req->email)->send(new CorrectionLinkMail($req));
+                Mail::mailer('mailgun')->to($req->email)->send(new CorrectionLinkMail($req));
                 break;
         }
 

@@ -8162,7 +8162,15 @@ class ProductController extends Controller
 
             foreach ($notifications as $notification) {
                 // Send email
-                Mail::send('emails.back_in_stock', [
+                // Mail::send('emails.back_in_stock', [
+                //     'user' => $notification->user,
+                //     'product' => $notification->product,
+                //     'variant' => $notification->variant
+                // ], function ($message) use ($notification) {
+                //     $message->to($notification->user->email)
+                //         ->subject('Item is Back in Stock!');
+                // });
+                Mail::mailer('mailgun')->send('emails.back_in_stock', [
                     'user' => $notification->user,
                     'product' => $notification->product,
                     'variant' => $notification->variant

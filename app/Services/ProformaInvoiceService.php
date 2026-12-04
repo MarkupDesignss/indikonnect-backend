@@ -349,7 +349,10 @@ class ProformaInvoiceService
                 return;
             }
 
-            Mail::to($user->email)->send(
+            // Mail::to($user->email)->send(
+            //     new \App\Mail\ProformaInvoiceMail($invoice, $pdfContent)
+            // );
+            Mail::mailer('mailgun')->to($user->email)->send(
                 new \App\Mail\ProformaInvoiceMail($invoice, $pdfContent)
             );
             Log::info('Proforma invoice email sent', [
