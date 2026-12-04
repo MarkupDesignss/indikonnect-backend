@@ -844,7 +844,7 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'admin'])->group(function ()
 
 // Public (no auth) — HQ team
 Route::get('/hq/credit-notes', [CreditNoteController::class, 'hqCreditNotes']);
-Route::get('/hq/without-kit', [AuthController::class, 'hqWithoutKit']);
+Route::get('/hq/without-kit', [APIAuthController::class, 'hqWithoutKit']);
 
 // ============================
 // ORDER STATUSES (ADMIN)
