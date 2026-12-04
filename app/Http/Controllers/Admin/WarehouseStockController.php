@@ -698,7 +698,7 @@ class WarehouseStockController extends Controller
                     'warehouse_id' => $warehouseId,
                     'product_id' => $productId,
                     'variant_id' => $variantId,
-                    'quantity' => (int) ($product->stock ?? 0),
+                    'quantity' => (int) ($product->stock_quantity ?? 0),
                 ]);
 
                 $stock->load([
