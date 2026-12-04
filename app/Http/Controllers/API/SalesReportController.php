@@ -538,9 +538,10 @@ class SalesReportController extends Controller
     public function salesReport(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'status'   => 'nullable|string|in:confirmed,dispatched,shipped,delivered,partial_dispatched,partial_shipped,partial_delivered',
-            'from'     => 'nullable|date',
-            'to'       => 'nullable|date|after_or_equal:from',
+            'status' => 'nullable|string|in:confirmed,delivered,dispatched,partial_delivered,shipped',
+            'search' => 'nullable|string|max:255',
+            'from' => 'nullable|date',
+            'to' => 'nullable|date|after_or_equal:from',
             'per_page' => 'nullable|integer|min:1|max:500',
         ]);
 
@@ -548,22 +549,18 @@ class SalesReportController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Validation failed.',
-                'errors'  => $validator->errors(),
+                'errors' => $validator->errors(),
             ], 422);
         }
 
         try {
-            $allowedStatuses = $request->filled('status')
-                ? [$request->status]
-                : [
-                    'confirmed',
-                    'dispatched',
-                    'shipped',
-                    'delivered',
-                    'partial_dispatched',
-                    'partial_shipped',
-                    'partial_delivered',
-                ];
+            $allowedStatuses = [
+                'confirmed',
+                'delivered',
+                'dispatched',
+                'partial_delivered',
+                'shipped',
+            ];
 
             $perPage = (int) $request->input('per_page', 100);
 
@@ -584,7 +581,7 @@ class SalesReportController extends Controller
                 ->groupBy('user_id');
 
             /*
-         * INVOICE AGGREGATE — KEYED BY order_line_id
+         * INVOICE AGGREGATE
          */
             $invoiceSub = DB::table('invoices')
                 ->select('order_line_id')
@@ -601,7 +598,6 @@ class SalesReportController extends Controller
                 ->join('orders', 'orders.id', '=', 'order_lines.order_id')
                 ->leftJoin('addresses as delivery_addr', 'delivery_addr.id', '=', 'orders.delivery_address_id')
                 ->leftJoin('addresses as billing_addr', 'billing_addr.id', '=', 'orders.billing_address_id')
-
                 ->select('order_lines.order_id')
 
                 ->selectRaw('SUM(order_lines.quantity) AS total_items')
@@ -640,19 +636,25 @@ class SalesReportController extends Controller
                 ->selectRaw('MAX(billing_addr.billing_postcode) AS billing_postcode')
                 ->selectRaw('MAX(billing_addr.billing_country) AS billing_country')
 
-                // Overall delivery status
+                // Overall delivery status calculation (kept for response)
                 ->selectRaw("
                 CASE
                     WHEN SUM(CASE WHEN order_lines.delivery_status = 'delivered' THEN 1 ELSE 0 END) = COUNT(*) THEN 'delivered'
+
                     WHEN SUM(CASE WHEN order_lines.delivery_status = 'delivered' THEN 1 ELSE 0 END) > 0 THEN 'partial_delivered'
+
                     WHEN SUM(CASE WHEN order_lines.delivery_status = 'shipped' THEN 1 ELSE 0 END) > 0
                         AND SUM(CASE WHEN order_lines.delivery_status NOT IN ('shipped','delivered') THEN 1 ELSE 0 END) > 0
                         THEN 'partial_shipped'
+
                     WHEN SUM(CASE WHEN order_lines.delivery_status NOT IN ('shipped','delivered') THEN 1 ELSE 0 END) = 0 THEN 'shipped'
+
                     WHEN SUM(CASE WHEN order_lines.delivery_status = 'dispatched' THEN 1 ELSE 0 END) > 0
                         AND SUM(CASE WHEN order_lines.delivery_status NOT IN ('dispatched','shipped','delivered') THEN 1 ELSE 0 END) > 0
                         THEN 'partial_dispatched'
+
                     WHEN SUM(CASE WHEN order_lines.delivery_status = 'dispatched' THEN 1 ELSE 0 END) > 0 THEN 'dispatched'
+
                     ELSE 'confirmed'
                 END AS overall_delivery_status
             ")
@@ -691,7 +693,9 @@ class SalesReportController extends Controller
             ")
                 ->groupBy('order_lines.order_id');
 
-            // LINE SHIPPING DETAILS SUBQUERY
+            /*
+         * SHIPPING DETAILS SUBQUERY
+         */
             $shippingAggSub = DB::table('order_shipping_details as osd')
                 ->join('order_lines as ol', 'ol.id', '=', 'osd.order_line_id')
                 ->select('ol.order_id')
@@ -727,19 +731,61 @@ class SalesReportController extends Controller
                 ->leftJoinSub($shippingAggSub, 'shipping_agg', function ($join) {
                     $join->on('shipping_agg.order_id', '=', 'orders.id');
                 })
-                ->whereIn('line_agg.overall_delivery_status', $allowedStatuses)
+
+                // Status filtering ONLY on orders.status
                 ->whereIn('orders.status', $allowedStatuses)
                 ->whereNull('orders.deleted_at');
 
+            // ---------- Status Filter ----------
+            if ($request->filled('status')) {
+                $query->where('orders.status', $request->status);
+            }
+
+            // ---------- Date Filters ----------
             if ($request->filled('from')) {
-                $query->where('orders.created_at', '>=', $request->from . ' 00:00:00');
+                $query->where(
+                    'orders.created_at',
+                    '>=',
+                    $request->from . ' 00:00:00'
+                );
             }
 
             if ($request->filled('to')) {
-                $query->where('orders.created_at', '<=', $request->to . ' 23:59:59');
+                $query->where(
+                    'orders.created_at',
+                    '<=',
+                    $request->to . ' 23:59:59'
+                );
             }
 
-            // SELECT
+            // ---------- Search Filter ----------
+            if ($request->filled('search')) {
+                $search = trim($request->search);
+
+                $query->where(function ($q) use ($search) {
+
+                    // Order reference
+                    $q->where('orders.order_reference', 'like', "%{$search}%")
+
+                        // Customer details
+                        ->orWhere('users.full_name', 'like', "%{$search}%")
+                        ->orWhere('users.email', 'like', "%{$search}%")
+                        ->orWhere('users.phone', 'like', "%{$search}%")
+
+                        // Product name
+                        ->orWhereExists(function ($subQuery) use ($search) {
+                            $subQuery->select(DB::raw(1))
+                                ->from('order_lines as search_ol')
+                                ->join('products as search_p', 'search_p.id', '=', 'search_ol.product_id')
+                                ->whereColumn('search_ol.order_id', 'orders.id')
+                                ->where('search_p.name', 'like', "%{$search}%");
+                        });
+                });
+            }
+
+            /*
+         * SELECT
+         */
             $query->select([
                 'orders.order_reference AS order_reference',
                 'orders.created_at AS order_date',
@@ -797,7 +843,13 @@ class SalesReportController extends Controller
                 'line_agg.billing_postcode',
                 'line_agg.billing_country',
 
-                DB::raw("CASE WHEN orders.status = 'delivered' THEN 'delivered' ELSE COALESCE(line_agg.overall_delivery_status, 'confirmed') END AS delivery_status"),
+                DB::raw("
+                CASE
+                    WHEN orders.status = 'delivered' THEN 'delivered'
+                    ELSE COALESCE(line_agg.overall_delivery_status, 'confirmed')
+                END AS delivery_status
+            "),
+
                 DB::raw("CASE WHEN COALESCE(refund_sum.total_refunded, 0) > 0 THEN 'TRUE' ELSE 'FALSE' END AS is_refunded"),
 
                 'orders.refund_status AS refund_status',
@@ -856,10 +908,10 @@ class SalesReportController extends Controller
             ];
 
             $gatewayDisplayMap = [
-                'axispg'   => 'Freecharge',
+                'axispg' => 'Freecharge',
                 'razorpay' => 'Razorpay',
-                'payu'     => 'PayU',
-                'paytm'    => 'Paytm',
+                'payu' => 'PayU',
+                'paytm' => 'Paytm',
             ];
 
             /*
@@ -873,10 +925,10 @@ class SalesReportController extends Controller
                 &$flatData
             ) {
                 $deliveryRaw = strtoupper(trim((string) ($row->delivery_state ?? '')));
-                $billingRaw  = strtoupper(trim((string) ($row->billing_state ?? '')));
+                $billingRaw = strtoupper(trim((string) ($row->billing_state ?? '')));
 
                 $deliveryState = $stateNormalize[$deliveryRaw] ?? ($row->delivery_state ?? '');
-                $billingState  = $stateNormalize[$billingRaw] ?? ($row->billing_state ?? '');
+                $billingState = $stateNormalize[$billingRaw] ?? ($row->billing_state ?? '');
 
                 // Couriers keyed by order_line_id
                 $couriersByLine = [];
@@ -889,7 +941,7 @@ class SalesReportController extends Controller
                             $lineId = (int) $parts[0];
 
                             $couriersByLine[$lineId][] = [
-                                'courier_company'         => $parts[1] ?: null,
+                                'courier_company' => $parts[1] ?: null,
                                 'courier_tracking_number' => $parts[2] ?: null,
                             ];
                         }
@@ -904,30 +956,30 @@ class SalesReportController extends Controller
                         $parts = explode('::', $productStr);
 
                         if (count($parts) >= 14) {
-                            $lineId          = (int) $parts[0];
+                            $lineId = (int) $parts[0];
                             $itemReferenceId = $parts[1];
 
-                            $invoiceNumber  = $parts[12] !== '' ? $parts[12] : null;
+                            $invoiceNumber = $parts[12] !== '' ? $parts[12] : null;
                             $invoiceCreated = $parts[13] !== '' ? $parts[13] : null;
 
                             $products[] = [
-                                'order_line_id'     => $lineId,
+                                'order_line_id' => $lineId,
                                 'item_reference_id' => $itemReferenceId,
 
                                 'invoice_number' => $invoiceNumber,
-                                'invoice_date'   => $invoiceCreated
+                                'invoice_date' => $invoiceCreated
                                     ? Carbon::parse($invoiceCreated)->format('d-m-Y')
                                     : '',
 
-                                'name'            => $parts[2],
-                                'slug'            => $parts[3],
-                                'product_code'    => $parts[4],
-                                'hsn_code'        => $parts[5],
-                                'quantity'        => (int) $parts[6],
-                                'unit_price'      => round((float) $parts[7], 2),
-                                'gst_amount'      => round((float) $parts[8], 2),
-                                'line_total'      => round((float) $parts[9], 2),
-                                'tax_rate'        => round((float) $parts[10], 2),
+                                'name' => $parts[2],
+                                'slug' => $parts[3],
+                                'product_code' => $parts[4],
+                                'hsn_code' => $parts[5],
+                                'quantity' => (int) $parts[6],
+                                'unit_price' => round((float) $parts[7], 2),
+                                'gst_amount' => round((float) $parts[8], 2),
+                                'line_total' => round((float) $parts[9], 2),
+                                'tax_rate' => round((float) $parts[10], 2),
                                 'shipping_charge' => round((float) $parts[11], 2),
 
                                 'line_couriers' => $couriersByLine[$lineId] ?? [],
@@ -948,27 +1000,27 @@ class SalesReportController extends Controller
                         ? Carbon::parse($row->order_date)->format('d-m-Y H:i')
                         : '',
 
-                    'Customer Name'     => $row->customer_name ?? '',
+                    'Customer Name' => $row->customer_name ?? '',
                     'User Account Type' => $row->account_type ?? '',
-                    'Customer Mobile'   => $row->customer_mobile ?? '',
-                    'Customer Email'    => $row->customer_email ?? '',
-                    'Customer GSTIN'    => $row->customer_gstin ?? 'URP',
+                    'Customer Mobile' => $row->customer_mobile ?? '',
+                    'Customer Email' => $row->customer_email ?? '',
+                    'Customer GSTIN' => $row->customer_gstin ?? 'URP',
 
-                    'Gross Total'      => round((float) $row->gross_total, 2),
-                    'Total GST'        => round((float) $row->total_gst, 2),
-                    'Order Amount'     => round((float) $row->order_amount, 2),
+                    'Gross Total' => round((float) $row->gross_total, 2),
+                    'Total GST' => round((float) $row->total_gst, 2),
+                    'Order Amount' => round((float) $row->order_amount, 2),
                     'Net Order Amount' => round((float) $row->net_order_amount, 2),
 
-                    'Product Gross'  => round((float) $row->product_gross, 2),
+                    'Product Gross' => round((float) $row->product_gross, 2),
                     'Shipping Gross' => round((float) $row->shipping_gross, 2),
 
                     'Total List Price' => round((float) $row->total_list_price, 2),
-                    'Discount Amount'  => round((float) $row->discount_amount, 2),
-                    'CV'               => round((float) $row->cv, 2),
-                    'User Name'        => $row->user_name ?? '',
+                    'Discount Amount' => round((float) $row->discount_amount, 2),
+                    'CV' => round((float) $row->cv, 2),
+                    'User Name' => $row->user_name ?? '',
 
-                    'Order Status'    => $row->order_status,
-                    'Total Items'     => (int) $row->total_items,
+                    'Order Status' => $row->order_status,
+                    'Total Items' => (int) $row->total_items,
                     'Delivery Status' => $row->delivery_status ?? '',
 
                     'Confirmed At' => $row->confirmed_at
@@ -988,52 +1040,52 @@ class SalesReportController extends Controller
                         : '',
 
                     'Delivery Address' => [
-                        'address_id'     => $row->delivery_address_id,
+                        'address_id' => $row->delivery_address_id,
                         'recipient_name' => $row->delivery_recipient_name ?? '',
                         'contact_number' => $row->delivery_contact_number ?? '',
                         'address_line_1' => $row->delivery_address_line_1 ?? '',
                         'address_line_2' => $row->delivery_address_line_2 ?? '',
-                        'city'           => $row->delivery_city ?? '',
-                        'post_office'    => $row->delivery_post_office ?? '',
-                        'state'          => $deliveryState,
-                        'postcode'       => $row->delivery_postcode ?? '',
-                        'country'        => $row->delivery_country ?? '',
+                        'city' => $row->delivery_city ?? '',
+                        'post_office' => $row->delivery_post_office ?? '',
+                        'state' => $deliveryState,
+                        'postcode' => $row->delivery_postcode ?? '',
+                        'country' => $row->delivery_country ?? '',
                     ],
 
                     'Billing Address' => [
-                        'address_id'     => $row->billing_address_id,
+                        'address_id' => $row->billing_address_id,
                         'recipient_name' => $row->billing_recipient_name ?? '',
                         'contact_number' => $row->billing_contact_number ?? '',
                         'address_line_1' => $row->billing_address_line_1 ?? '',
                         'address_line_2' => $row->billing_address_line_2 ?? '',
-                        'city'           => $row->billing_city ?? '',
-                        'post_office'    => $row->billing_post_office ?? '',
-                        'state'          => $billingState,
-                        'postcode'       => $row->billing_postcode ?? '',
-                        'country'        => $row->billing_country ?? '',
+                        'city' => $row->billing_city ?? '',
+                        'post_office' => $row->billing_post_office ?? '',
+                        'state' => $billingState,
+                        'postcode' => $row->billing_postcode ?? '',
+                        'country' => $row->billing_country ?? '',
                     ],
 
-                    'Payment Gateway'        => $paymentGatewayDisplay,
+                    'Payment Gateway' => $paymentGatewayDisplay,
                     'Transaction Gateway Id' => $row->gateway_transaction_id ?? null,
                 ];
 
                 if (empty($products)) {
                     $flatData[] = array_merge($orderHeader, [
-                        'Invoice Number'       => null,
-                        'Invoice Date'         => '',
-                        'order_line_id'        => null,
-                        'item_reference_id'    => null,
-                        'Product Name'         => null,
-                        'Product Slug'         => null,
-                        'Product Code'         => null,
-                        'HSN Code'             => null,
-                        'Quantity'             => 0,
-                        'Unit Price'           => 0,
-                        'Total Gst'            => 0,
-                        'Line Total'           => 0,
-                        'Tax Rate'             => 0,
+                        'Invoice Number' => null,
+                        'Invoice Date' => '',
+                        'order_line_id' => null,
+                        'item_reference_id' => null,
+                        'Product Name' => null,
+                        'Product Slug' => null,
+                        'Product Code' => null,
+                        'HSN Code' => null,
+                        'Quantity' => 0,
+                        'Unit Price' => 0,
+                        'Total Gst' => 0,
+                        'Line Total' => 0,
+                        'Tax Rate' => 0,
                         'Line Shipping Charge' => 0,
-                        'Line Couriers'        => [],
+                        'Line Couriers' => [],
                     ]);
 
                     return;
@@ -1042,23 +1094,23 @@ class SalesReportController extends Controller
                 foreach ($products as $p) {
                     $flatData[] = array_merge($orderHeader, [
                         'Invoice Number' => $p['invoice_number'],
-                        'Invoice Date'   => $p['invoice_date'],
+                        'Invoice Date' => $p['invoice_date'],
 
-                        'order_line_id'     => $p['order_line_id'],
+                        'order_line_id' => $p['order_line_id'],
                         'item_reference_id' => $p['item_reference_id'],
 
                         'Product Name' => $p['name'],
                         'Product Slug' => $p['slug'],
                         'Product Code' => $p['product_code'],
-                        'HSN Code'     => $p['hsn_code'],
+                        'HSN Code' => $p['hsn_code'],
 
-                        'Quantity'             => $p['quantity'],
-                        'Unit Price'           => $p['unit_price'],
-                        'Total Gst'            => $p['gst_amount'],
-                        'Line Total'           => $p['line_total'],
-                        'Tax Rate'             => $p['tax_rate'],
+                        'Quantity' => $p['quantity'],
+                        'Unit Price' => $p['unit_price'],
+                        'Total Gst' => $p['gst_amount'],
+                        'Line Total' => $p['line_total'],
+                        'Tax Rate' => $p['tax_rate'],
                         'Line Shipping Charge' => $p['shipping_charge'],
-                        'Line Couriers'        => $p['line_couriers'],
+                        'Line Couriers' => $p['line_couriers'],
                     ]);
                 }
             });
@@ -1070,19 +1122,19 @@ class SalesReportController extends Controller
                 'summary' => [
                     'total_orders' => (int) $summary->total_orders,
                     'order_amount' => round((float) $summary->order_amount, 2),
-                    'net_sales'    => round((float) $summary->net_sales, 2),
-                    'refunded'     => round((float) $summary->refunded, 2),
-                    'gross_total'  => round((float) $summary->gross_total, 2),
-                    'total_tax'    => round((float) $summary->total_tax, 2),
+                    'net_sales' => round((float) $summary->net_sales, 2),
+                    'refunded' => round((float) $summary->refunded, 2),
+                    'gross_total' => round((float) $summary->gross_total, 2),
+                    'total_tax' => round((float) $summary->total_tax, 2),
                 ],
 
                 'data' => $flatData,
 
                 'meta' => [
-                    'total'         => $paginated->total(),
-                    'per_page'      => $paginated->perPage(),
-                    'current_page'  => $paginated->currentPage(),
-                    'last_page'     => $paginated->lastPage(),
+                    'total' => $paginated->total(),
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
                     'rows_returned' => count($flatData),
                 ],
             ]);
@@ -1098,6 +1150,224 @@ class SalesReportController extends Controller
         }
     }
 
+    // public function deliveryeportsr(Request $request)
+    // {
+    //     // Only these 4 statuses allowed
+    //     $allowedStatuses = ['confirmed', 'dispatched', 'shipped', 'delivered'];
+
+    //     $query = DB::table('order_lines as ol')
+    //         ->join('orders as o', 'o.id', '=', 'ol.order_id')
+    //         ->join('products as p', 'p.id', '=', 'ol.product_id')
+    //         ->leftJoin('users as u', 'u.id', '=', 'o.user_id')
+    //         ->leftJoin('invoices as inv', 'inv.order_line_id', '=', 'ol.id')
+    //         // Shipping details (one row per order_line ideally)
+    //         ->leftJoin('order_shipping_details as osd', 'osd.order_line_id', '=', 'ol.id')
+    //         ->select([
+    //             // ----- Shipping details -----
+    //             'osd.courier_tracking_number   as shipment_number',
+    //             'osd.courier_company           as carrier',
+    //             'osd.courier_delivery_date     as shipment_date',
+    //             'osd.status                    as courier_status',
+    //             'osd.delivery_notes            as shipping_delivery_notes',
+
+    //             // ----- Invoice info -----
+    //             'inv.invoice_number            as invoice_number',
+    //             'inv.issued_at                 as invoice_issued_at',
+    //             'inv.seller_name               as seller_name',
+    //             'inv.seller_gstin              as seller_gstin',
+    //             'inv.buyer_name                as buyer_name',
+    //             'inv.buyer_gstin               as buyer_gstin',
+    //             'inv.delivery_state            as delivery_state',
+    //             'inv.total_taxable             as total_taxable',
+    //             'inv.total_tax                 as total_tax',
+    //             'inv.total                     as invoice_total',
+    //             'inv.total_payable             as invoice_total_payable',
+    //             'inv.coupon_code               as coupon_code',
+    //             'inv.coupon_discount           as coupon_discount',
+    //             'inv.shipping_charge           as invoice_shipping_charge',
+    //             'inv.pdf_path                  as invoice_pdf_path',
+    //             'inv.eway_bill_no              as eway_bill_no',
+    //             'inv.eway_bill_date            as eway_bill_date',
+    //             'inv.eway_bill_status          as eway_bill_status',
+
+    //             // ----- Order / Bill info -----
+    //             'o.id                          as bill_id',
+    //             'o.order_reference             as order_reference',
+    //             'o.ignite_order_no             as ignite_order_no',
+    //             'o.created_at                  as order_date',
+
+    //             // ----- Item info -----
+    //             'p.name                        as item_name',
+    //             'p.product_code                as sku',
+    //             'p.hsn_code                    as hsn_code',
+    //             'ol.quantity                   as qty',
+    //             'ol.unit_price                 as unit_price',
+    //             'ol.line_total                 as line_total',
+    //             'ol.gst_rate                   as gst_rate',
+    //             'ol.gst_amount                 as gst_amount',
+
+    //             // ----- Delivery info (from order_lines) -----
+    //             'ol.delivery_status            as delivery_status',
+    //             'ol.created_at              as created_at',
+    //             'ol.dispatched_at              as dispatched_at',
+    //             'ol.shipped_at                 as shipped_at',
+    //             'ol.delivered_at               as delivered_at',
+    //             'ol.delivery_notes             as line_delivery_notes',
+
+    //             // ----- Recipient -----
+    //             'u.full_name                   as recipient_name',
+    //             'u.phone                       as recipient_phone',
+    //             'u.email                       as recipient_email',
+    //         ])
+    //         ->whereIn(DB::raw('LOWER(ol.delivery_status)'), $allowedStatuses);
+
+    //     // ---------- Optional filters ----------
+
+    //     if ($request->filled('from_date')) {
+    //         $query->whereDate('o.created_at', '>=', $request->from_date);
+    //     }
+    //     if ($request->filled('to_date')) {
+    //         $query->whereDate('o.created_at', '<=', $request->to_date);
+    //     }
+    //     if ($request->filled('delivery_status')) {
+    //         $status = strtolower($request->delivery_status);
+    //         if (in_array($status, $allowedStatuses)) {
+    //             $query->where(DB::raw('LOWER(ol.delivery_status)'), $status);
+    //         }
+    //     }
+    //     if ($request->filled('sku')) {
+    //         $query->where('p.product_code', $request->sku);
+    //     }
+    //     if ($request->filled('order_id')) {
+    //         $query->where('o.id', $request->order_id);
+    //     }
+    //     if ($request->filled('invoice_number')) {
+    //         $query->where('inv.invoice_number', $request->invoice_number);
+    //     }
+    //     if ($request->filled('courier_tracking_number')) {
+    //         $query->where('osd.courier_tracking_number', $request->courier_tracking_number);
+    //     }
+    //     if ($request->filled('courier_company')) {
+    //         $query->where('osd.courier_company', $request->courier_company);
+    //     }
+    //     if ($request->filled('search')) {
+    //         $search = $request->search;
+    //         $query->where(function ($q) use ($search) {
+    //             $q->where('u.full_name', 'like', "%{$search}%")
+    //                 ->orWhere('u.phone', 'like', "%{$search}%")
+    //                 ->orWhere('inv.invoice_number', 'like', "%{$search}%")
+    //                 ->orWhere('osd.courier_tracking_number', 'like', "%{$search}%");
+    //         });
+    //     }
+
+    //     // ---------- Sorting ----------
+    //     $sortBy  = $request->get('sort_by', 'o.created_at');
+    //     $sortDir = strtolower($request->get('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+
+    //     $allowedSortColumns = [
+    //         'bill_id',
+    //         'invoice_number',
+    //         'order_date',
+    //         'item_name',
+    //         'sku',
+    //         'qty',
+    //         'delivery_status',
+    //         'shipment_date',
+    //         'recipient_name',
+    //         'carrier',
+    //         'invoice_issued_at',
+    //     ];
+
+    //     if (in_array($sortBy, $allowedSortColumns)) {
+    //         $query->orderBy($sortBy, $sortDir);
+    //     } else {
+    //         $query->orderBy('o.created_at', 'desc');
+    //     }
+
+    //     // ---------- Pagination ----------
+    //     $perPage = (int) $request->get('per_page', 500);
+    //     $perPage = min(max($perPage, 1), 5000);
+
+    //     $rows = $query->paginate($perPage);
+
+    //     // ---------- Format response ----------
+    //     $data = collect($rows->items())->map(function ($row) {
+    //         return [
+    //             // Invoice
+    //             'Invoice Number'          => $row->invoice_number,
+    //             // 'Invoice Issued At'       => $row->invoice_issued_at,
+    //             // 'Seller Name'             => $row->seller_name,
+    //             // 'Seller GSTIN'            => $row->seller_gstin,
+    //             // 'Buyer Name'              => $row->buyer_name,
+    //             // 'Buyer GSTIN'             => $row->buyer_gstin,
+    //             // 'Delivery State'          => $row->delivery_state,
+    //             // 'Total Taxable'           => $row->total_taxable,
+    //             // 'Total Tax'               => $row->total_tax,
+    //             // 'Invoice Total'           => $row->invoice_total,
+    //             // 'Invoice Total Payable'   => $row->invoice_total_payable,
+    //             // 'Coupon Code'             => $row->coupon_code,
+    //             // 'Coupon Discount'         => $row->coupon_discount,
+    //             // 'Invoice Shipping Charge' => $row->invoice_shipping_charge,
+    //             // 'Invoice PDF Path'        => $row->invoice_pdf_path,
+    //             // 'E-Way Bill No'           => $row->eway_bill_no,
+    //             // 'E-Way Bill Date'         => $row->eway_bill_date,
+    //             // 'E-Way Bill Status'       => $row->eway_bill_status,
+
+    //             // Order
+    //             // 'Bill Id'                 => $row->bill_id,
+    //             'Order Reference'         => $row->order_reference,
+    //             // 'Ignite Order No'         => $row->ignite_order_no,
+    //             // 'Order Date'              => $row->order_date,
+
+    //             // Item
+    //             'Item Name'               => $row->item_name,
+    //             'SKU'                     => $row->sku,
+    //             // 'HSN Code'                => $row->hsn_code,
+    //             'QTY'                     => $row->qty,
+    //             // 'Unit Price'              => $row->unit_price,
+    //             // 'Line Total'              => $row->line_total,
+    //             // 'GST Rate'                => $row->gst_rate,
+    //             // 'GST Amount'              => $row->gst_amount,
+
+    //             // Delivery
+    //             'Delivery Status'         => ucfirst($row->delivery_status),
+    //             'Placed At'               => $row->created_at,
+    //             'Dispatched At'           => $row->dispatched_at,
+    //             'Shipped At'              => $row->shipped_at,
+    //             'Delivered At'            => $row->delivered_at,
+    //             // 'Delivery Notes'          => $row->shipping_delivery_notes ?: $row->line_delivery_notes,
+
+    //             // Courier / Shipment (now from order_shipping_details)
+    //             'Shipment Number'         => $row->shipment_number,
+    //             // 'Shipment Date'           => $row->shipment_date,
+    //             'Carrier'                 => $row->carrier,
+    //             // 'Courier Status'          => $row->courier_status,
+
+    //             // Recipient
+    //             'Recipient Name'          => $row->recipient_name,
+    //             'Recipient Phone'         => $row->recipient_phone,
+    //             'Recipient Email'         => $row->recipient_email,
+    //         ];
+    //     });
+
+    //     return response()->json([
+    //         'status'  => true,
+    //         'message' => 'Delivery report fetched successfully',
+    //         'filters' => [
+    //             'allowed_statuses' => $allowedStatuses,
+    //             'from_date' => $request->from_date,
+    //             'to_date'   => $request->to_date,
+    //         ],
+    //         'pagination' => [
+    //             'current_page' => $rows->currentPage(),
+    //             'per_page'     => $rows->perPage(),
+    //             'total'        => $rows->total(),
+    //             'last_page'    => $rows->lastPage(),
+    //         ],
+    //         'data' => $data,
+    //     ]);
+    // }
+
     public function deliveryeportsr(Request $request)
     {
         // Only these 4 statuses allowed
@@ -1108,109 +1378,112 @@ class SalesReportController extends Controller
             ->join('products as p', 'p.id', '=', 'ol.product_id')
             ->leftJoin('users as u', 'u.id', '=', 'o.user_id')
             ->leftJoin('invoices as inv', 'inv.order_line_id', '=', 'ol.id')
-            // Shipping details (one row per order_line ideally)
             ->leftJoin('order_shipping_details as osd', 'osd.order_line_id', '=', 'ol.id')
             ->select([
-                // ----- Shipping details -----
-                'osd.courier_tracking_number   as shipment_number',
-                'osd.courier_company           as carrier',
-                'osd.courier_delivery_date     as shipment_date',
-                'osd.status                    as courier_status',
-                'osd.delivery_notes            as shipping_delivery_notes',
+                // Shipping details
+                'osd.courier_tracking_number as shipment_number',
+                'osd.courier_company as carrier',
+                'osd.courier_delivery_date as shipment_date',
+                'osd.status as courier_status',
+                'osd.delivery_notes as shipping_delivery_notes',
 
-                // ----- Invoice info -----
-                'inv.invoice_number            as invoice_number',
-                'inv.issued_at                 as invoice_issued_at',
-                'inv.seller_name               as seller_name',
-                'inv.seller_gstin              as seller_gstin',
-                'inv.buyer_name                as buyer_name',
-                'inv.buyer_gstin               as buyer_gstin',
-                'inv.delivery_state            as delivery_state',
-                'inv.total_taxable             as total_taxable',
-                'inv.total_tax                 as total_tax',
-                'inv.total                     as invoice_total',
-                'inv.total_payable             as invoice_total_payable',
-                'inv.coupon_code               as coupon_code',
-                'inv.coupon_discount           as coupon_discount',
-                'inv.shipping_charge           as invoice_shipping_charge',
-                'inv.pdf_path                  as invoice_pdf_path',
-                'inv.eway_bill_no              as eway_bill_no',
-                'inv.eway_bill_date            as eway_bill_date',
-                'inv.eway_bill_status          as eway_bill_status',
+                // Invoice info
+                'inv.invoice_number as invoice_number',
+                'inv.issued_at as invoice_issued_at',
+                'inv.seller_name as seller_name',
+                'inv.seller_gstin as seller_gstin',
+                'inv.buyer_name as buyer_name',
+                'inv.buyer_gstin as buyer_gstin',
+                'inv.delivery_state as delivery_state',
+                'inv.total_taxable as total_taxable',
+                'inv.total_tax as total_tax',
+                'inv.total as invoice_total',
+                'inv.total_payable as invoice_total_payable',
+                'inv.coupon_code as coupon_code',
+                'inv.coupon_discount as coupon_discount',
+                'inv.shipping_charge as invoice_shipping_charge',
+                'inv.pdf_path as invoice_pdf_path',
+                'inv.eway_bill_no as eway_bill_no',
+                'inv.eway_bill_date as eway_bill_date',
+                'inv.eway_bill_status as eway_bill_status',
 
-                // ----- Order / Bill info -----
-                'o.id                          as bill_id',
-                'o.order_reference             as order_reference',
-                'o.ignite_order_no             as ignite_order_no',
-                'o.created_at                  as order_date',
+                // Order info
+                'o.id as bill_id',
+                'o.order_reference as order_reference',
+                'o.ignite_order_no as ignite_order_no',
+                'o.created_at as order_date',
 
-                // ----- Item info -----
-                'p.name                        as item_name',
-                'p.product_code                as sku',
-                'p.hsn_code                    as hsn_code',
-                'ol.quantity                   as qty',
-                'ol.unit_price                 as unit_price',
-                'ol.line_total                 as line_total',
-                'ol.gst_rate                   as gst_rate',
-                'ol.gst_amount                 as gst_amount',
+                // Item info
+                'p.name as item_name',
+                'p.product_code as sku',
+                'p.hsn_code as hsn_code',
+                'ol.quantity as qty',
+                'ol.unit_price as unit_price',
+                'ol.line_total as line_total',
+                'ol.gst_rate as gst_rate',
+                'ol.gst_amount as gst_amount',
 
-                // ----- Delivery info (from order_lines) -----
-                'ol.delivery_status            as delivery_status',
-                'ol.created_at              as created_at',
-                'ol.dispatched_at              as dispatched_at',
-                'ol.shipped_at                 as shipped_at',
-                'ol.delivered_at               as delivered_at',
-                'ol.delivery_notes             as line_delivery_notes',
+                // Delivery info
+                'ol.delivery_status as delivery_status',
+                'ol.created_at as created_at',
+                'ol.dispatched_at as dispatched_at',
+                'ol.shipped_at as shipped_at',
+                'ol.delivered_at as delivered_at',
+                'ol.delivery_notes as line_delivery_notes',
 
-                // ----- Recipient -----
-                'u.full_name                   as recipient_name',
-                'u.phone                       as recipient_phone',
-                'u.email                       as recipient_email',
+                // Recipient
+                'u.full_name as recipient_name',
+                'u.phone as recipient_phone',
+                'u.email as recipient_email',
             ])
             ->whereIn(DB::raw('LOWER(ol.delivery_status)'), $allowedStatuses);
 
-        // ---------- Optional filters ----------
-
-        if ($request->filled('from_date')) {
-            $query->whereDate('o.created_at', '>=', $request->from_date);
-        }
-        if ($request->filled('to_date')) {
-            $query->whereDate('o.created_at', '<=', $request->to_date);
-        }
-        if ($request->filled('delivery_status')) {
-            $status = strtolower($request->delivery_status);
-            if (in_array($status, $allowedStatuses)) {
-                $query->where(DB::raw('LOWER(ol.delivery_status)'), $status);
-            }
-        }
-        if ($request->filled('sku')) {
-            $query->where('p.product_code', $request->sku);
-        }
-        if ($request->filled('order_id')) {
-            $query->where('o.id', $request->order_id);
-        }
-        if ($request->filled('invoice_number')) {
-            $query->where('inv.invoice_number', $request->invoice_number);
-        }
-        if ($request->filled('courier_tracking_number')) {
-            $query->where('osd.courier_tracking_number', $request->courier_tracking_number);
-        }
-        if ($request->filled('courier_company')) {
-            $query->where('osd.courier_company', $request->courier_company);
-        }
+        // ---------- Search ----------
         if ($request->filled('search')) {
-            $search = $request->search;
+            $search = trim($request->search);
+
             $query->where(function ($q) use ($search) {
-                $q->where('u.full_name', 'like', "%{$search}%")
+                $q->where('o.order_reference', 'like', "%{$search}%")
+                    ->orWhere('u.full_name', 'like', "%{$search}%")
+                    ->orWhere('u.email', 'like', "%{$search}%")
                     ->orWhere('u.phone', 'like', "%{$search}%")
-                    ->orWhere('inv.invoice_number', 'like', "%{$search}%")
-                    ->orWhere('osd.courier_tracking_number', 'like', "%{$search}%");
+                    ->orWhere('p.name', 'like', "%{$search}%");
             });
         }
 
+        // ---------- Date Filters (Order Created Date) ----------
+        if ($request->filled('from_date')) {
+            $query->whereDate('o.created_at', '>=', $request->from_date);
+        }
+
+        if ($request->filled('to_date')) {
+            $query->whereDate('o.created_at', '<=', $request->to_date);
+        }
+
+        // ---------- Delivery Status Filter ----------
+        if ($request->filled('delivery_status')) {
+            $status = strtolower(trim($request->delivery_status));
+
+            if (!in_array($status, $allowedStatuses)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid delivery status.',
+                    'allowed_statuses' => $allowedStatuses,
+                ], 422);
+            }
+
+            $query->where(
+                DB::raw('LOWER(ol.delivery_status)'),
+                $status
+            );
+        }
+
         // ---------- Sorting ----------
-        $sortBy  = $request->get('sort_by', 'o.created_at');
-        $sortDir = strtolower($request->get('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        $sortBy = $request->get('sort_by', 'order_date');
+
+        $sortDir = strtolower($request->get('sort_dir', 'desc')) === 'asc'
+            ? 'asc'
+            : 'desc';
 
         $allowedSortColumns = [
             'bill_id',
@@ -1238,83 +1511,61 @@ class SalesReportController extends Controller
 
         $rows = $query->paginate($perPage);
 
-        // ---------- Format response ----------
+        // ---------- Format Response ----------
         $data = collect($rows->items())->map(function ($row) {
             return [
                 // Invoice
-                'Invoice Number'          => $row->invoice_number,
-                // 'Invoice Issued At'       => $row->invoice_issued_at,
-                // 'Seller Name'             => $row->seller_name,
-                // 'Seller GSTIN'            => $row->seller_gstin,
-                // 'Buyer Name'              => $row->buyer_name,
-                // 'Buyer GSTIN'             => $row->buyer_gstin,
-                // 'Delivery State'          => $row->delivery_state,
-                // 'Total Taxable'           => $row->total_taxable,
-                // 'Total Tax'               => $row->total_tax,
-                // 'Invoice Total'           => $row->invoice_total,
-                // 'Invoice Total Payable'   => $row->invoice_total_payable,
-                // 'Coupon Code'             => $row->coupon_code,
-                // 'Coupon Discount'         => $row->coupon_discount,
-                // 'Invoice Shipping Charge' => $row->invoice_shipping_charge,
-                // 'Invoice PDF Path'        => $row->invoice_pdf_path,
-                // 'E-Way Bill No'           => $row->eway_bill_no,
-                // 'E-Way Bill Date'         => $row->eway_bill_date,
-                // 'E-Way Bill Status'       => $row->eway_bill_status,
+                'Invoice Number' => $row->invoice_number,
 
                 // Order
-                // 'Bill Id'                 => $row->bill_id,
-                'Order Reference'         => $row->order_reference,
-                // 'Ignite Order No'         => $row->ignite_order_no,
-                // 'Order Date'              => $row->order_date,
+                'Order Reference' => $row->order_reference,
 
                 // Item
-                'Item Name'               => $row->item_name,
-                'SKU'                     => $row->sku,
-                // 'HSN Code'                => $row->hsn_code,
-                'QTY'                     => $row->qty,
-                // 'Unit Price'              => $row->unit_price,
-                // 'Line Total'              => $row->line_total,
-                // 'GST Rate'                => $row->gst_rate,
-                // 'GST Amount'              => $row->gst_amount,
+                'Item Name' => $row->item_name,
+                'SKU' => $row->sku,
+                'QTY' => $row->qty,
 
                 // Delivery
-                'Delivery Status'         => ucfirst($row->delivery_status),
-                'Placed At'               => $row->created_at,
-                'Dispatched At'           => $row->dispatched_at,
-                'Shipped At'              => $row->shipped_at,
-                'Delivered At'            => $row->delivered_at,
-                // 'Delivery Notes'          => $row->shipping_delivery_notes ?: $row->line_delivery_notes,
+                'Delivery Status' => ucfirst($row->delivery_status),
+                'Placed At' => $row->created_at,
+                'Dispatched At' => $row->dispatched_at,
+                'Shipped At' => $row->shipped_at,
+                'Delivered At' => $row->delivered_at,
 
-                // Courier / Shipment (now from order_shipping_details)
-                'Shipment Number'         => $row->shipment_number,
-                // 'Shipment Date'           => $row->shipment_date,
-                'Carrier'                 => $row->carrier,
-                // 'Courier Status'          => $row->courier_status,
+                // Courier / Shipment
+                'Shipment Number' => $row->shipment_number,
+                'Carrier' => $row->carrier,
 
                 // Recipient
-                'Recipient Name'          => $row->recipient_name,
-                'Recipient Phone'         => $row->recipient_phone,
-                'Recipient Email'         => $row->recipient_email,
+                'Recipient Name' => $row->recipient_name,
+                'Recipient Phone' => $row->recipient_phone,
+                'Recipient Email' => $row->recipient_email,
             ];
         });
 
         return response()->json([
-            'status'  => true,
+            'status' => true,
             'message' => 'Delivery report fetched successfully',
+
             'filters' => [
                 'allowed_statuses' => $allowedStatuses,
+                'search' => $request->search,
+                'delivery_status' => $request->delivery_status,
                 'from_date' => $request->from_date,
-                'to_date'   => $request->to_date,
+                'to_date' => $request->to_date,
             ],
+
             'pagination' => [
                 'current_page' => $rows->currentPage(),
-                'per_page'     => $rows->perPage(),
-                'total'        => $rows->total(),
-                'last_page'    => $rows->lastPage(),
+                'per_page' => $rows->perPage(),
+                'total' => $rows->total(),
+                'last_page' => $rows->lastPage(),
             ],
+
             'data' => $data,
         ]);
     }
+
 
     public function returnreports(Request $request)
     {
