@@ -32,79 +32,9 @@ class GenealogyController extends Controller
     //         ], 422);
     //     }
 
-    //     // Normalize -001 (in case user.distributor_id is -002/-003)
-    //     $mainBaId = $this->normalizeMainBaId($user->distributor_id);
-
-    //     $depth = min(max((int) $request->input('depth', 3), 1), 5);
-
-    //     // 1) Fetch binary tree from Ignite
-    //     $response = $this->ignite->binaryTree($mainBaId, $depth);
-
-    //     if ($response['code'] !== ResultCode::OK->value) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => $response['msg'] ?? 'Failed to fetch binary tree',
-    //             'code'    => $response['code'],
-    //         ], 422);
-    //     }
-
-    //     $rows = $response['data']['rows'] ?? [];
-
-    //     // Root node (level 0)
-    //     $root = collect($rows)->firstWhere('level', 0);
-
-    //     // 2) Volumes come from memberDetails, NOT binaryTree rows
-    //     $member     = $this->fetchMemberDetails($mainBaId);
-    //     $leftVolume  = (float) ($member['cv_left']  ?? 0) + (float) ($member['floating_cv_left']  ?? 0);
-    //     $rightVolume = (float) ($member['cv_right'] ?? 0) + (float) ($member['floating_cv_right'] ?? 0);
-
-    //     return response()->json([
-    //         'success' => true,
-    //         'data' => [
-    //             'root'             => $root,
-    //             'rows'             => $rows,
-    //             'left_volume'      => number_format($leftVolume, 4, '.', ''),
-    //             'right_volume'     => number_format($rightVolume, 4, '.', ''),
-    //             'weaker_leg'       => $this->getWeakerLeg($leftVolume, $rightVolume),
-    //             'depth'            => $depth,
-    //             'total_nodes'      => count($rows),
-    //             'cv_settled_left'  => $member['cv_left']           ?? '0.0000',
-    //             'cv_settled_right' => $member['cv_right']          ?? '0.0000',
-    //             'cv_floating_left' => $member['floating_cv_left']  ?? '0.0000',
-    //             'cv_floating_right'=> $member['floating_cv_right'] ?? '0.0000',
-    //         ],
-    //     ]);
-    // }
-
-    /**
-     * Get the binary tree for the authenticated distributor.
-     *
-     * Retrieves the binary tree from Ignite using the distributor's BA ID.
-     * Supports an optional `depth` query parameter (default 3, max 5).
-     *
-     * Enriches each row with the member's full_name from:
-     *   1. Local `users` table (for this partner's members)
-     *   2. Ignite pendingPlacements (for referrals not yet in local DB)
-     *   3. Fallback: "Ignite Member"
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return \Illuminate\Http\JsonResponse
-     */
-    // public function tree(Request $request)
-    // {
-    //     $user = Auth::user();
-
-    //     if (!$user->distributor_id) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'You are not registered on Ignite yet.',
-    //         ], 422);
-    //     }
-
     //     $mainBaId = $this->normalizeMainBaId($user->distributor_id);
     //     $depth    = min(max((int) $request->input('depth', 3), 1), 5);
 
-    //     // 1) Fetch binary tree from Ignite
     //     $response = $this->ignite->binaryTree($mainBaId, $depth);
 
     //     if (($response['code'] ?? null) !== ResultCode::OK->value) {
@@ -117,13 +47,17 @@ class GenealogyController extends Controller
 
     //     $rows = $response['data']['rows'] ?? [];
 
-    //     // 2) Enrich every row with full_name
     //     $rows = $this->enrichTreeRowsWithNames($rows, $mainBaId);
 
-    //     // 3) Root node (level 0)
+    //     //  ADD THIS LINE — TC label add karo
+    //     $rows = $this->addTcLabels($rows);
+
     //     $root = collect($rows)->firstWhere('level', 0);
 
-    //     // 4) Volumes from memberDetails (unchanged)
+    //     if ($root) {
+    //         $root['display_ba_id'] = preg_replace('/-\d{3,}(-\d{3,})*$/', '', $root['ba_id'] ?? '');
+    //     }
+
     //     $member      = $this->fetchMemberDetails($mainBaId);
     //     $leftVolume  = (float) ($member['cv_left'] ?? 0) + (float) ($member['floating_cv_left'] ?? 0);
     //     $rightVolume = (float) ($member['cv_right'] ?? 0) + (float) ($member['floating_cv_right'] ?? 0);
@@ -147,63 +81,180 @@ class GenealogyController extends Controller
     // }
 
     public function tree(Request $request)
-    {
+{
+    try {
         $user = Auth::user();
 
-        if (!$user->distributor_id) {
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        if (empty($user->distributor_id)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not registered on Ignite yet.',
             ], 422);
         }
 
-        $mainBaId = $this->normalizeMainBaId($user->distributor_id);
-        $depth    = min(max((int) $request->input('depth', 3), 1), 5);
+        // Normalize main BA ID
+        $mainBaId = $this->normalizeMainBaId(
+            $user->distributor_id
+        );
 
-        $response = $this->ignite->binaryTree($mainBaId, $depth);
+        // Ignite supports depth between 1 and 5
+        $depth = min(
+            max((int) $request->input('depth', 3), 1),
+            5
+        );
+
+        // Fetch binary tree from Ignite
+        $response = $this->ignite->binaryTree(
+            $mainBaId,
+            $depth
+        );
 
         if (($response['code'] ?? null) !== ResultCode::OK->value) {
             return response()->json([
                 'success' => false,
-                'message' => $response['msg'] ?? 'Failed to fetch binary tree',
-                'code'    => $response['code'],
+                'message' => $response['msg']
+                    ?? 'Failed to fetch binary tree.',
+                'code' => $response['code'] ?? null,
             ], 422);
         }
 
         $rows = $response['data']['rows'] ?? [];
 
-        $rows = $this->enrichTreeRowsWithNames($rows, $mainBaId);
+        // Enrich rows with distributor names
+        $rows = $this->enrichTreeRowsWithNames(
+            $rows,
+            $mainBaId
+        );
 
-        //  ADD THIS LINE — TC label add karo
+        // Add TC labels
         $rows = $this->addTcLabels($rows);
 
-        $root = collect($rows)->firstWhere('level', 0);
+        // Add display BA ID to every node
+        foreach ($rows as &$row) {
 
-        if ($root) {
-            $root['display_ba_id'] = preg_replace('/-\d{3,}(-\d{3,})*$/', '', $root['ba_id'] ?? '');
+            $baId = $row['ba_id'] ?? null;
+
+            $row['display_ba_id'] = $baId
+                ? preg_replace('/(?:-\d{3,})+$/', '', $baId)
+                : null;
         }
 
-        $member      = $this->fetchMemberDetails($mainBaId);
-        $leftVolume  = (float) ($member['cv_left'] ?? 0) + (float) ($member['floating_cv_left'] ?? 0);
-        $rightVolume = (float) ($member['cv_right'] ?? 0) + (float) ($member['floating_cv_right'] ?? 0);
+        unset($row);
+
+        // Find root node
+        $root = collect($rows)->first(function ($row) {
+            return (int) ($row['level'] ?? -1) === 0;
+        });
+
+        if (!$root) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Binary tree root not found.',
+            ], 502);
+        }
+
+        // Fetch member details for CV calculation
+        $member = $this->fetchMemberDetails($mainBaId);
+
+        if (empty($member)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unable to fetch member CV details.',
+            ], 502);
+        }
+
+        // Settled CV
+        $settledLeft = (float) ($member['cv_left'] ?? 0);
+        $settledRight = (float) ($member['cv_right'] ?? 0);
+
+        // Floating CV
+        $floatingLeft = (float) (
+            $member['floating_cv_left'] ?? 0
+        );
+
+        $floatingRight = (float) (
+            $member['floating_cv_right'] ?? 0
+        );
+
+        // Total volume
+        $leftVolume = $settledLeft + $floatingLeft;
+        $rightVolume = $settledRight + $floatingRight;
 
         return response()->json([
             'success' => true,
             'data' => [
-                'root'              => $root,
-                'rows'              => $rows,
-                'left_volume'       => number_format($leftVolume, 4, '.', ''),
-                'right_volume'      => number_format($rightVolume, 4, '.', ''),
-                'weaker_leg'        => $this->getWeakerLeg($leftVolume, $rightVolume),
-                'depth'             => $depth,
-                'total_nodes'       => count($rows),
-                'cv_settled_left'   => $member['cv_left']           ?? '0.0000',
-                'cv_settled_right'  => $member['cv_right']          ?? '0.0000',
-                'cv_floating_left'  => $member['floating_cv_left']  ?? '0.0000',
-                'cv_floating_right' => $member['floating_cv_right'] ?? '0.0000',
+                'root' => $root,
+                'rows' => array_values($rows),
+
+                'left_volume' => number_format(
+                    $leftVolume, 4, '.', ''
+                ),
+
+                'right_volume' => number_format(
+                    $rightVolume, 4, '.', ''
+                ),
+
+                'weaker_leg' => $this->getWeakerLeg(
+                    $leftVolume,
+                    $rightVolume
+                ),
+
+                'depth' => $depth,
+
+                'total_nodes' => count($rows),
+
+                'cv_settled_left' => number_format(
+                    $settledLeft, 4, '.', ''
+                ),
+
+                'cv_settled_right' => number_format(
+                    $settledRight, 4, '.', ''
+                ),
+
+                'cv_floating_left' => number_format(
+                    $floatingLeft, 4, '.', ''
+                ),
+
+                'cv_floating_right' => number_format(
+                    $floatingRight, 4, '.', ''
+                ),
             ],
         ]);
+
+    } catch (\GuzzleHttp\Exception\GuzzleException $e) {
+
+        Log::error('[Ignite][BinaryTree] API failed', [
+            'user_id' => Auth::id(),
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Ignite service is temporarily unavailable.',
+        ], 503);
+
+    } catch (\Throwable $e) {
+
+        Log::error('[Ignite][BinaryTree] Failed', [
+            'user_id' => Auth::id(),
+            'error' => $e->getMessage(),
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Unable to fetch binary tree.',
+        ], 500);
     }
+}
 
     /**
      * Add tc_label (TC-001, TC-002, ...) to each binary-tree row.
@@ -1587,13 +1638,26 @@ class GenealogyController extends Controller
      * @param  string  $baId
      * @return string
      */
+    // private function normalizeMainBaId(string $baId): string
+    // {
+    //     if (preg_match('/-(002|003)$/', $baId)) {
+    //         return preg_replace('/-(002|003)$/', '-001', $baId);
+    //     }
+    //     return $baId;
+    // }
+
     private function normalizeMainBaId(string $baId): string
-    {
-        if (preg_match('/-(002|003)$/', $baId)) {
-            return preg_replace('/-(002|003)$/', '-001', $baId);
-        }
-        return $baId;
-    }
+{
+    $baId = strtoupper(trim($baId));
+
+    $baseId = preg_replace(
+        '/(?:-\d{3,})+$/',
+        '',
+        $baId
+    );
+
+    return $baseId . '-001';
+}
 
     /**
      * Fetch memberDetails() with a short cache. Returns [] on error.
