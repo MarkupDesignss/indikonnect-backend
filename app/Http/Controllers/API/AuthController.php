@@ -4192,61 +4192,215 @@ class AuthController extends Controller
     //     }
     // }
 
+    // public function distributorStep4Pan(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone'           => 'required|min:10|max:15',
+    //             'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
+    //             'name_as_per_pan' => 'required|string|max:255',
+    //             'date_of_birth'   => 'required|date_format:d/m/Y',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             Log::warning('[Step4-PAN] Validation failed', [
+    //                 'errors' => $validator->errors()->toArray(),
+    //                 'phone'  => $request->phone,
+    //             ]);
+
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors(),
+    //             ], 422);
+    //         }
+
+    //         $user = User::where('phone', $request->phone)->first();
+
+    //         if (!$user) {
+    //             Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]);
+
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'User not found.',
+    //             ], 422);
+    //         }
+
+    //         if ($user->is_registered || $user->account_type !== 'distributor') {
+    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+    //         }
+
+
+    //         $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
+
+    //         if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
+    //             Log::warning('[Step4-PAN] Aadhaar not verified', [
+    //                 'user_id'          => $user->id,
+    //                 'profile_exists'   => (bool) $distributorProfile,
+    //                 'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
+    //             ]);
+
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Please submit Aadhaar details first.',
+    //             ], 422);
+    //         }
+
+    //         $pan = strtoupper($request->encrypted_pan);
+
+    //         $distributorProfile->update([
+    //             'encrypted_pan'   => encrypt($pan),
+    //             'pan_verified'    => 0,
+    //             'pan_verified_at' => null,
+    //             'kyc_status'      => 'pending',
+    //         ]);
+
+    //         $user->update([
+    //             'registration_step' => max($user->registration_step ?? 0, 4),
+    //             'pan_last4'         => substr($pan, -4),
+    //         ]);
+
+    //         $distributorProfile->refresh();
+    //         $user->refresh();
+
+    //         Log::info('[Step4-PAN] Saved to DB', [
+    //             'user_id' => $user->id,
+    //             'distributor_profile' => [
+    //                 'pan_verified'    => $distributorProfile->pan_verified,
+    //                 'pan_verified_at' => $distributorProfile->pan_verified_at,
+    //                 'kyc_status'      => $distributorProfile->kyc_status,
+    //             ],
+    //             'user' => [
+    //                 'registration_step' => $user->registration_step,
+    //                 'pan_last4'         => $user->pan_last4,
+    //             ],
+    //         ]);
+
+    //         return response()->json([
+    //             'status'       => true,
+    //             'message'      => 'PAN details saved successfully.',
+    //             'step'         => 4,
+    //             'next_step'    => 5,
+    //             'pan_verified' => false,
+    //             'pan_submitted' => true,
+    //             'pan_last4'    => '****' . substr($pan, -4),
+    //             'pan_name'     => $request->name_as_per_pan,
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         Log::error('[Step4-PAN] Exception', [
+    //             'message' => $e->getMessage(),
+    //             'line'    => $e->getLine(),
+    //             'file'    => $e->getFile(),
+    //             'trace'   => $e->getTraceAsString(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+
     public function distributorStep4Pan(Request $request)
-    {
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone'           => 'required|min:10|max:15',
-                'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
-                'name_as_per_pan' => 'required|string|max:255',
-                'date_of_birth'   => 'required|date_format:d/m/Y',
+{
+    $documentPath = null;
+
+    try {
+        $validator = Validator::make($request->all(), [
+            'phone'           => 'required|min:10|max:15',
+            'encrypted_pan'   => [
+                'required',
+                'string',
+                'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'
+            ],
+            'name_as_per_pan' => 'required|string|max:255',
+            'date_of_birth'   => 'required|date_format:d/m/Y',
+            'pan_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
+        ]);
+
+        if ($validator->fails()) {
+            Log::warning('[Step4-PAN] Validation failed', [
+                'errors' => $validator->errors()->toArray(),
+                'phone'  => $request->phone,
             ]);
 
-            if ($validator->fails()) {
-                Log::warning('[Step4-PAN] Validation failed', [
-                    'errors' => $validator->errors()->toArray(),
-                    'phone'  => $request->phone,
-                ]);
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
+        $user = User::where('phone', $request->phone)->first();
+
+        if (!$user) {
+            Log::warning('[Step4-PAN] User not found', [
+                'phone' => $request->phone
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => 'User not found.',
+            ], 422);
+        }
+
+        if ($user->is_registered || $user->account_type !== 'distributor') {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Invalid registration request.',
+            ], 422);
+        }
+
+        $distributorProfile = DistributorProfile::where(
+            'user_id',
+            $user->id
+        )->first();
+
+        if (
+            !$distributorProfile ||
+            empty($distributorProfile->encrypted_aadhaar)
+        ) {
+            Log::warning('[Step4-PAN] Aadhaar details not submitted', [
+                'user_id'        => $user->id,
+                'profile_exists' => (bool) $distributorProfile,
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => 'Please submit Aadhaar details first.',
+            ], 422);
+        }
+
+        $pan = strtoupper($request->encrypted_pan);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Upload PAN Document
+        |--------------------------------------------------------------------------
+        */
+
+        if ($request->hasFile('pan_doc')) {
+
+            $documentPath = $request->file('pan_doc')
+                ->store('pan_documents', 'local');
+
+            if (!$documentPath) {
+                throw new \RuntimeException(
+                    'PAN document upload failed.'
+                );
             }
+        }
 
-            $user = User::where('phone', $request->phone)->first();
+        /*
+        |--------------------------------------------------------------------------
+        | Save PAN Details Without Third-Party Verification
+        |--------------------------------------------------------------------------
+        */
 
-            if (!$user) {
-                Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'User not found.',
-                ], 422);
-            }
-
-            if ($user->is_registered || $user->account_type !== 'distributor') {
-                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-            }
-
-
-            $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
-
-            if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
-                Log::warning('[Step4-PAN] Aadhaar not verified', [
-                    'user_id'          => $user->id,
-                    'profile_exists'   => (bool) $distributorProfile,
-                    'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
-                ]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Please submit Aadhaar details first.',
-                ], 422);
-            }
-
-            $pan = strtoupper($request->encrypted_pan);
-
+        DB::transaction(function () use (
+            $user,
+            $distributorProfile,
+            $pan,
+            $documentPath
+        ) {
             $distributorProfile->update([
                 'encrypted_pan'   => encrypt($pan),
                 'pan_verified'    => 0,
@@ -4254,51 +4408,61 @@ class AuthController extends Controller
                 'kyc_status'      => 'pending',
             ]);
 
-            $user->update([
-                'registration_step' => max($user->registration_step ?? 0, 4),
-                'pan_last4'         => substr($pan, -4),
-            ]);
+            $userData = [
+                'registration_step' => max(
+                    $user->registration_step ?? 0,
+                    4
+                ),
+                'pan_last4' => substr($pan, -4),
+            ];
 
-            $distributorProfile->refresh();
-            $user->refresh();
+            // Update document only if a new file is uploaded
+            if ($documentPath !== null) {
+                $userData['pan_doc'] = $documentPath;
+            }
 
-            Log::info('[Step4-PAN] Saved to DB', [
-                'user_id' => $user->id,
-                'distributor_profile' => [
-                    'pan_verified'    => $distributorProfile->pan_verified,
-                    'pan_verified_at' => $distributorProfile->pan_verified_at,
-                    'kyc_status'      => $distributorProfile->kyc_status,
-                ],
-                'user' => [
-                    'registration_step' => $user->registration_step,
-                    'pan_last4'         => $user->pan_last4,
-                ],
-            ]);
+            $user->update($userData);
+        });
 
-            return response()->json([
-                'status'       => true,
-                'message'      => 'PAN details saved successfully.',
-                'step'         => 4,
-                'next_step'    => 5,
-                'pan_verified' => false,
-                'pan_submitted' => true,
-                'pan_last4'    => '****' . substr($pan, -4),
-                'pan_name'     => $request->name_as_per_pan,
-            ]);
-        } catch (\Exception $e) {
-            Log::error('[Step4-PAN] Exception', [
-                'message' => $e->getMessage(),
-                'line'    => $e->getLine(),
-                'file'    => $e->getFile(),
-                'trace'   => $e->getTraceAsString(),
-            ]);
+    } catch (\Exception $e) {
 
-            return response()->json([
-                'status'  => false,
-                'message' => $e->getMessage(),
-            ], 500);
+        // Delete newly uploaded document if saving fails
+        if ($documentPath) {
+            Storage::disk('local')->delete($documentPath);
         }
+
+        Log::error('[Step4-PAN] Exception', [
+            'exception_type' => get_class($e),
+            'line'           => $e->getLine(),
+            'file'           => $e->getFile(),
+        ]);
+
+        return response()->json([
+            'status'  => false,
+            'message' => 'Unable to save PAN details.',
+        ], 500);
     }
+
+    Log::info('[Step4-PAN] Saved to DB', [
+        'user_id'           => $user->id,
+        'registration_step' => $user->registration_step,
+        'pan_verified'      => false,
+        'kyc_status'        => 'pending',
+        'pan_doc_uploaded'  => !empty($user->pan_doc),
+    ]);
+
+    return response()->json([
+        'status'           => true,
+        'message'          => 'PAN details saved successfully.',
+        'step'             => 4,
+        'next_step'        => 5,
+        'pan_verified'     => false,
+        'pan_submitted'    => true,
+        'pan_last4'        => '****' . substr($pan, -4),
+        'pan_name'         => $request->name_as_per_pan,
+        'pan_doc_uploaded' => !empty($user->pan_doc),
+    ]);
+}
 
     /**
      * DISTRIBUTOR: Step 5 - Bank Account Details
