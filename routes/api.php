@@ -81,6 +81,11 @@ use App\Http\Controllers\API\SalesReportController;
 |--------------------------------------------------------------------------
 */
 
+Route::post(
+    '/auth/check-account',
+    [UserDashboardController::class, 'checkAccount']
+);
+
 Route::get('/check-email', [UserDashboardController::class, 'checkEmail']);
 Route::get('/pincode/{pincode}', [UserDashboardController::class, 'getPincode']);
 
