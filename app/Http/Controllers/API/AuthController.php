@@ -8223,10 +8223,11 @@ class AuthController extends Controller
 
         if ($preferredId !== $sponsorId) {
 
-            $treeResponse = $this->ignite->binaryTree(
-                $sponsorId,
-                5
-            );
+            // $treeResponse = $this->ignite->binaryTree(
+            //     $sponsorId,
+            //     5
+            // );
+            $treeResponse = $this->getSponsorBinaryTree($sponsorId);
 
             if (
                 (string) ($treeResponse['code'] ?? '') !==
@@ -8546,20 +8547,9 @@ class AuthController extends Controller
 
     private function getPreferredDistributors(string $sponsorId): array
     {
-        $sponsorId = $this->placementMainBaId($sponsorId);
+       $sponsorId = $this->placementMainBaId($sponsorId);
 
-        // Fetch sponsor's binary network from Ignite.
-        $response = $this->ignite->binaryTree($sponsorId, 5);
-
-        // Fallback for primary BA IDs without TC-001 suffix.
-        if (
-            (string) ($response['code'] ?? '') !==
-            (string) ResultCode::OK->value
-        ) {
-            $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
-
-            $response = $this->ignite->binaryTree($baseSponsorId, 5);
-        }
+       $response = $this->getSponsorBinaryTree($sponsorId);
 
         if (
             (string) ($response['code'] ?? '') !==
@@ -8677,5 +8667,48 @@ class AuthController extends Controller
 
         return $distributors->all();
     }
+
+    private function getSponsorBinaryTree(string $sponsorId): array
+{
+    $sponsorId = $this->placementMainBaId($sponsorId);
+
+    $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
+
+    foreach ([$sponsorId, $baseSponsorId] as $baId) {
+
+        $response = $this->ignite->binaryTree($baId, 5);
+
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
+            continue;
+        }
+
+        $root = collect($response['data']['rows'] ?? [])
+            ->first(fn ($row) =>
+                (int) ($row['level'] ?? -1) === 0
+            );
+
+        $rootBaId = strtoupper(trim(
+            (string) ($root['ba_id'] ?? '')
+        ));
+
+        if (
+            !empty($root['member_id']) &&
+            in_array(
+                $rootBaId,
+                [$sponsorId, $baseSponsorId],
+                true
+            )
+        ) {
+            return $response;
+        }
+    }
+
+    throw \Illuminate\Validation\ValidationException::withMessages([
+        'sponsor_id' => 'Unable to verify sponsor network.',
+    ]);
+}
 
 }
