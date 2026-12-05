@@ -1221,9 +1221,10 @@ class CheckoutService
             $item->product = $product;
             $item->variant = $variant;
 
-            $mandatoryItems = $this->buildMandatoryItemsForBuyNow($buyNowProductId, $buyNowVariantId);
+            // $mandatoryItems = $this->buildMandatoryItemsForBuyNow($buyNowProductId, $buyNowVariantId);
 
-            $cartItems = collect([$item])->merge($mandatoryItems);
+            // $cartItems = collect([$item])->merge($mandatoryItems);
+            $cartItems = collect([$item]);
         } else {
             $cart = Cart::with([
                 'items.product.taxCategory',
@@ -1244,7 +1245,7 @@ class CheckoutService
                 ]);
             }
 
-            $this->ensureMandatoryProductsInCart($cart);
+            // $this->ensureMandatoryProductsInCart($cart);
 
             $cart->load([
                 'items.product.taxCategory',
