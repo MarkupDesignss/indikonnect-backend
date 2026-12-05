@@ -10,6 +10,7 @@ use App\Models\Role;
 use App\Models\RoleUser;
 use App\Models\RefreshToken;
 use Illuminate\Support\Facades\Cache;
+use App\Mail\PasswordResetOtpMail;
 use App\Models\RejectedUser;
 use App\Mail\EmailVerificationOtpMail;
 use App\Models\AdminNotification;
@@ -3448,7 +3449,7 @@ class AuthController extends Controller
                 if (
                     !is_array($cachedSession) ||
                     (string) ($cachedSession['user_id'] ?? '')
-                        !== (string) $user->id ||
+                    !== (string) $user->id ||
                     !hash_equals(
                         (string) ($cachedSession['session_id'] ?? ''),
                         $sessionId
@@ -3618,11 +3619,13 @@ class AuthController extends Controller
 
                 $aadhaarDob = null;
 
-                foreach ([
-                    'd-m-Y',
-                    'd/m/Y',
-                    'Y-m-d',
-                ] as $format) {
+                foreach (
+                    [
+                        'd-m-Y',
+                        'd/m/Y',
+                        'Y-m-d',
+                    ] as $format
+                ) {
                     try {
                         $parsedDob = Carbon::createFromFormat(
                             '!' . $format,
@@ -3735,7 +3738,7 @@ class AuthController extends Controller
                         (int) $lockedUser->registration_step < 2 ||
                         $lockedUser->full_name !== $user->full_name ||
                         (string) $lockedUser->date_of_birth
-                            !== (string) $user->date_of_birth
+                        !== (string) $user->date_of_birth
                     ) {
                         throw new \RuntimeException(
                             'Registration details changed during verification.'
@@ -3779,11 +3782,9 @@ class AuthController extends Controller
                     'aadhaar_last4' => '****' . $aadhaarLast4,
                     'verified_name' => $verifiedName,
                 ]);
-
             } finally {
                 $lock->release();
             }
-
         } catch (\Throwable $e) {
             Log::error('[Step3-DigiLocker] Verification failed', [
                 'exception' => get_class($e),
@@ -3797,7 +3798,7 @@ class AuthController extends Controller
         }
     }
 
-    
+
     /**
      * DISTRIBUTOR: Step 4 - PAN Verification
      *
@@ -6391,15 +6392,17 @@ class AuthController extends Controller
                 //             ->subject('IndieKonnect Password Reset OTP');
                 //     }
                 // );
-                Mail::mailer('mailgun')->raw(
-                    "Your IndieKonnect password reset OTP is {$otp}. "
-                        . "This OTP is valid for 10 minutes. "
-                        . "Please do not share this OTP with anyone.",
-                    function ($message) use ($user) {
-                        $message->to($user->email)
-                            ->subject('IndieKonnect Password Reset OTP');
-                    }
-                );
+                // Mail::mailer('mailgun')->raw(
+                //     "Your IndieKonnect password reset OTP is {$otp}. "
+                //         . "This OTP is valid for 10 minutes. "
+                //         . "Please do not share this OTP with anyone.",
+                //     function ($message) use ($user) {
+                //         $message->to($user->email)
+                //             ->subject('IndieKonnect Password Reset OTP');
+                //     }
+                // );
+                Mail::mailer('mailgun')->to($user->email)
+                    ->send(new PasswordResetOtpMail($user, $otp));
 
                 Log::info('Password reset OTP accepted by Mailgun', [
                     'user_id' => $user->id,
@@ -7232,7 +7235,6 @@ class AuthController extends Controller
                     'has_more'     => $members->hasMorePages(),
                 ],
             ], 200);
-
         } catch (\Throwable $e) {
 
             Log::error('[HQ][WithoutKit] Failed to fetch members', [
@@ -7247,5 +7249,4 @@ class AuthController extends Controller
             ], 500);
         }
     }
-
 }
