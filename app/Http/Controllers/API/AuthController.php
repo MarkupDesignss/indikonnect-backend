@@ -7418,12 +7418,75 @@ class AuthController extends Controller
         return response()->json($response);
     }
 
+    /**
+     * Verify the sponsor independently of placement selection.
+     */
+    public function verifySponsor(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'phone' => 'required|string|min:10|max:15',
+            'sponsor_id' => 'required|string|max:50',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        try {
+            $sponsorId = $this->placementMainBaId($request->sponsor_id);
+            $baseBaId = preg_replace('/-001$/', '', $sponsorId);
+
+            if ($baseBaId === '') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid sponsor ID.',
+                ], 422);
+            }
+
+            $response = $this->ignite->validateSponsor($baseBaId);
+
+            if ((string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value) {
+                return response()->json([
+                    'status' => false,
+                    'message' => $response['msg']
+                        ?? $response['message']
+                        ?? 'Invalid sponsor ID.',
+                    'code' => $response['code'] ?? null,
+                ], 422);
+            }
+
+            $data = $response['data'] ?? [];
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Sponsor verified successfully.',
+                'data' => [
+                    'sponsor_id' => $sponsorId,
+                    'ba_id' => $data['ba_id'] ?? $sponsorId,
+                    'member_id' => $data['member_id'] ?? null,
+                    'fullname_masked' => $data['fullname_masked'] ?? null,
+                ],
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('[Verify Sponsor] ' . $e->getMessage());
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to verify sponsor right now.',
+            ], 503);
+        }
+    }
+
     public function verifyPlacementDistributor(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'phone' => 'required|string|min:10|max:15',
             'sponsor_id' => 'required|string|max:50',
-            'preferred_placement_ba_id' => 'nullable|string|max:50',
+            'preferred_placement_ba_id' => 'required|string|max:50',
         ]);
 
         if ($validator->fails()) {
@@ -7439,7 +7502,7 @@ class AuthController extends Controller
             );
 
             $preferredId = $this->placementMainBaId(
-                $request->preferred_placement_ba_id ?: $sponsorId
+                $request->preferred_placement_ba_id
             );
 
             $data = $this->getRegistrationPlacementOptions(
