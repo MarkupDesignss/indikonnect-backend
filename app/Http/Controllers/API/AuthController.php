@@ -2152,7 +2152,6 @@ class AuthController extends Controller
                 'phone_verified' => true,
                 'user' => $user,
                 'temp_token' => $user->temp_token, // Return temp token
-                'placement_access_token' => $this->issuePlacementAccessToken($user->fresh()),
             ]);
         } catch (\Exception $e) {
             Log::error('Verify phone OTP error: ' . $e->getMessage());
@@ -2283,7 +2282,6 @@ class AuthController extends Controller
                 'message' => 'Email verified successfully.',
                 'email_verified' => true,
                 'temp_token' => $user->temp_token, // Return temp token
-                'placement_access_token' => $this->issuePlacementAccessToken($user->fresh()),
             ]);
         } catch (\Exception $e) {
             Log::error('Verify email OTP error: ' . $e->getMessage());
@@ -2889,7 +2887,9 @@ class AuthController extends Controller
         */
 
             try {
-                $response = $this->validatePlacementSponsor($sponsorId);
+                $response = $this->ignite->validateSponsor(
+                    $sponsorValidationId
+                );
             } catch (\Exception $e) {
                 Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
                     'user_id' => $user->id,
@@ -3801,218 +3801,83 @@ class AuthController extends Controller
     //     }
     // }
 
-    //    public function distributorStep3Aadhaar(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone'             => 'required|min:10|max:15',
-    //             'encrypted_aadhaar' => 'required|digits:12',
-    //             'aadhaar_consent'   => 'required|in:1',
-    //             'reference_id'      => 'nullable|string',
-    //             'otp'               => 'nullable|digits:6',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             Log::warning('[Step3-Aadhaar] Validation failed', [
-    //                 'errors' => $validator->errors()->toArray(),
-    //                 'phone'  => $request->phone,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors(),
-    //             ], 422);
-    //         }
-
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         if (!$user) {
-    //             Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.',
-    //             ], 422);
-    //         }
-
-    //         if ($user->is_registered || $user->account_type !== 'distributor') {
-    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-    //         }
-
-
-    //         if ($user->registration_step < 2) {
-    //             return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
-    //         }
-
-    //         $aadhaarNumber = $request->encrypted_aadhaar;
-
-    //         DB::transaction(function () use ($user, $request, $aadhaarNumber) {
-    //             DistributorProfile::updateOrCreate(
-    //                 ['user_id' => $user->id],
-    //                 [
-    //                     'encrypted_aadhaar' => encrypt($aadhaarNumber),
-    //                     'aadhaar_consent' => $request->aadhaar_consent,
-    //                     'aadhaar_verified' => 0,
-    //                     'aadhaar_verified_at' => null,
-    //                     'kyc_status' => 'pending',
-    //                 ]
-    //             );
-    //             $user->update([
-    //                 'registration_step' => max($user->registration_step ?? 0, 3),
-    //                 'aadhaar_last4' => substr($aadhaarNumber, -4),
-    //             ]);
-    //         });
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => 'Aadhaar details saved successfully.',
-    //             'step' => 3,
-    //             'next_step' => 4,
-    //             'aadhaar_verified' => false,
-    //             'aadhaar_submitted' => true,
-    //             'otp_required' => false,
-    //             'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]);
-    //         return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
-    //     }
-    // }
-
     public function distributorStep3Aadhaar(Request $request)
-{
-    $documentPath = null;
-
-    try {
-        $validator = Validator::make($request->all(), [
-            'phone'             => 'required|min:10|max:15',
-            'encrypted_aadhaar' => 'required|digits:12',
-            'aadhaar_consent'   => 'required|in:1',
-            'reference_id'      => 'nullable|string',
-            'otp'               => 'nullable|digits:6',
-            'adhar_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
-        ]);
-
-        if ($validator->fails()) {
-            Log::warning('[Step3-Aadhaar] Validation failed', [
-                'errors' => $validator->errors()->toArray(),
-                'phone'  => $request->phone,
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone'             => 'required|min:10|max:15',
+                'encrypted_aadhaar' => 'required|digits:12',
+                'aadhaar_consent'   => 'required|in:1',
+                'reference_id'      => 'nullable|string',
+                'otp'               => 'nullable|digits:6',
             ]);
 
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
-        }
+            if ($validator->fails()) {
+                Log::warning('[Step3-Aadhaar] Validation failed', [
+                    'errors' => $validator->errors()->toArray(),
+                    'phone'  => $request->phone,
+                ]);
 
-        $user = User::where('phone', $request->phone)->first();
-
-        if (!$user) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'User not found.',
-            ], 422);
-        }
-
-        if ($user->is_registered || $user->account_type !== 'distributor') {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Invalid registration request.',
-            ], 422);
-        }
-
-        if ($user->registration_step < 2) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Invalid registration step.',
-            ], 422);
-        }
-
-        $aadhaarNumber = $request->encrypted_aadhaar;
-
-        /*
-        |--------------------------------------------------------------------------
-        | Upload Aadhaar Document
-        |--------------------------------------------------------------------------
-        */
-
-        if ($request->hasFile('adhar_doc')) {
-            $documentPath = $request->file('adhar_doc')
-                ->store('aadhaar_documents', 'local');
-
-            if (!$documentPath) {
-                throw new \RuntimeException('Document upload failed.');
-            }
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Save Aadhaar Details Without Third-Party Verification
-        |--------------------------------------------------------------------------
-        */
-
-        DB::transaction(function () use (
-            $user,
-            $request,
-            $aadhaarNumber,
-            $documentPath
-        ) {
-            DistributorProfile::updateOrCreate(
-                ['user_id' => $user->id],
-                [
-                    'encrypted_aadhaar'   => encrypt($aadhaarNumber),
-                    'aadhaar_consent'     => $request->aadhaar_consent,
-                    'aadhaar_verified'    => 0,
-                    'aadhaar_verified_at' => null,
-                    'kyc_status'          => 'pending',
-                ]
-            );
-
-            $userData = [
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    3
-                ),
-                'aadhaar_last4' => substr($aadhaarNumber, -4),
-            ];
-
-            // Update document only when a new file is uploaded
-            if ($documentPath !== null) {
-                $userData['adhar_doc'] = $documentPath;
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
             }
 
-            $user->update($userData);
-        });
+            $user = User::where('phone', $request->phone)->first();
 
-        return response()->json([
-            'status'             => true,
-            'message'            => 'Aadhaar details saved successfully.',
-            'step'               => 3,
-            'next_step'          => 4,
-            'aadhaar_verified'   => false,
-            'aadhaar_submitted'  => true,
-            'otp_required'       => false,
-            'aadhaar_last4'      => '****' . substr($aadhaarNumber, -4),
-            'adhar_doc_uploaded' => !empty($user->adhar_doc),
-        ]);
+            if (!$user) {
+                Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
 
-    } catch (\Exception $e) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'User not found.',
+                ], 422);
+            }
 
-        // Remove uploaded file if database operation fails
-        if ($documentPath) {
-            Storage::disk('local')->delete($documentPath);
+            if ($user->is_registered || $user->account_type !== 'distributor') {
+                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+            }
+
+
+            if ($user->registration_step < 2) {
+                return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
+            }
+
+            $aadhaarNumber = $request->encrypted_aadhaar;
+
+            DB::transaction(function () use ($user, $request, $aadhaarNumber) {
+                DistributorProfile::updateOrCreate(
+                    ['user_id' => $user->id],
+                    [
+                        'encrypted_aadhaar' => encrypt($aadhaarNumber),
+                        'aadhaar_consent' => $request->aadhaar_consent,
+                        'aadhaar_verified' => 0,
+                        'aadhaar_verified_at' => null,
+                        'kyc_status' => 'pending',
+                    ]
+                );
+                $user->update([
+                    'registration_step' => max($user->registration_step ?? 0, 3),
+                    'aadhaar_last4' => substr($aadhaarNumber, -4),
+                ]);
+            });
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Aadhaar details saved successfully.',
+                'step' => 3,
+                'next_step' => 4,
+                'aadhaar_verified' => false,
+                'aadhaar_submitted' => true,
+                'otp_required' => false,
+                'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
+            ]);
+        } catch (\Exception $e) {
+            Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]);
+            return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
         }
-
-        Log::error('[Step3-Aadhaar] Save failed', [
-            'exception_type' => get_class($e),
-        ]);
-
-        return response()->json([
-            'status'  => false,
-            'message' => 'Unable to save Aadhaar details.',
-        ], 500);
     }
-}
 
 
     /**
@@ -4192,215 +4057,61 @@ class AuthController extends Controller
     //     }
     // }
 
-    // public function distributorStep4Pan(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone'           => 'required|min:10|max:15',
-    //             'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
-    //             'name_as_per_pan' => 'required|string|max:255',
-    //             'date_of_birth'   => 'required|date_format:d/m/Y',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             Log::warning('[Step4-PAN] Validation failed', [
-    //                 'errors' => $validator->errors()->toArray(),
-    //                 'phone'  => $request->phone,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors(),
-    //             ], 422);
-    //         }
-
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         if (!$user) {
-    //             Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.',
-    //             ], 422);
-    //         }
-
-    //         if ($user->is_registered || $user->account_type !== 'distributor') {
-    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-    //         }
-
-
-    //         $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
-
-    //         if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
-    //             Log::warning('[Step4-PAN] Aadhaar not verified', [
-    //                 'user_id'          => $user->id,
-    //                 'profile_exists'   => (bool) $distributorProfile,
-    //                 'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'Please submit Aadhaar details first.',
-    //             ], 422);
-    //         }
-
-    //         $pan = strtoupper($request->encrypted_pan);
-
-    //         $distributorProfile->update([
-    //             'encrypted_pan'   => encrypt($pan),
-    //             'pan_verified'    => 0,
-    //             'pan_verified_at' => null,
-    //             'kyc_status'      => 'pending',
-    //         ]);
-
-    //         $user->update([
-    //             'registration_step' => max($user->registration_step ?? 0, 4),
-    //             'pan_last4'         => substr($pan, -4),
-    //         ]);
-
-    //         $distributorProfile->refresh();
-    //         $user->refresh();
-
-    //         Log::info('[Step4-PAN] Saved to DB', [
-    //             'user_id' => $user->id,
-    //             'distributor_profile' => [
-    //                 'pan_verified'    => $distributorProfile->pan_verified,
-    //                 'pan_verified_at' => $distributorProfile->pan_verified_at,
-    //                 'kyc_status'      => $distributorProfile->kyc_status,
-    //             ],
-    //             'user' => [
-    //                 'registration_step' => $user->registration_step,
-    //                 'pan_last4'         => $user->pan_last4,
-    //             ],
-    //         ]);
-
-    //         return response()->json([
-    //             'status'       => true,
-    //             'message'      => 'PAN details saved successfully.',
-    //             'step'         => 4,
-    //             'next_step'    => 5,
-    //             'pan_verified' => false,
-    //             'pan_submitted' => true,
-    //             'pan_last4'    => '****' . substr($pan, -4),
-    //             'pan_name'     => $request->name_as_per_pan,
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('[Step4-PAN] Exception', [
-    //             'message' => $e->getMessage(),
-    //             'line'    => $e->getLine(),
-    //             'file'    => $e->getFile(),
-    //             'trace'   => $e->getTraceAsString(),
-    //         ]);
-
-    //         return response()->json([
-    //             'status'  => false,
-    //             'message' => $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
-
     public function distributorStep4Pan(Request $request)
-{
-    $documentPath = null;
-
-    try {
-        $validator = Validator::make($request->all(), [
-            'phone'           => 'required|min:10|max:15',
-            'encrypted_pan'   => [
-                'required',
-                'string',
-                'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'
-            ],
-            'name_as_per_pan' => 'required|string|max:255',
-            'date_of_birth'   => 'required|date_format:d/m/Y',
-            'pan_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
-        ]);
-
-        if ($validator->fails()) {
-            Log::warning('[Step4-PAN] Validation failed', [
-                'errors' => $validator->errors()->toArray(),
-                'phone'  => $request->phone,
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone'           => 'required|min:10|max:15',
+                'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
+                'name_as_per_pan' => 'required|string|max:255',
+                'date_of_birth'   => 'required|date_format:d/m/Y',
             ]);
 
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
-        }
+            if ($validator->fails()) {
+                Log::warning('[Step4-PAN] Validation failed', [
+                    'errors' => $validator->errors()->toArray(),
+                    'phone'  => $request->phone,
+                ]);
 
-        $user = User::where('phone', $request->phone)->first();
-
-        if (!$user) {
-            Log::warning('[Step4-PAN] User not found', [
-                'phone' => $request->phone
-            ]);
-
-            return response()->json([
-                'status'  => false,
-                'message' => 'User not found.',
-            ], 422);
-        }
-
-        if ($user->is_registered || $user->account_type !== 'distributor') {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Invalid registration request.',
-            ], 422);
-        }
-
-        $distributorProfile = DistributorProfile::where(
-            'user_id',
-            $user->id
-        )->first();
-
-        if (
-            !$distributorProfile ||
-            empty($distributorProfile->encrypted_aadhaar)
-        ) {
-            Log::warning('[Step4-PAN] Aadhaar details not submitted', [
-                'user_id'        => $user->id,
-                'profile_exists' => (bool) $distributorProfile,
-            ]);
-
-            return response()->json([
-                'status'  => false,
-                'message' => 'Please submit Aadhaar details first.',
-            ], 422);
-        }
-
-        $pan = strtoupper($request->encrypted_pan);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Upload PAN Document
-        |--------------------------------------------------------------------------
-        */
-
-        if ($request->hasFile('pan_doc')) {
-
-            $documentPath = $request->file('pan_doc')
-                ->store('pan_documents', 'local');
-
-            if (!$documentPath) {
-                throw new \RuntimeException(
-                    'PAN document upload failed.'
-                );
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
             }
-        }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Save PAN Details Without Third-Party Verification
-        |--------------------------------------------------------------------------
-        */
+            $user = User::where('phone', $request->phone)->first();
 
-        DB::transaction(function () use (
-            $user,
-            $distributorProfile,
-            $pan,
-            $documentPath
-        ) {
+            if (!$user) {
+                Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]);
+
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'User not found.',
+                ], 422);
+            }
+
+            if ($user->is_registered || $user->account_type !== 'distributor') {
+                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+            }
+
+
+            $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
+
+            if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
+                Log::warning('[Step4-PAN] Aadhaar not verified', [
+                    'user_id'          => $user->id,
+                    'profile_exists'   => (bool) $distributorProfile,
+                    'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
+                ]);
+
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Please submit Aadhaar details first.',
+                ], 422);
+            }
+
+            $pan = strtoupper($request->encrypted_pan);
+
             $distributorProfile->update([
                 'encrypted_pan'   => encrypt($pan),
                 'pan_verified'    => 0,
@@ -4408,61 +4119,51 @@ class AuthController extends Controller
                 'kyc_status'      => 'pending',
             ]);
 
-            $userData = [
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    4
-                ),
-                'pan_last4' => substr($pan, -4),
-            ];
+            $user->update([
+                'registration_step' => max($user->registration_step ?? 0, 4),
+                'pan_last4'         => substr($pan, -4),
+            ]);
 
-            // Update document only if a new file is uploaded
-            if ($documentPath !== null) {
-                $userData['pan_doc'] = $documentPath;
-            }
+            $distributorProfile->refresh();
+            $user->refresh();
 
-            $user->update($userData);
-        });
+            Log::info('[Step4-PAN] Saved to DB', [
+                'user_id' => $user->id,
+                'distributor_profile' => [
+                    'pan_verified'    => $distributorProfile->pan_verified,
+                    'pan_verified_at' => $distributorProfile->pan_verified_at,
+                    'kyc_status'      => $distributorProfile->kyc_status,
+                ],
+                'user' => [
+                    'registration_step' => $user->registration_step,
+                    'pan_last4'         => $user->pan_last4,
+                ],
+            ]);
 
-    } catch (\Exception $e) {
+            return response()->json([
+                'status'       => true,
+                'message'      => 'PAN details saved successfully.',
+                'step'         => 4,
+                'next_step'    => 5,
+                'pan_verified' => false,
+                'pan_submitted' => true,
+                'pan_last4'    => '****' . substr($pan, -4),
+                'pan_name'     => $request->name_as_per_pan,
+            ]);
+        } catch (\Exception $e) {
+            Log::error('[Step4-PAN] Exception', [
+                'message' => $e->getMessage(),
+                'line'    => $e->getLine(),
+                'file'    => $e->getFile(),
+                'trace'   => $e->getTraceAsString(),
+            ]);
 
-        // Delete newly uploaded document if saving fails
-        if ($documentPath) {
-            Storage::disk('local')->delete($documentPath);
+            return response()->json([
+                'status'  => false,
+                'message' => $e->getMessage(),
+            ], 500);
         }
-
-        Log::error('[Step4-PAN] Exception', [
-            'exception_type' => get_class($e),
-            'line'           => $e->getLine(),
-            'file'           => $e->getFile(),
-        ]);
-
-        return response()->json([
-            'status'  => false,
-            'message' => 'Unable to save PAN details.',
-        ], 500);
     }
-
-    Log::info('[Step4-PAN] Saved to DB', [
-        'user_id'           => $user->id,
-        'registration_step' => $user->registration_step,
-        'pan_verified'      => false,
-        'kyc_status'        => 'pending',
-        'pan_doc_uploaded'  => !empty($user->pan_doc),
-    ]);
-
-    return response()->json([
-        'status'           => true,
-        'message'          => 'PAN details saved successfully.',
-        'step'             => 4,
-        'next_step'        => 5,
-        'pan_verified'     => false,
-        'pan_submitted'    => true,
-        'pan_last4'        => '****' . substr($pan, -4),
-        'pan_name'         => $request->name_as_per_pan,
-        'pan_doc_uploaded' => !empty($user->pan_doc),
-    ]);
-}
 
     /**
      * DISTRIBUTOR: Step 5 - Bank Account Details
@@ -5350,7 +5051,7 @@ class AuthController extends Controller
     //     }
     // }
 
-        public function distributorStep7Submit(Request $request)
+    public function distributorStep7Submit(Request $request)
     {
         try {
             $validator = Validator::make($request->all(), [
@@ -6258,7 +5959,7 @@ class AuthController extends Controller
             'step_7_submitted' => $user->is_registered == 1,
         ];
     }
-    
+
     /**
      * Get Current User with Role
      */
@@ -7717,73 +7418,12 @@ class AuthController extends Controller
         return response()->json($response);
     }
 
-    // public function verifyPlacementDistributor(Request $request)
-    // {
-    //     $validator = Validator::make($request->all(), [
-    //         'phone' => 'required|string|min:10|max:15',
-    //         'sponsor_id' => 'required|string|max:50',
-    //         'preferred_placement_ba_id' => 'nullable|string|max:50',
-    //     ]);
-
-    //     if ($validator->fails()) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'errors' => $validator->errors(),
-    //         ], 422);
-    //     }
-
-    //     try {
-    //         $sponsorId = $this->placementMainBaId(
-    //             $request->sponsor_id
-    //         );
-
-    //         $preferredId = $this->placementMainBaId(
-    //             $request->preferred_placement_ba_id ?: $sponsorId
-    //         );
-
-    //         $data = $this->getRegistrationPlacementOptions(
-    //             $sponsorId,
-    //             $preferredId
-    //         );
-
-    //         foreach ($data['tracking_centres'] as &$centre) {
-    //             foreach ($centre['placement_sides'] as &$side) {
-    //                 unset($side['placement_member_id']);
-    //             }
-    //             unset($side);
-    //         }
-    //         unset($centre);
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => 'Distributor verified successfully.',
-    //             'data' => $data,
-    //         ]);
-    //     } catch (\Illuminate\Validation\ValidationException $e) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => $e->getMessage(),
-    //             'errors' => $e->errors(),
-    //         ], 422);
-    //     } catch (\Throwable $e) {
-    //         Log::error('[Verify Placement] ' . $e->getMessage());
-
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'Unable to verify placement right now.',
-    //         ], 503);
-    //     }
-    // }
-
     public function verifyPlacementDistributor(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'phone' => 'required|string|min:10|max:15',
-            'sponsor_id' => 'required_without:ba_id|nullable|string|max:50',
-            'ba_id' => 'required_without:sponsor_id|nullable|string|max:50',
-            'placement_access_token' => 'nullable|string|size:64',
+            'sponsor_id' => 'required|string|max:50',
             'preferred_placement_ba_id' => 'nullable|string|max:50',
-            'expansion_token' => 'nullable|string|size:64',
         ]);
 
         if ($validator->fails()) {
@@ -7794,104 +7434,25 @@ class AuthController extends Controller
         }
 
         try {
-
             $sponsorId = $this->placementMainBaId(
-                $request->sponsor_id ?: $request->ba_id
+                $request->sponsor_id
             );
 
             $preferredId = $this->placementMainBaId(
                 $request->preferred_placement_ba_id ?: $sponsorId
             );
 
-            $fullTreeAccess = $this->hasPlacementAccess($request);
-            if ($request->filled('placement_access_token') && !$fullTreeAccess) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Placement session expired. Verify your phone and email again.',
-                ], 403);
-            }
-            if ($fullTreeAccess) {
-                $rateKey = 'placement-tree:' . hash('sha256', (string) $request->phone);
-                if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($rateKey, 15)) {
-                    return response()->json(['status' => false, 'message' => 'Too many tree requests. Please retry shortly.'], 429);
-                }
-                \Illuminate\Support\Facades\RateLimiter::hit($rateKey, 60);
-            }
-
-            // A branch request must carry its server-issued continuation token.
-            if ($request->filled('sponsor_id') && $request->filled('ba_id') && !$request->filled('expansion_token')) {
-                return response()->json(['status' => false, 'message' => 'Missing expansion_token for branch request.'], 422);
-            }
-            // A cursor can only expand a previously verified boundary node.
-            if ($request->filled('expansion_token')) {
-                if (!$fullTreeAccess) {
-                    return response()->json(['status' => false, 'message' => 'A verified placement session is required. Verify phone and email OTP again.'], 403);
-                }
-                return $this->expandPreferredDistributors($request, $sponsorId, $fullTreeAccess);
-            }
-
-            // Existing sponsor and placement verification.
             $data = $this->getRegistrationPlacementOptions(
                 $sponsorId,
-                $preferredId,
-                $fullTreeAccess
+                $preferredId
             );
 
-            // Fetch preferred distributors from sponsor network.
-            try {
-
-                $tree = $this->getSponsorBinaryTree($sponsorId);
-                $page = $fullTreeAccess
-                    ? $this->collectPreferredTree($sponsorId, (string) $request->phone, $tree['data']['rows'], [], $preferredId)
-                    : $this->preferredExpansionPage($sponsorId, (string) $request->phone, $tree['data']['rows'], []);
-                $page['full_tree_access'] = $fullTreeAccess;
-                if (!$fullTreeAccess) $page['tree_complete'] = false;
-                $data = array_merge($data, $page);
-
-                $data['preferred_distributors_available'] = true;
-
-            } catch (\Throwable $e) {
-
-                Log::warning('[Verify Placement] Sponsor network unavailable', [
-                    'sponsor_id' => $sponsorId,
-                    'error' => $e->getMessage(),
-                ]);
-
-                // Preserve existing registration flow if listing fails.
-                $baseId = preg_replace('/-001$/', '', $sponsorId);
-
-                $data['preferred_distributors'] = [
-                    [
-                        'member_id' => null,
-                        'ba_id' => $sponsorId,
-                        'display_ba_id' => $baseId,
-                        'full_name' => $data['fullname_masked'] ?? null,
-                        'level' => 0,
-                        'is_sponsor' => true,
-                        'label' => $baseId . ' - Sponsor',
-                    ],
-                ];
-
-                $data['preferred_distributors_available'] = false;
-                $data['preferred_expansions'] = [];
-                $data['has_more_preferred_distributors'] = false;
-                $data['preferred_network_limited'] = true;
-                $data['tree_complete'] = false;
-                $data['binary_tree'] = null;
-                $data['preferred_binary_tree'] = null;
-                $data['full_tree_access'] = $fullTreeAccess;
-            }
-
-            // Hide internal placement member IDs.
             foreach ($data['tracking_centres'] as &$centre) {
-
                 foreach ($centre['placement_sides'] as &$side) {
                     unset($side['placement_member_id']);
                 }
-
                 unset($side);
             }
-
             unset($centre);
 
             return response()->json([
@@ -7899,23 +7460,14 @@ class AuthController extends Controller
                 'message' => 'Distributor verified successfully.',
                 'data' => $data,
             ]);
-
         } catch (\Illuminate\Validation\ValidationException $e) {
-
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage(),
                 'errors' => $e->errors(),
             ], 422);
-
         } catch (\Throwable $e) {
-
-            Log::error('[Verify Placement] Failed', [
-                'sponsor_id' => $request->sponsor_id,
-                'preferred_placement_ba_id' =>
-                    $request->preferred_placement_ba_id,
-                'error' => $e->getMessage(),
-            ]);
+            Log::error('[Verify Placement] ' . $e->getMessage());
 
             return response()->json([
                 'status' => false,
@@ -7923,7 +7475,6 @@ class AuthController extends Controller
             ], 503);
         }
     }
-
 
     private function placementMainBaId(string $baId): string
     {
@@ -8203,8 +7754,7 @@ class AuthController extends Controller
 
     private function getRegistrationPlacementOptions(
         string $sponsorId,
-        string $preferredId,
-        bool $allowDeepSearch = false
+        string $preferredId
     ): array {
 
         // Normalize both IDs for internal placement.
@@ -8223,7 +7773,9 @@ class AuthController extends Controller
             $sponsorId
         );
 
-        $sponsorResponse = $this->validatePlacementSponsor($sponsorId);
+        $sponsorResponse = $this->ignite->validateSponsor(
+            $sponsorValidationId
+        );
 
         if (
             (string) ($sponsorResponse['code'] ?? '') !==
@@ -8256,11 +7808,6 @@ class AuthController extends Controller
         }
 
         $preferredMember = $preferredResponse['data'] ?? [];
-        if (!$this->preferredNodeMatches($preferredMember, $preferredId, (int) $preferredMember['member_id'])) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'preferred_placement_ba_id' => 'Preferred distributor response did not match the requested BA ID.',
-            ]);
-        }
 
         /*
         |--------------------------------------------------------------------------
@@ -8269,9 +7816,37 @@ class AuthController extends Controller
         */
 
         if ($preferredId !== $sponsorId) {
-            $this->assertPreferredNetworkMember(
-                $sponsorId, $preferredId, (int) $preferredMember['member_id'], $preferredMember, $allowDeepSearch
+
+            $treeResponse = $this->ignite->binaryTree(
+                $sponsorId,
+                5
             );
+
+            if (
+                (string) ($treeResponse['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'sponsor_id' =>
+                    'Unable to verify sponsor network.',
+                ]);
+            }
+
+            $isEligible = collect(
+                $treeResponse['data']['rows'] ?? []
+            )->contains(function ($row) use ($preferredMember) {
+
+                return !empty($preferredMember['member_id'])
+                    && (int) ($row['member_id'] ?? 0)
+                    === (int) $preferredMember['member_id'];
+            });
+
+            if (!$isEligible) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'preferred_placement_ba_id' =>
+                    'Distributor could not be verified within the sponsor network.',
+                ]);
+            }
         }
 
         /*
@@ -8341,22 +7916,20 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $distributor = User::whereIn('distributor_id', [
-            $preferredId, preg_replace('/-001$/', '', $preferredId),
-        ])->first();
+        $distributor = User::where(
+            'distributor_id',
+            $preferredId
+        )->first();
 
-        $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
-        if (!$sponsorName) {
-            $sponsorLocal = User::whereIn('distributor_id', [$sponsorId, $sponsorValidationId])->value('full_name');
-            $sponsorName = $sponsorLocal ? Str::mask($sponsorLocal, '*', 2) : null;
-        }
-        $localName = $distributor?->full_name;
+        $sponsorName =
+            $sponsorResponse['data']['fullname_masked'] ?? null;
+
         $distributorName = $preferredId === $sponsorId
             ? $sponsorName
-            : ($preferredMember['fullname_masked'] ?? null);
-        if (!$distributorName && $localName) {
-            $distributorName = Str::mask($localName, '*', 2);
-        }
+            : (
+                $preferredMember['fullname_masked']
+                ?? $distributor?->full_name
+            );
 
         /*
         |--------------------------------------------------------------------------
@@ -8500,672 +8073,5 @@ class AuthController extends Controller
                 'message' => 'Unable to fetch members without KIT.',
             ], 500);
         }
-    }
-
-    // private function getPreferredDistributors(string $sponsorId): array
-    // {
-    //     $sponsorId = $this->placementMainBaId($sponsorId);
-
-    //     $response = $this->ignite->binaryTree($sponsorId, 5);
-
-    //     if (
-    //         (string) ($response['code'] ?? '') !==
-    //         (string) ResultCode::OK->value
-    //     ) {
-    //         throw \Illuminate\Validation\ValidationException::withMessages([
-    //             'sponsor_id' => 'Unable to fetch sponsor network.',
-    //         ]);
-    //     }
-
-    //     $rows = collect($response['data']['rows'] ?? [])
-    //         ->filter(function ($row) {
-    //             return !empty($row['ba_id'])
-    //                 && str_ends_with($row['ba_id'], '-001');
-    //         })
-    //         ->unique('ba_id')
-    //         ->values();
-
-    //     $lookupIds = $rows->pluck('ba_id')
-    //         ->flatMap(function ($baId) {
-    //             return [
-    //                 $baId,
-    //                 preg_replace('/-001$/', '', $baId),
-    //             ];
-    //         })
-    //         ->unique()
-    //         ->values()
-    //         ->all();
-
-    //     $users = User::whereIn('distributor_id', $lookupIds)
-    //         ->get(['distributor_id', 'full_name'])
-    //         ->keyBy('distributor_id');
-
-    //     return $rows->map(function ($row) use ($users, $sponsorId) {
-
-    //         $baId = $row['ba_id'];
-    //         $baseId = preg_replace('/-001$/', '', $baId);
-
-    //         $localUser = $users->get($baId)
-    //             ?? $users->get($baseId);
-
-    //         return [
-    //             'member_id' => $row['member_id'] ?? null,
-    //             'ba_id' => $baId,
-    //             'display_ba_id' => $baseId,
-    //             'full_name' => $localUser?->full_name,
-    //             'level' => $row['level'] ?? null,
-    //             'is_sponsor' => $baId === $sponsorId,
-    //             'label' => $baseId . (
-    //                 $localUser?->full_name
-    //                     ? ' - ' . $localUser->full_name
-    //                     : ''
-    //             ),
-    //         ];
-
-    //     })->values()->all();
-    // }
-
-    private function getPreferredDistributors(string $sponsorId, array $rows): array
-    {
-        $sponsorId = $this->placementMainBaId($sponsorId);
-        $rows = collect($rows);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Filter Main BA Accounts Only
-        |--------------------------------------------------------------------------
-        |
-        | AIA4940313          => Accept
-        | AIA4940313-001      => Accept
-        | AIA4940313-002      => Exclude
-        | AIA4940313-003      => Exclude
-        | AIA4940313-001-004  => Exclude
-        | null               => Exclude
-        |
-        */
-
-        $rows = $rows
-            ->filter(function ($row) {
-
-                $baId = strtoupper(trim(
-                    (string) ($row['ba_id'] ?? '')
-                ));
-
-                if ($baId === '') {
-                    return false;
-                }
-
-                return preg_match(
-                    '/^[A-Z0-9]+(?:-001)?$/',
-                    $baId
-                ) === 1;
-            })
-            ->unique(function ($row) {
-                return $this->placementMainBaId($row['ba_id']);
-            })
-            ->sortBy('level')
-            ->values();
-
-        // Prepare local database lookup IDs.
-        $lookupIds = $rows->flatMap(function ($row) {
-
-            $baId = $this->placementMainBaId($row['ba_id']);
-
-            return [
-                $baId,
-                preg_replace('/-001$/', '', $baId),
-            ];
-
-        })->unique()->values()->all();
-
-        // Fetch distributor names in a single database query.
-        $users = User::whereIn('distributor_id', $lookupIds)
-            ->get([
-                'distributor_id',
-                'full_name',
-            ])
-            ->keyBy('distributor_id');
-
-        $distributors = $rows->map(function ($row) use (
-            $users,
-            $sponsorId
-        ) {
-
-            $baId = $this->placementMainBaId($row['ba_id']);
-
-            $baseId = preg_replace('/-001$/', '', $baId);
-
-            $localUser = $users->get($baId)
-                ?? $users->get($baseId);
-
-            $isSponsor = $baId === $sponsorId;
-
-            // Mask names for the pre-registration endpoint.
-            $fullName = $localUser?->full_name;
-
-            $maskedName = $fullName
-                ? \Illuminate\Support\Str::mask($fullName, '*', 2)
-                : null;
-
-            return [
-                'member_id' => $row['member_id'] ?? null,
-                'ba_id' => $baId,
-                'display_ba_id' => $baseId,
-                'full_name' => $maskedName,
-                'level' => (int) ($row['level'] ?? 0),
-                'is_sponsor' => $isSponsor,
-                'label' => $baseId . (
-                    $isSponsor
-                        ? ' - Sponsor'
-                        : ($maskedName ? ' - ' . $maskedName : '')
-                ),
-            ];
-
-        })->values();
-
-        return $distributors->all();
-    }
-
-    private function getSponsorBinaryTree(string $sponsorId): array
-{
-    $sponsorId = $this->placementMainBaId($sponsorId);
-
-    $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
-
-    foreach ([$sponsorId, $baseSponsorId] as $baId) {
-
-        $response = $this->ignite->binaryTree($baId, 5);
-
-        if (
-            (string) ($response['code'] ?? '') !==
-            (string) ResultCode::OK->value
-        ) {
-            continue;
-        }
-
-        $root = collect($response['data']['rows'] ?? [])
-            ->first(fn ($row) =>
-                (int) ($row['level'] ?? -1) === 0
-            );
-
-        $rootBaId = strtoupper(trim(
-            (string) ($root['ba_id'] ?? '')
-        ));
-
-        if (
-            !empty($root['member_id']) &&
-            in_array(
-                $rootBaId,
-                [$sponsorId, $baseSponsorId],
-                true
-            )
-        ) {
-            return $response;
-        }
-    }
-
-    throw \Illuminate\Validation\ValidationException::withMessages([
-        'sponsor_id' => 'Unable to verify sponsor network.',
-    ]);
-}
-
-
-    // A path contains only boundary nodes observed in the original sponsor's tree.
-    // Cache is a lookup aid, never a substitute for fresh membership verification.
-    private function preferredPathKey(string $sponsorId, string $preferredId): string
-    {
-        return 'placement:path:v1:' . hash('sha256', $sponsorId . '|' . $preferredId);
-    }
-
-    private function preferredNodeMatches(array $row, string $baId, int $memberId): bool
-    {
-        $actual = strtoupper(trim((string) ($row['ba_id'] ?? '')));
-        $expected = strtoupper(trim($baId));
-        // Only main BA IDs may be compared with or without -001.
-        $sameId = $actual === $expected || (
-            preg_match('/^[A-Z0-9]+(?:-001)?$/', $actual) === 1 &&
-            preg_match('/^[A-Z0-9]+(?:-001)?$/', $expected) === 1 &&
-            $this->placementMainBaId($actual) === $this->placementMainBaId($expected)
-        );
-        return $memberId > 0 && $sameId && (int) ($row['member_id'] ?? 0) === $memberId;
-    }
-
-    private function preferredSubtree(string $baId, int $memberId, ?float $timeout = null): array
-    {
-        // Preserve the exact TC ID. Main accounts alone may use a suffix fallback.
-        $ids = [$baId];
-        if (preg_match('/^[A-Z0-9]+(?:-001)?$/', $baId) === 1) {
-            $ids[] = $this->placementMainBaId($baId);
-            $ids[] = preg_replace('/-001$/', '', $baId);
-        }
-        foreach (array_unique($ids) as $id) {
-            $response = $this->ignite->binaryTree($id, 5, $timeout);
-            if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value) {
-                continue;
-            }
-            $rows = $response['data']['rows'] ?? [];
-            $root = collect($rows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
-            if (is_array($root) && $this->preferredNodeMatches($root, $baId, $memberId)) {
-                return $rows;
-            }
-        }
-        throw new \RuntimeException('Unable to retrieve verified placement subtree.');
-    }
-
-    private function preferredPathRows(string $sponsorId, array $path): array
-    {
-        // Limit synchronous requests: at most 20 expansions (100 further binary levels).
-        if (count($path) > 20) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'preferred_placement_ba_id' => 'Placement expansion limit reached.',
-            ]);
-        }
-        $rows = $this->getSponsorBinaryTree($sponsorId)['data']['rows'];
-        $seen = [];
-        foreach ($path as $anchor) {
-            $id = (string) ($anchor['ba_id'] ?? '');
-            $memberId = (int) ($anchor['member_id'] ?? 0);
-            $valid = collect($rows)->contains(fn ($row) =>
-                (int) ($row['level'] ?? -1) === 5 &&
-                $this->preferredNodeMatches($row, $id, $memberId)
-            );
-            if (!$valid || isset($seen[$memberId])) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'preferred_placement_ba_id' => 'Sponsor network changed. Verify and expand again.',
-                ]);
-            }
-            $seen[$memberId] = true;
-            $rows = $this->preferredSubtree($id, $memberId);
-        }
-        return $rows;
-    }
-
-    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId, array $member = [], bool $allowDeepSearch = false): void
-    {
-        $rows = $this->preferredPathRows($sponsorId, []);
-        $trace = [];
-        $reason = '';
-        if ($this->hasVerifiedPlacementAncestor($member, $rows, $trace, $reason)) {
-            return;
-        }
-        $proof = Cache::get($this->preferredPathKey($sponsorId, $preferredId));
-        if (is_array($proof) && (int) ($proof['member_id'] ?? 0) === $memberId && !empty($proof['path'])) {
-            try {
-                $proofRows = $this->preferredPathRows($sponsorId, $proof['path']);
-                // Re-check the actual branch, including its known descendant IDs.
-                if ($this->placementRowsContainTrace($proofRows, $trace)) return;
-            } catch (\Throwable $e) {
-                Cache::forget($this->preferredPathKey($sponsorId, $preferredId));
-                Log::warning('[Placement membership] Cached branch no longer verifiable');
-            }
-        }
-        $scan = ['path' => null, 'complete' => false, 'requests' => 0];
-        // Extra upstream calls require a verified registration session.
-        if ($allowDeepSearch) {
-            $scan = $this->searchPlacementProof($rows, $trace);
-            if ($scan['path'] !== null) {
-                Cache::put($this->preferredPathKey($sponsorId, $preferredId), [
-                    'member_id' => $memberId, 'path' => $scan['path'],
-                ], now()->addHours(24));
-                return;
-            }
-        }
-        Log::warning('[Placement membership] Verification incomplete or rejected', [
-            'sponsor_id' => $sponsorId, 'preferred_id' => $preferredId,
-            'preferred_member_id' => $memberId, 'ancestor_reason' => $reason,
-            'ancestor_count' => count($trace), 'deep_search_authorized' => $allowDeepSearch,
-            'branch_requests' => $scan['requests'], 'scan_complete' => $scan['complete'],
-        ]);
-        $message = 'Distributor could not be verified within the sponsor network. ';
-        if (!$allowDeepSearch) {
-            $message .= 'Verify phone and email again if your placement session is missing.';
-        } elseif ($scan['complete']) {
-            $message .= 'The BA ID was not found in the accessible binary network. Confirm its placement with support.';
-        } else {
-            $message .= 'The network search is incomplete or an upstream branch is restricted. Verify sponsor and expand the network again if needed.';
-        }
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'preferred_placement_ba_id' => $message,
-        ]);
-    }
-
-    // Actual binary rows and documented far-end IDs prove descent. The trace
-    // contains only the target and ancestors established by Ignite parent links.
-    private function placementRowsContainTrace(array $rows, array $trace): bool
-    {
-        foreach ($rows as $row) {
-            foreach (['member_id', 'far_left_id', 'far_right_id'] as $field) {
-                $id = (int) ($row[$field] ?? 0);
-                if ($id > 0 && isset($trace[$id])) return true;
-            }
-        }
-        return false;
-    }
-
-    // Bounded BFS, following only actual visible boundary nodes. Save a path
-    // for Step 2/7 to verify freshly rather than trusting browser input.
-    private function searchPlacementProof(array $initialRows, array $trace): array
-    {
-        $queue = new \SplQueue();
-        $seen = [];
-        $complete = true;
-        $enqueue = function (array $rows, array $path) use ($queue, &$seen, &$complete): void {
-            foreach ($rows as $row) {
-                if ((int) ($row['level'] ?? -1) !== 5 ||
-                    (empty($row['far_left_id']) && empty($row['far_right_id']))) continue;
-                $id = (int) ($row['member_id'] ?? 0);
-                $ba = strtoupper(trim((string) ($row['ba_id'] ?? '')));
-                if (!$id || !$ba || count($path) >= 20) { $complete = false; continue; }
-                if (isset($seen[$id])) continue;
-                $seen[$id] = true;
-                $queue->enqueue(array_merge($path, [['ba_id' => $ba, 'member_id' => $id]]));
-            }
-        };
-        $enqueue($initialRows, []);
-        $deadline = microtime(true) + 8;
-        $requests = 0;
-        while (!$queue->isEmpty() && $requests < 12 && microtime(true) < $deadline) {
-            $path = $queue->dequeue();
-            $anchor = $path[count($path) - 1];
-            $requests++;
-            try {
-                $rows = $this->preferredSubtree($anchor['ba_id'], $anchor['member_id'], max(0.1, min(2.5, $deadline - microtime(true))));
-                if ($this->placementRowsContainTrace($rows, $trace)) {
-                    return ['path' => $path, 'complete' => false, 'requests' => $requests];
-                }
-                $enqueue($rows, $path);
-            } catch (\Throwable $e) {
-                $complete = false;
-            }
-        }
-        return ['path' => null, 'complete' => $complete && $queue->isEmpty(), 'requests' => $requests];
-    }
-
-    private function preferredExpansionPage(string $sponsorId, string $phone, array $rows, array $path): array
-    {
-        $offset = count($path) * 5;
-        $options = $this->getPreferredDistributors($sponsorId, $rows);
-        foreach ($options as &$option) {
-            $option['level'] += $offset;
-            // Keep the path for subsequent verification, Step 2 and Step 7.
-            if ($path && !$option['is_sponsor'] && !empty($option['member_id'])) {
-                Cache::put($this->preferredPathKey($sponsorId, $option['ba_id']), [
-                    'member_id' => (int) $option['member_id'], 'path' => $path,
-                ], now()->addHours(24));
-            }
-        }
-        unset($option);
-        $expansions = [];
-        $limited = false;
-        $seen = [];
-        foreach ($rows as $row) {
-            if ((int) ($row['level'] ?? -1) !== 5 ||
-                (empty($row['far_left_id']) && empty($row['far_right_id']))) {
-                continue;
-            }
-            $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
-            $memberId = (int) ($row['member_id'] ?? 0);
-            if (!$baId || !$memberId || count($path) >= 20) {
-                $limited = true;
-                continue;
-            }
-            if (isset($seen[$memberId])) continue;
-            $seen[$memberId] = true;
-            $nextPath = array_merge($path, [['ba_id' => $baId, 'member_id' => $memberId]]);
-            $token = Str::random(64);
-            Cache::put('placement:expand:v1:' . hash('sha256', $token), [
-                'sponsor_id' => $sponsorId,
-                'phone' => $phone,
-                'path' => $nextPath,
-            ], now()->addMinutes(30));
-            $expansions[] = [
-                'ba_id' => $baId,
-                'level' => $offset + 5,
-                'expansion_token' => $token,
-            ];
-        }
-        return [
-            'preferred_distributors' => $options,
-            'preferred_distributors_available' => true,
-            'preferred_expansions' => $expansions,
-            'has_more_preferred_distributors' => count($expansions) > 0,
-            'preferred_network_limited' => $limited,
-        ];
-    }
-
-    /** A separate, short-lived credential issued only after successful OTP verification. */
-    private function issuePlacementAccessToken(User $user): ?string
-    {
-        if (!$user->phone_verified || !$user->email_verified_at || $user->is_registered || !$user->is_active) {
-            return null;
-        }
-        $token = Str::random(64);
-        Cache::put('placement:access:v1:' . hash('sha256', $token), [
-            'user_id' => $user->id, 'phone' => preg_replace('/\D/', '', (string) $user->phone),
-        ], now()->addHours(2));
-        return $token;
-    }
-
-    private function hasPlacementAccess(Request $request): bool
-    {
-        if (!$request->filled('placement_access_token')) return false;
-        $access = Cache::get('placement:access:v1:' . hash('sha256', (string) $request->placement_access_token));
-        if (!is_array($access) || preg_replace('/\D/', '', (string) ($access['phone'] ?? '')) !== preg_replace('/\D/', '', (string) $request->phone)) return false;
-        return User::whereKey($access['user_id'])->whereIn('phone', [$request->phone, '+' . ltrim($request->phone, '+'), ltrim($request->phone, '+')])
-            ->where('is_registered', 0)->where('is_active', 1)->where('phone_verified', 1)
-            ->whereNotNull('email_verified_at')->exists();
-    }
-
-    private function validatePlacementSponsor(string $sponsorId): array
-    {
-        $sponsorId = $this->placementMainBaId($sponsorId);
-        $response = $this->ignite->validateSponsor($sponsorId);
-        // Some deployments expect the base ID instead of the documented -001 form.
-        if (in_array((int) ($response['code'] ?? -1), [2001, 3001], true)) {
-            return $this->ignite->validateSponsor(preg_replace('/-001$/', '', $sponsorId));
-        }
-        return $response;
-    }
-
-    /** Verify a manually entered deep BA ID via actual binary parent links, not sponsor links. */
-    private function hasVerifiedPlacementAncestor(array $member, array $verifiedRows, array &$trace = [], string &$reason = ''): bool
-    {
-        $trace = [];
-        $seen = [];
-        $deadline = microtime(true) + 8;
-        for ($i = 0; $i < 100 && microtime(true) < $deadline; $i++) {
-            $id = (int) ($member['member_id'] ?? 0);
-            if (!$id || isset($seen[$id])) { $reason = 'invalid_or_cyclic_member'; return false; }
-            $seen[$id] = true;
-            $trace[$id] = true;
-            if ($this->placementRowsContainTrace($verifiedRows, $trace)) return true;
-            $parentId = (int) ($member['binary_parent_id'] ?? 0);
-            if (!$parentId) { $reason = 'no_binary_parent'; return false; }
-            if (isset($seen[$parentId])) { $reason = 'cyclic_parent'; return false; }
-            // A parent ID from the authenticated Ignite reply is valid evidence
-            // even if Ignite hides the corresponding BA ID.
-            $trace[$parentId] = true;
-            if ($this->placementRowsContainTrace($verifiedRows, $trace)) return true;
-            $parentBa = strtoupper(trim((string) ($member['binary_parent_ba_id'] ?? '')));
-            if ($parentBa === '') { $reason = 'parent_ba_hidden'; return false; }
-            $ids = [$parentBa];
-            if (preg_match('/^[A-Z0-9]+(?:-001)?$/', $parentBa)) {
-                $ids[] = $this->placementMainBaId($parentBa);
-                $ids[] = preg_replace('/-001$/', '', $parentBa);
-            }
-            $parent = null;
-            foreach (array_unique($ids) as $candidate) {
-                if (microtime(true) >= $deadline) break;
-                try {
-                    $response = $this->ignite->memberDetails($candidate, max(0.1, min(2.5, $deadline - microtime(true))));
-                    $data = $response['data'] ?? null;
-                    if ((string) ($response['code'] ?? '') === (string) ResultCode::OK->value &&
-                        is_array($data) && $this->preferredNodeMatches($data, $parentBa, $parentId)) {
-                        $parent = $data;
-                        break;
-                    }
-                } catch (\Throwable $e) { $reason = 'parent_lookup_failed'; }
-            }
-            if ($parent === null) { $reason = $reason ?: 'parent_lookup_refused_or_mismatch'; return false; }
-            $member = $parent;
-        }
-        $reason = 'ancestor_search_budget';
-        return false;
-    }
-
-    /** Follow every reachable boundary automatically, with a continuation for large networks. */
-    private function collectPreferredTree(string $sponsorId, string $phone, array $initialRows, array $initialPath, ?string $preferredId = null): array
-    {
-        $rowsById = [];
-        $optionsById = [];
-        $pending = [];
-        $expanded = [];
-        $limited = false;
-        $root = collect($initialRows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
-        if (!is_array($root) || empty($root['member_id'])) {
-            throw new \RuntimeException('Missing binary tree root.');
-        }
-        $rootId = (int) $root['member_id'];
-        $absorb = function (array $rows, array $path) use ($sponsorId, $phone, &$rowsById, &$optionsById, &$pending, &$expanded, &$limited): void {
-            $offset = count($path) * 5;
-            $page = $this->preferredExpansionPage($sponsorId, $phone, $rows, $path);
-            $limited = $limited || $page['preferred_network_limited'];
-            foreach ($rows as $row) {
-                $id = (int) ($row['member_id'] ?? 0);
-                if (!$id) continue;
-                $row['level'] = $offset + (int) ($row['level'] ?? 0);
-                $rowsById[$id] = $row;
-            }
-            foreach ($page['preferred_distributors'] as $option) {
-                $optionsById[$option['ba_id']] = $option;
-            }
-            foreach ($page['preferred_expansions'] as $expansion) {
-                $anchor = collect($rows)->first(fn ($row) =>
-                    (int) ($row['level'] ?? -1) === 5 &&
-                    strtoupper(trim((string) ($row['ba_id'] ?? ''))) === $expansion['ba_id']);
-                if (!is_array($anchor)) continue;
-                $id = (int) $anchor['member_id'];
-                if (isset($expanded[$id]) || isset($pending[$id])) continue;
-                $pending[$id] = [
-                    'path' => array_merge($path, [['ba_id' => $expansion['ba_id'], 'member_id' => $id]]),
-                    'expansion' => $expansion,
-                ];
-            }
-        };
-        $absorb($initialRows, $initialPath);
-        $deadline = microtime(true) + 8;
-        $attempts = 0;
-        $queue = array_keys($pending);
-        while ($queue && $attempts < 12 && microtime(true) < $deadline) {
-            $id = array_shift($queue);
-            if (!isset($pending[$id]) || isset($expanded[$id])) continue;
-            $entry = $pending[$id];
-            $anchor = $entry['path'][count($entry['path']) - 1];
-            $attempts++;
-            try {
-                $more = $this->preferredSubtree($anchor['ba_id'], $id, max(0.1, min(3.0, $deadline - microtime(true))));
-                $expanded[$id] = true;
-                unset($pending[$id]);
-                $before = array_keys($pending);
-                $absorb($more, $entry['path']);
-                $queue = array_merge($queue, array_values(array_diff(array_keys($pending), $before)));
-            } catch (\Throwable $e) {
-                // Preserve the cursor; a temporary upstream failure is not an empty branch.
-                Log::warning('[Placement tree] Branch unavailable', ['error' => $e->getMessage()]);
-            }
-        }
-        $children = [];
-        foreach ($rowsById as $id => $row) {
-            $parent = (int) ($row['binary_parent_id'] ?? 0);
-            $side = (int) ($row['binary_side'] ?? 0);
-            if ($id !== $rootId && isset($rowsById[$parent]) && in_array($side, [1, 2], true)) {
-                $children[$parent][$side] = $id;
-            }
-        }
-        $seen = [];
-        $build = function (int $id) use (&$build, &$seen, &$limited, $rowsById, $children, $optionsById, $pending): ?array {
-            if (isset($seen[$id]) || !isset($rowsById[$id])) { $limited = true; return null; }
-            $seen[$id] = true;
-            $row = $rowsById[$id];
-            $ba = strtoupper(trim((string) ($row['ba_id'] ?? '')));
-            $main = $ba !== '' && preg_match('/^[A-Z0-9]+(?:-001)?$/', $ba) === 1;
-            $option = $main ? ($optionsById[$this->placementMainBaId($ba)] ?? null) : null;
-            $left = isset($children[$id][1]) ? $build($children[$id][1]) : null;
-            $right = isset($children[$id][2]) ? $build($children[$id][2]) : null;
-            $leftMore = $left === null && !empty($row['far_left_id']);
-            $rightMore = $right === null && !empty($row['far_right_id']);
-            if (($leftMore || $rightMore) && !isset($pending[$id])) $limited = true;
-            return [
-                'ba_id' => $ba !== '' ? $ba : null,
-                'full_name' => $option['full_name'] ?? null,
-                'level' => (int) $row['level'],
-                'is_selectable' => $option !== null,
-                'is_external' => $ba === '',
-                'left' => $left, 'right' => $right,
-                'left_has_more' => $leftMore, 'right_has_more' => $rightMore,
-                'expansion_token' => $pending[$id]['expansion']['expansion_token'] ?? null,
-            ];
-        };
-        $tree = $build($rootId);
-        $find = function (?array $node) use (&$find, $preferredId): ?array {
-            if (!$node || !$preferredId) return null;
-            $ba = (string) ($node['ba_id'] ?? '');
-            if ($ba !== '' && $node['is_selectable'] && $this->placementMainBaId($ba) === $preferredId) return $node;
-            return $find($node['left']) ?? $find($node['right']);
-        };
-        $preferredTree = $find($tree);
-        $options = array_values($optionsById);
-        usort($options, fn ($a, $b) => $a['level'] <=> $b['level']);
-        return [
-            'preferred_distributors' => $options,
-            'preferred_distributors_available' => true,
-            'preferred_expansions' => array_values(array_column($pending, 'expansion')),
-            'has_more_preferred_distributors' => !empty($pending),
-            'preferred_network_limited' => $limited,
-            'tree_complete' => !$limited && empty($pending),
-            'binary_tree' => $tree,
-            'preferred_binary_tree' => $preferredTree,
-            'loaded_node_count' => count($seen),
-        ];
-    }
-
-    private function expandPreferredDistributors(Request $request, string $sponsorId, bool $fullTreeAccess = false): JsonResponse
-    {
-        $access = Cache::get('placement:expand:v1:' . hash('sha256', $request->expansion_token));
-        if (!is_array($access) || ($access['sponsor_id'] ?? null) !== $sponsorId ||
-            ($access['phone'] ?? null) !== (string) $request->phone || empty($access['path'])) {
-            return response()->json([
-                'status' => false, 'message' => 'Invalid or expired expansion. Verify sponsor again.',
-            ], 403);
-        }
-        // Existing registration uses phone-only identification. Check eligibility,
-        // but this is not authentication of the caller's identity.
-        $eligible = User::whereIn('phone', [$request->phone, '+' . ltrim($request->phone, '+'), ltrim($request->phone, '+')])
-            ->where('is_registered', 0)->where('phone_verified', 1)
-            ->whereNotNull('email_verified_at')->exists();
-        if (!$eligible) {
-            return response()->json([
-                'status' => false, 'message' => 'Complete phone and email verification first.',
-            ], 403);
-        }
-        $sponsor = $this->validatePlacementSponsor($sponsorId);
-        if ((string) ($sponsor['code'] ?? '') !== (string) ResultCode::OK->value) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'sponsor_id' => 'Unable to validate sponsor ID.',
-            ]);
-        }
-        $rows = $this->preferredPathRows($sponsorId, $access['path']);
-        $page = $fullTreeAccess
-            ? $this->collectPreferredTree($sponsorId, (string) $request->phone, $rows, $access['path'])
-            : $this->preferredExpansionPage($sponsorId, (string) $request->phone, $rows, $access['path']);
-        $page['full_tree_access'] = $fullTreeAccess;
-        return response()->json([
-            'status' => true,
-            'message' => 'Preferred distributor network expanded successfully.',
-            'data' => array_merge([
-                'sponsor_id' => $sponsorId,
-                'expanded_ba_id' => $access['path'][count($access['path']) - 1]['ba_id'],
-            ], $page),
-        ]);
     }
 }
