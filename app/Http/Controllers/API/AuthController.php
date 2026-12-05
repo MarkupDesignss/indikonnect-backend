@@ -2890,17 +2890,16 @@ class AuthController extends Controller
                 $response = $this->ignite->validateSponsor(
                     $sponsorValidationId
                 );
-            } catch (\Exception $e) {
-                Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
-                    'user_id' => $user->id,
-                    'sponsor' => $sponsorId,
-                    'validation_id' => $sponsorValidationId,
+            } catch (\RuntimeException $e) {
+
+                Log::warning('[Step2-Sponsor] Placement verification incomplete', [
                     'error' => $e->getMessage(),
                 ]);
 
                 return response()->json([
                     'status' => false,
-                    'message' => 'Unable to validate sponsor right now. Please try again.',
+                    'message' => 'Unable to complete placement verification. Please retry.',
+                    'retryable' => true,
                 ], 503);
             }
 
@@ -2977,16 +2976,6 @@ class AuthController extends Controller
                         'message' => $e->getMessage(),
                         'errors' => $e->errors(),
                     ], 422);
-                } catch (\RuntimeException $e) {
-                    Log::warning('[Step2-Sponsor] Placement verification incomplete', [
-                        'error' => $e->getMessage(),
-                    ]);
-
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Unable to complete placement verification. Please retry.',
-                        'retryable' => true,
-                    ], 503);
                 }
             }
 
@@ -7539,16 +7528,6 @@ class AuthController extends Controller
                 'message' => $e->getMessage(),
                 'errors' => $e->errors(),
             ], 422);
-        } catch (\RuntimeException $e) {
-            Log::warning('[Verify Placement] Network verification incomplete', [
-                'error' => $e->getMessage(),
-            ]);
-
-            return response()->json([
-                'status' => false,
-                'message' => 'Unable to complete placement verification. Please retry.',
-                'retryable' => true,
-            ], 503);
         } catch (\Throwable $e) {
             Log::error('[Verify Placement] ' . $e->getMessage());
 
@@ -7934,18 +7913,18 @@ class AuthController extends Controller
 
         if ($preferredId !== $sponsorId) {
 
-            $isEligible = $this->isMemberInSponsorNetwork(
-                $sponsorId,
-                (int) $preferredMember['member_id']
-            );
+    $isEligible = $this->isMemberInSponsorNetwork(
+        $sponsorId,
+        (int) $preferredMember['member_id']
+    );
 
-            if (!$isEligible) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'preferred_placement_ba_id' =>
-                        'Distributor could not be verified within the sponsor network.',
-                ]);
-            }
-        }
+    if (!$isEligible) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'preferred_placement_ba_id' =>
+                'Distributor could not be verified within the sponsor network.',
+        ]);
+    }
+}
 
         /*
         |--------------------------------------------------------------------------
@@ -8174,233 +8153,233 @@ class AuthController extends Controller
     }
 
     private function isMemberInSponsorNetwork(
-        string $sponsorId,
-        int $targetMemberId
-    ): bool {
+    string $sponsorId,
+    int $targetMemberId
+): bool {
 
-        $sponsorId = $this->placementMainBaId($sponsorId);
+    $sponsorId = $this->placementMainBaId($sponsorId);
 
-        if ($targetMemberId <= 0) {
-            return false;
-        }
+    if ($targetMemberId <= 0) {
+        return false;
+    }
 
-        $depth = 5;
+    $depth = 5;
 
-        // Limit per request, not the total network depth.
-        $maxCalls = 8;
-        $startedAt = microtime(true);
-        $apiCalls = 0;
+    // Limit per request, not the total network depth.
+    $maxCalls = 8;
+    $startedAt = microtime(true);
+    $apiCalls = 0;
 
-        $cacheKey = 'registration_placement_search:' . hash(
-            'sha256',
-            $sponsorId . ':' . $targetMemberId
+    $cacheKey = 'registration_placement_search:' . hash(
+        'sha256',
+        $sponsorId . ':' . $targetMemberId
+    );
+
+    $lock = Cache::lock($cacheKey . ':lock', 90);
+
+    if (!$lock->get()) {
+        throw new \RuntimeException(
+            'Network verification is in progress. Please retry.'
         );
+    }
 
-        $lock = Cache::lock($cacheKey . ':lock', 90);
+    try {
 
-        if (!$lock->get()) {
-            throw new \RuntimeException(
-                'Network verification is in progress. Please retry.'
-            );
+        $state = Cache::get($cacheKey, [
+            'found' => false,
+            'queue' => [
+                [
+                    'ba_id' => $sponsorId,
+                    'member_id' => null,
+                ],
+            ],
+            'visited' => [],
+        ]);
+
+        if (!empty($state['found'])) {
+            return true;
         }
 
-        try {
+        $queue = $state['queue'];
+        $visited = $state['visited'];
 
-            $state = Cache::get($cacheKey, [
-                'found' => false,
-                'queue' => [
-                    [
-                        'ba_id' => $sponsorId,
-                        'member_id' => null,
-                    ],
-                ],
-                'visited' => [],
-            ]);
+        while (!empty($queue)) {
 
-            if (!empty($state['found'])) {
-                return true;
-            }
-
-            $queue = $state['queue'];
-            $visited = $state['visited'];
-
-            while (!empty($queue)) {
-
-                // Resume search in next request if budget is exhausted.
-                if (
-                    $apiCalls >= $maxCalls ||
-                    microtime(true) - $startedAt >= 8
-                ) {
-                    Cache::put($cacheKey, [
-                        'found' => false,
-                        'queue' => $queue,
-                        'visited' => $visited,
-                    ], now()->addMinutes(10));
-
-                    throw new \RuntimeException(
-                        'Sponsor network search is incomplete. Please retry.'
-                    );
-                }
-
-                $current = $queue[0];
-
-                $currentBaId = strtoupper(
-                    trim($current['ba_id'])
-                );
-
-                if (isset($visited[$currentBaId])) {
-                    array_shift($queue);
-                    continue;
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Fetch Next 5 Levels
-                |--------------------------------------------------------------------------
-                */
-
-                $apiCalls++;
-
-                $response = $this->ignite->binaryTree(
-                    $currentBaId,
-                    $depth
-                );
-
-                if (
-                    (string) ($response['code'] ?? '') !==
-                    (string) ResultCode::OK->value
-                ) {
-                    throw new \RuntimeException(
-                        'Unable to fetch sponsor binary network.'
-                    );
-                }
-
-                $rows = $response['data']['rows'] ?? [];
-
-                /*
-                |--------------------------------------------------------------------------
-                | Verify Returned Root
-                |--------------------------------------------------------------------------
-                */
-
-                $root = collect($rows)->firstWhere('level', 0);
-
-                if (
-                    !$root ||
-                    strtoupper(trim($root['ba_id'] ?? '')) !== $currentBaId ||
-                    (
-                        $current['member_id'] !== null &&
-                        (int) ($root['member_id'] ?? 0) !==
-                        (int) $current['member_id']
-                    )
-                ) {
-                    throw new \RuntimeException(
-                        'Invalid binary subtree response.'
-                    );
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Search Preferred Member
-                |--------------------------------------------------------------------------
-                */
-
-                foreach ($rows as $row) {
-
-                    if (
-                        !empty($row['member_id']) &&
-                        (int) $row['member_id'] === $targetMemberId
-                    ) {
-
-                        Log::info('[Placement] Member found in sponsor network', [
-                            'sponsor_id' => $sponsorId,
-                            'target_member_id' => $targetMemberId,
-                            'matched_ba_id' => $row['ba_id'] ?? null,
-                            'api_calls' => $apiCalls,
-                        ]);
-
-                        Cache::put($cacheKey, [
-                            'found' => true,
-                        ], now()->addMinutes(2));
-
-                        return true;
-                    }
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Expand All Boundary Nodes
-                |--------------------------------------------------------------------------
-                */
-
-                array_shift($queue);
-
-                $visited[$currentBaId] = true;
-
-                foreach ($rows as $row) {
-
-                    if (!isset($row['level'])) {
-                        throw new \RuntimeException(
-                            'Invalid binary tree level information.'
-                        );
-                    }
-
-                    $level = (int) $row['level'];
-
-                    if ($level !== $depth) {
-                        continue;
-                    }
-
-                    $nextBaId = strtoupper(
-                        trim((string) ($row['ba_id'] ?? ''))
-                    );
-
-                    $nextMemberId = (int) ($row['member_id'] ?? 0);
-
-                    if ($nextBaId === '' || $nextMemberId <= 0) {
-                        throw new \RuntimeException(
-                            'Invalid binary tree boundary node.'
-                        );
-                    }
-
-                    if (
-                        $nextBaId === $currentBaId ||
-                        isset($visited[$nextBaId])
-                    ) {
-                        continue;
-                    }
-
-                    // IMPORTANT:
-                    // Preserve exact TC suffix: -001, -002, -003 etc.
-                    // Do not normalize every node to -001.
-
-                    $queue[] = [
-                        'ba_id' => $nextBaId,
-                        'member_id' => $nextMemberId,
-                    ];
-                }
-
-                // Save progress after every successful batch.
+            // Resume search in next request if budget is exhausted.
+            if (
+                $apiCalls >= $maxCalls ||
+                microtime(true) - $startedAt >= 8
+            ) {
                 Cache::put($cacheKey, [
                     'found' => false,
                     'queue' => $queue,
                     'visited' => $visited,
                 ], now()->addMinutes(10));
+
+                throw new \RuntimeException(
+                    'Sponsor network search is incomplete. Please retry.'
+                );
+            }
+
+            $current = $queue[0];
+
+            $currentBaId = strtoupper(
+                trim($current['ba_id'])
+            );
+
+            if (isset($visited[$currentBaId])) {
+                array_shift($queue);
+                continue;
             }
 
             /*
             |--------------------------------------------------------------------------
-            | Complete Network Searched — Member Not Found
+            | Fetch Next 5 Levels
             |--------------------------------------------------------------------------
             */
 
-            Cache::forget($cacheKey);
+            $apiCalls++;
 
-            return false;
+            $response = $this->ignite->binaryTree(
+                $currentBaId,
+                $depth
+            );
 
-        } finally {
-            $lock->release();
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                throw new \RuntimeException(
+                    'Unable to fetch sponsor binary network.'
+                );
+            }
+
+            $rows = $response['data']['rows'] ?? [];
+
+            /*
+            |--------------------------------------------------------------------------
+            | Verify Returned Root
+            |--------------------------------------------------------------------------
+            */
+
+            $root = collect($rows)->firstWhere('level', 0);
+
+            if (
+                !$root ||
+                strtoupper(trim($root['ba_id'] ?? '')) !== $currentBaId ||
+                (
+                    $current['member_id'] !== null &&
+                    (int) ($root['member_id'] ?? 0) !==
+                    (int) $current['member_id']
+                )
+            ) {
+                throw new \RuntimeException(
+                    'Invalid binary subtree response.'
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Search Preferred Member
+            |--------------------------------------------------------------------------
+            */
+
+            foreach ($rows as $row) {
+
+                if (
+                    !empty($row['member_id']) &&
+                    (int) $row['member_id'] === $targetMemberId
+                ) {
+
+                    Log::info('[Placement] Member found in sponsor network', [
+                        'sponsor_id' => $sponsorId,
+                        'target_member_id' => $targetMemberId,
+                        'matched_ba_id' => $row['ba_id'] ?? null,
+                        'api_calls' => $apiCalls,
+                    ]);
+
+                    Cache::put($cacheKey, [
+                        'found' => true,
+                    ], now()->addMinutes(2));
+
+                    return true;
+                }
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Expand All Boundary Nodes
+            |--------------------------------------------------------------------------
+            */
+
+            array_shift($queue);
+
+            $visited[$currentBaId] = true;
+
+            foreach ($rows as $row) {
+
+                if (!isset($row['level'])) {
+                    throw new \RuntimeException(
+                        'Invalid binary tree level information.'
+                    );
+                }
+
+                $level = (int) $row['level'];
+
+                if ($level !== $depth) {
+                    continue;
+                }
+
+                $nextBaId = strtoupper(
+                    trim((string) ($row['ba_id'] ?? ''))
+                );
+
+                $nextMemberId = (int) ($row['member_id'] ?? 0);
+
+                if ($nextBaId === '' || $nextMemberId <= 0) {
+                    throw new \RuntimeException(
+                        'Invalid binary tree boundary node.'
+                    );
+                }
+
+                if (
+                    $nextBaId === $currentBaId ||
+                    isset($visited[$nextBaId])
+                ) {
+                    continue;
+                }
+
+                // IMPORTANT:
+                // Preserve exact TC suffix: -001, -002, -003 etc.
+                // Do not normalize every node to -001.
+
+                $queue[] = [
+                    'ba_id' => $nextBaId,
+                    'member_id' => $nextMemberId,
+                ];
+            }
+
+            // Save progress after every successful batch.
+            Cache::put($cacheKey, [
+                'found' => false,
+                'queue' => $queue,
+                'visited' => $visited,
+            ], now()->addMinutes(10));
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Complete Network Searched — Member Not Found
+        |--------------------------------------------------------------------------
+        */
+
+        Cache::forget($cacheKey);
+
+        return false;
+
+    } finally {
+        $lock->release();
     }
+}
 
 }
