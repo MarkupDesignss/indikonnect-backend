@@ -219,8 +219,11 @@ class AirtelSmsService
         'dltTemplateId' => (string) $templateId,
         'entityId' => (string) $config['entity_id'],
         'message' => $message,
+        // 'messageType' => (string) (
+        //     ($config['message_type'] ?? '') ?: 'TEXT'
+        // ),
         'messageType' => (string) (
-            ($config['message_type'] ?? '') ?: 'TEXT'
+            ($config['message_type'] ?? '') ?: 'TRANSACTIONAL'
         ),
         'sourceAddress' => (string) $config['source_address'],
     ];
@@ -460,24 +463,52 @@ class AirtelSmsService
         return 'Basic ' . base64_encode($username . ':' . $password);
     }
 
+    // private function normalizePhone(string $phone): ?string
+    // {
+    //     // Indian mobile numbers only; preserve the existing 91-prefixed API format.
+    //     $phone = trim($phone);
+    //     if (!preg_match('/^\+?[0-9 ()-]+$/D', $phone)) {
+    //         return null;
+    //     }
+    //     $digits = preg_replace('/\D+/', '', $phone) ?? '';
+    //     if (strlen($digits) === 14 && str_starts_with($digits, '0091')) {
+    //         $digits = substr($digits, 2);
+    //     }
+    //     if (strlen($digits) === 11 && str_starts_with($digits, '0')) {
+    //         $digits = substr($digits, 1);
+    //     }
+    //     if (strlen($digits) === 10) {
+    //         $digits = '91' . $digits;
+    //     }
+
+    //     return preg_match('/^91[6-9][0-9]{9}$/D', $digits) ? $digits : null;
+    // }
+
     private function normalizePhone(string $phone): ?string
     {
-        // Indian mobile numbers only; preserve the existing 91-prefixed API format.
         $phone = trim($phone);
+
         if (!preg_match('/^\+?[0-9 ()-]+$/D', $phone)) {
             return null;
         }
+
         $digits = preg_replace('/\D+/', '', $phone) ?? '';
+
         if (strlen($digits) === 14 && str_starts_with($digits, '0091')) {
+            $digits = substr($digits, 4);
+        }
+
+        if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
             $digits = substr($digits, 2);
         }
+
         if (strlen($digits) === 11 && str_starts_with($digits, '0')) {
             $digits = substr($digits, 1);
         }
-        if (strlen($digits) === 10) {
-            $digits = '91' . $digits;
-        }
 
-        return preg_match('/^91[6-9][0-9]{9}$/D', $digits) ? $digits : null;
+        return preg_match('/^[6-9][0-9]{9}$/D', $digits)
+            ? $digits
+            : null;
     }
+
 }

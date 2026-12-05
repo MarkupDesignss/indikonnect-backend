@@ -11,11 +11,10 @@ use App\Models\RoleUser;
 use App\Models\RefreshToken;
 use Illuminate\Support\Facades\Cache;
 use App\Models\RejectedUser;
+use App\Mail\EmailVerificationOtpMail;
 use App\Models\AdminNotification;
 use App\Models\Beneficiary;
 use App\Models\DistributorProfile;
-use App\Mail\EmailVerificationOtpMail;
-use App\Mail\PasswordResetOtpMail;
 use App\Models\UserNotificationSetting;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -30,7 +29,6 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Password;
 use App\Services\AirtelSmsService;
-use App\Services\TwilioService;
 use App\Services\NotificationService;
 use App\Services\KycVerificationService;
 use App\Sdks\Partner\IgniteClient;
@@ -40,19 +38,16 @@ use Illuminate\Http\JsonResponse;
 class AuthController extends Controller
 {
     protected $airtelSmsService;
-    protected TwilioService $twilioService;
     protected NotificationService $notificationService;
     protected KycVerificationService $kyc;
     protected IgniteClient $ignite;
 
     public function __construct(
-        TwilioService $twilioService,
         AirtelSmsService $airtelSmsService,
         NotificationService $notificationService,
         KycVerificationService $kyc,
         IgniteClient $ignite
     ) {
-        $this->twilioService = $twilioService;
         $this->airtelSmsService = $airtelSmsService;
         $this->notificationService = $notificationService;
         $this->kyc = $kyc;
@@ -223,74 +218,46 @@ class AuthController extends Controller
 
     //         $user = User::where('phone', $request->phone)->first();
 
-    //         // Check if user exists and is a registered distributor
-    //         if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
-    //                 'account_type' => 'distributor',
-    //                 'is_registered' => true,
-    //                 'phone' => $request->phone
-    //             ], 403);
-    //         }
 
-    //         // ========== STATIC OTP MAPPING ==========
-    //         $staticOtps = app()->environment('testing') ? [
-    //             '+919980980980' => '654321',   // Customer
-    //             '+918800880088' => '756432',   // Distributor (phone)
-    //         ] : [];
-
-    //         // Generate OTP: static if in mapping, else random
-    //         if (array_key_exists($request->phone, $staticOtps)) {
-    //             $otp = $staticOtps[$request->phone];
-    //         } else {
-    //             $otp = random_int(100000, 999999);
-    //         }
-    //         // ========================================
+    //         // Generate 6 digit OTP
+    //         $otp = rand(100000, 999999);
 
     //         if ($user) {
-    //             // Existing user (customer or unregistered distributor)
+    //             // Existing user
     //             $user->update([
     //                 'otp' => $otp,
-    //                 'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                 'otp_expires_at' => now()->addMinutes(10),
     //             ]);
-
-    //             $message = $user->account_type == 'distributor'
-    //                 ? 'OTP sent successfully. Please complete your distributor registration.'
-    //                 : 'OTP sent successfully. Please verify to login.';
     //         } else {
     //             // New user
     //             $user = User::create([
     //                 'phone' => $request->phone,
     //                 'otp' => $otp,
-    //                 'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+    //                 'otp_expires_at' => now()->addMinutes(10),
     //                 'is_registered' => 0,
     //                 'account_type' => 'customer',
     //             ]);
-
-    //             $message = 'OTP sent successfully. Please verify to complete registration.';
     //         }
-
-    //         $this->deliverRegistrationSms($request->phone, $otp);
 
     //         return response()->json([
     //             'status' => true,
-    //             'message' => $message,
+    //             'message' => 'OTP sent successfully',
     //             'phone' => $request->phone,
-    //             'is_registered' => $user->is_registered,
-    //             'account_type' => $user->account_type,
+
     //             // Remove this in production
-    //             ...(app()->environment('testing') ? ['otp' => $otp] : []),
+    //             'otp' => $otp,
     //         ]);
     //     } catch (\Exception $e) {
+
     //         Log::error('Send OTP error: ' . $e->getMessage());
 
     //         return response()->json([
     //             'status' => false,
-    //             'message' => 'Something went wrong. Please try again later.'
+    //             'message' => 'Something went wrong'
     //         ], 500);
     //     }
     // }
+
     public function sendOtp(Request $request)
     {
         try {
@@ -320,8 +287,8 @@ class AuthController extends Controller
 
             // ========== STATIC OTP MAPPING ==========
             $staticOtps = app()->environment('testing') ? [
-                '+919980980980' => '111111',   // Customer
-                '+918800880088' => '222222',   // Distributor (phone)
+                '+919980980980' => '654321',   // Customer
+                '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
 
             // Generate OTP: static if in mapping, else random
@@ -336,9 +303,7 @@ class AuthController extends Controller
                 // Existing user (customer or unregistered distributor)
                 $user->update([
                     'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes(
-                        (int) setting('otp_expiry_minutes', 5)
-                    ),
+                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                 ]);
 
                 $message = $user->account_type == 'distributor'
@@ -349,9 +314,7 @@ class AuthController extends Controller
                 $user = User::create([
                     'phone' => $request->phone,
                     'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes(
-                        (int) setting('otp_expiry_minutes', 5)
-                    ),
+                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                     'is_registered' => 0,
                     'account_type' => 'customer',
                 ]);
@@ -359,8 +322,7 @@ class AuthController extends Controller
                 $message = 'OTP sent successfully. Please verify to complete registration.';
             }
 
-            // Send OTP through Twilio
-            $this->twilioService->sendOtp($request->phone, $otp);
+            $this->deliverRegistrationSms($request->phone, $otp);
 
             return response()->json([
                 'status' => true,
@@ -380,7 +342,6 @@ class AuthController extends Controller
             ], 500);
         }
     }
-
 
     /**
      * STEP 2: Verify OTP
@@ -1413,7 +1374,6 @@ class AuthController extends Controller
 
     //         // Try to find user by temp_token first
     //         $userByToken = null;
-
     //         if ($request->filled('temp_token')) {
     //             $userByToken = User::where('temp_token', $request->temp_token)
     //                 ->where('is_registered', 0)
@@ -1422,20 +1382,14 @@ class AuthController extends Controller
 
     //         // ========== STATIC OTP MAPPING ==========
     //         $staticOtps = app()->environment('testing') ? [
-    //             '+919980980980'        => '654321',
-    //             '+918800880088'        => '756432',
-    //             'qatest02md@gmail.com' => '543190',
+    //             '+919980980980'           => '654321',   // Customer phone
+    //             '+918800880088'           => '756432',   // Distributor phone
+    //             'qatest02md@gmail.com'    => '543190',   // Distributor email
     //         ] : [];
     //         // ========================================
 
-    //         /*
-    //         |--------------------------------------------------------------------------
-    //         | PHONE OTP - AIRTEL SMS
-    //         |--------------------------------------------------------------------------
-    //         */
-
+    //         // For phone OTP
     //         if ($request->type === 'phone') {
-
     //             // Check if phone exists and is registered as customer
     //             $user = User::where('phone', $request->phone)
     //                 ->where('account_type', 'customer')
@@ -1448,7 +1402,7 @@ class AuthController extends Controller
     //                 ], 422);
     //             }
 
-    //             // Check if phone exists with any other role
+    //             // Check if phone exists with any other role (admin, vendor, etc.)
     //             $userOtherRole = User::where('phone', $request->phone)
     //                 ->where('account_type', '!=', 'customer')
     //                 ->where('is_registered', 1)
@@ -1470,64 +1424,45 @@ class AuthController extends Controller
 
     //             // Case 1: User exists with this phone
     //             if ($user) {
-
     //                 $user->update([
     //                     'otp' => $otp,
-    //                     'otp_expires_at' => now()->addMinutes(
-    //                         (int) setting('otp_expiry_minutes', 5)
-    //                     ),
+    //                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                     'phone_verified' => 0,
     //                 ]);
-
     //                 $foundUser = $user;
     //             }
-
     //             // Case 2: User exists with temp_token
     //             elseif ($userByToken) {
-
     //                 $userByToken->update([
     //                     'phone' => $request->phone,
     //                     'otp' => $otp,
-    //                     'otp_expires_at' => now()->addMinutes(
-    //                         (int) setting('otp_expiry_minutes', 5)
-    //                     ),
+    //                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                     'phone_verified' => 0,
     //                 ]);
-
     //                 $foundUser = $userByToken;
     //             }
-
-    //             // Case 3: Check existing unregistered user
+    //             // Case 3: Check if phone exists in any unregistered user with email
     //             else {
-
     //                 $existingUser = User::where(function ($query) use ($request) {
     //                     $query->where('email', $request->email)
     //                         ->orWhere('phone', $request->phone);
     //                 })->where('is_registered', 0)->first();
 
     //                 if ($existingUser) {
-
     //                     $existingUser->update([
     //                         'phone' => $request->phone,
     //                         'otp' => $otp,
-    //                         'otp_expires_at' => now()->addMinutes(
-    //                             (int) setting('otp_expiry_minutes', 5)
-    //                         ),
+    //                         'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                         'phone_verified' => 0,
     //                     ]);
-
     //                     $foundUser = $existingUser;
     //                 }
-
     //                 // Case 4: Create new user
     //                 else {
-
     //                     $foundUser = User::create([
     //                         'phone' => $request->phone,
     //                         'otp' => $otp,
-    //                         'otp_expires_at' => now()->addMinutes(
-    //                             (int) setting('otp_expiry_minutes', 5)
-    //                         ),
+    //                         'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                         'is_registered' => 0,
     //                         'registration_step' => 0,
     //                         'account_type' => 'customer',
@@ -1536,37 +1471,29 @@ class AuthController extends Controller
     //                 }
     //             }
 
-    //             // Generate temporary token if not available
     //             if (empty($foundUser->temp_token)) {
-
     //                 $foundUser->update([
     //                     'temp_token' => Str::random(60)
     //                 ]);
-
     //                 $foundUser->refresh();
     //             }
 
-    //             // Send SMS OTP - Existing Airtel implementation
-    //             // Do not remove or modify
+    //             // Send SMS OTP
     //             $this->deliverRegistrationSms($foundUser->phone, $otp);
 
     //             return response()->json([
     //                 'status' => true,
     //                 'message' => 'Phone OTP sent successfully',
     //                 'phone' => $foundUser->phone,
-    //                 ...(app()->environment('testing') ? [
-    //                     'otp' => $otp
-    //                 ] : []),
+    //                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
     //                 'expires_in' => 10,
     //                 'temp_token' => $foundUser->temp_token,
     //             ]);
     //         }
 
-    //         /*
-    //         |--------------------------------------------------------------------------
-    //         | EMAIL OTP - MAILGUN API
-    //         |--------------------------------------------------------------------------
-    //         */
+    //         // ============================================================
+    //         // For email OTP  ← FIXED BRANCH
+    //         // ============================================================
 
     //         // Check if email exists and is registered as customer
     //         $user = User::where('email', $request->email)
@@ -1580,7 +1507,7 @@ class AuthController extends Controller
     //             ], 422);
     //         }
 
-    //         // Check if email exists with any other role
+    //         // Check if email exists with any other role (admin, vendor, etc.)
     //         $userOtherRole = User::where('email', $request->email)
     //             ->where('account_type', '!=', 'customer')
     //             ->where('is_registered', 1)
@@ -1593,7 +1520,7 @@ class AuthController extends Controller
     //             ], 422);
     //         }
 
-    //         // Generate email OTP (static or random)
+    //         // Generate OTP (static or random) for email
     //         if (array_key_exists($request->email, $staticOtps)) {
     //             $emailOtp = $staticOtps[$request->email];
     //         } else {
@@ -1602,61 +1529,42 @@ class AuthController extends Controller
 
     //         // Case 1: User exists with this email
     //         if ($user) {
-
     //             $user->update([
     //                 'email_otp' => $emailOtp,
-    //                 'email_otp_expires_at' => now()->addMinutes(
-    //                     (int) setting('otp_expiry_minutes', 5)
-    //                 ),
+    //                 'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //             ]);
-
     //             $foundUser = $user;
     //         }
-
     //         // Case 2: User exists with temp_token
     //         elseif ($userByToken) {
-
     //             $userByToken->update([
     //                 'email' => $request->email,
     //                 'email_otp' => $emailOtp,
-    //                 'email_otp_expires_at' => now()->addMinutes(
-    //                     (int) setting('otp_expiry_minutes', 5)
-    //                 ),
+    //                 'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //             ]);
-
     //             $foundUser = $userByToken;
     //         }
-
-    //         // Case 3: Check existing unregistered user
+    //         // Case 3: Check if email or phone exists in any unregistered user
     //         else {
-
     //             $existingUser = User::where(function ($query) use ($request) {
     //                 $query->where('email', $request->email)
     //                     ->orWhere('phone', $request->phone);
     //             })->where('is_registered', 0)->first();
 
     //             if ($existingUser) {
-
     //                 $existingUser->update([
     //                     'email' => $request->email,
     //                     'email_otp' => $emailOtp,
-    //                     'email_otp_expires_at' => now()->addMinutes(
-    //                         (int) setting('otp_expiry_minutes', 5)
-    //                     ),
+    //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                 ]);
-
     //                 $foundUser = $existingUser;
     //             }
-
     //             // Case 4: Create new user
     //             else {
-
     //                 $foundUser = User::create([
     //                     'email' => $request->email,
     //                     'email_otp' => $emailOtp,
-    //                     'email_otp_expires_at' => now()->addMinutes(
-    //                         (int) setting('otp_expiry_minutes', 5)
-    //                     ),
+    //                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
     //                     'is_registered' => 0,
     //                     'registration_step' => 0,
     //                     'account_type' => 'customer',
@@ -1665,70 +1573,61 @@ class AuthController extends Controller
     //             }
     //         }
 
-    //         // Generate temporary token if not available
     //         if (empty($foundUser->temp_token)) {
-
     //             $foundUser->update([
     //                 'temp_token' => Str::random(60)
     //             ]);
-
     //             $foundUser->refresh();
     //         }
 
-    //         /*
-    //         |--------------------------------------------------------------------------
-    //         | SEND EMAIL OTP THROUGH MAILGUN API
-    //         |--------------------------------------------------------------------------
-    //         */
+    //         // ============================================================
+    //         // Send email OTP
+    //         // ============================================================
+    //         // Changes vs original:
+    //         //   1. Removed `!app()->environment('testing')` guard
+    //         //      (testing env relies on MAIL_MAILER config; static OTP
+    //         //      is still returned in the response for test assertions).
+    //         //   2. Wrapped in try/catch — mail errors are logged with full
+    //         //      context (mailer, from, host, port) so you can diagnose.
+    //         //   3. Response shape is unchanged.
+    //         // ============================================================
 
     //         $mailFailed = false;
 
     //         try {
-
-    //             Log::info('Email OTP: Mailgun request started', [
+    //             Log::info('Email OTP: attempting send', [
     //                 'user_id'      => $foundUser->id,
-    //                 'mailer'       => 'mailgun',
+    //                 'email'        => $foundUser->email,
+    //                 'mailer'       => config('mail.default'),
     //                 'from_address' => config('mail.from.address'),
-    //                 'domain'       => config('services.mailgun.domain'),
-    //                 'endpoint'     => config('services.mailgun.endpoint'),
+    //                 'host'         => config('mail.mailers.smtp.host'),
+    //                 'port'         => config('mail.mailers.smtp.port'),
+    //                 'encryption'   => config('mail.mailers.smtp.encryption'),
     //             ]);
 
-    //             $sentMessage = Mail::mailer('mailgun')->raw(
+    //             Mail::raw(
     //                 'Your IndieKonnect verification code is ' . $emailOtp,
     //                 function ($message) use ($foundUser) {
-
     //                     $message->to($foundUser->email)
     //                         ->subject('Email verification OTP');
     //                 }
     //             );
 
-    //             if (!$sentMessage) {
-    //                 throw new \RuntimeException(
-    //                     'Mailgun did not return a sent message.'
-    //                 );
-    //             }
-
-    //             Log::info('Email OTP: Mailgun accepted email', [
-    //                 'user_id'    => $foundUser->id,
-    //                 'message_id' => $sentMessage->getMessageId(),
+    //             Log::info('Email OTP: sent OK', [
+    //                 'user_id' => $foundUser->id,
+    //                 'email'   => $foundUser->email,
     //             ]);
     //         } catch (\Throwable $mailEx) {
-
     //             $mailFailed = true;
 
-    //             Log::error('Email OTP: Mailgun failed', [
-    //                 'user_id'   => $foundUser->id,
-    //                 'mailer'    => 'mailgun',
-    //                 'exception' => get_class($mailEx),
-    //                 'code'      => $mailEx->getCode(),
+    //             Log::error('Email OTP: send FAILED', [
+    //                 'user_id' => $foundUser->id,
+    //                 'email'   => $foundUser->email,
+    //                 'mailer'  => config('mail.default'),
+    //                 'error'   => $mailEx->getMessage(),
+    //                 'trace'   => $mailEx->getTraceAsString(),
     //             ]);
     //         }
-
-    //         /*
-    //         |--------------------------------------------------------------------------
-    //         | EMAIL OTP RESPONSE - EXISTING STRUCTURE
-    //         |--------------------------------------------------------------------------
-    //         */
 
     //         return response()->json([
     //             'status' => true,
@@ -1736,14 +1635,12 @@ class AuthController extends Controller
     //                 ? 'OTP generated but email delivery failed. Please contact support.'
     //                 : 'Email OTP sent successfully',
     //             'email' => $foundUser->email,
-    //             ...(app()->environment('testing') ? [
-    //                 'otp' => $emailOtp
-    //             ] : []),
+    //             ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
     //             'expires_in' => 10,
     //             'temp_token' => $foundUser->temp_token,
     //         ]);
-    //     } catch (\Exception $e) {
 
+    //     } catch (\Exception $e) {
     //         Log::error('Send verification OTP error: ' . $e->getMessage(), [
     //             'type'      => $request->type,
     //             'email'     => $request->email,
@@ -1757,6 +1654,7 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
+
     public function sendVerificationOtp(Request $request)
     {
         try {
@@ -1777,6 +1675,7 @@ class AuthController extends Controller
 
             // Try to find user by temp_token first
             $userByToken = null;
+
             if ($request->filled('temp_token')) {
                 $userByToken = User::where('temp_token', $request->temp_token)
                     ->where('is_registered', 0)
@@ -1785,14 +1684,20 @@ class AuthController extends Controller
 
             // ========== STATIC OTP MAPPING ==========
             $staticOtps = app()->environment('testing') ? [
-                '+919980980980'           => '111111',   // Customer phone
-                '+918800880088'           => '222222',   // Distributor phone
-                'qatest02md@gmail.com'    => '333333',   // Distributor email
+                '+919980980980'        => '654321',
+                '+918800880088'        => '756432',
+                'qatest02md@gmail.com' => '543190',
             ] : [];
             // ========================================
 
-            // For phone OTP
+            /*
+            |--------------------------------------------------------------------------
+            | PHONE OTP - AIRTEL SMS
+            |--------------------------------------------------------------------------
+            */
+
             if ($request->type === 'phone') {
+
                 // Check if phone exists and is registered as customer
                 $user = User::where('phone', $request->phone)
                     ->where('account_type', 'customer')
@@ -1805,7 +1710,7 @@ class AuthController extends Controller
                     ], 422);
                 }
 
-                // Check if phone exists with any other role (admin, vendor, etc.)
+                // Check if phone exists with any other role
                 $userOtherRole = User::where('phone', $request->phone)
                     ->where('account_type', '!=', 'customer')
                     ->where('is_registered', 1)
@@ -1827,45 +1732,64 @@ class AuthController extends Controller
 
                 // Case 1: User exists with this phone
                 if ($user) {
+
                     $user->update([
                         'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
                         'phone_verified' => 0,
                     ]);
+
                     $foundUser = $user;
                 }
+
                 // Case 2: User exists with temp_token
                 elseif ($userByToken) {
+
                     $userByToken->update([
                         'phone' => $request->phone,
                         'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
                         'phone_verified' => 0,
                     ]);
+
                     $foundUser = $userByToken;
                 }
-                // Case 3: Check if phone exists in any unregistered user with email
+
+                // Case 3: Check existing unregistered user
                 else {
+
                     $existingUser = User::where(function ($query) use ($request) {
                         $query->where('email', $request->email)
                             ->orWhere('phone', $request->phone);
                     })->where('is_registered', 0)->first();
 
                     if ($existingUser) {
+
                         $existingUser->update([
                             'phone' => $request->phone,
                             'otp' => $otp,
-                            'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                            'otp_expires_at' => now()->addMinutes(
+                                (int) setting('otp_expiry_minutes', 5)
+                            ),
                             'phone_verified' => 0,
                         ]);
+
                         $foundUser = $existingUser;
                     }
+
                     // Case 4: Create new user
                     else {
+
                         $foundUser = User::create([
                             'phone' => $request->phone,
                             'otp' => $otp,
-                            'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                            'otp_expires_at' => now()->addMinutes(
+                                (int) setting('otp_expiry_minutes', 5)
+                            ),
                             'is_registered' => 0,
                             'registration_step' => 0,
                             'account_type' => 'customer',
@@ -1874,30 +1798,37 @@ class AuthController extends Controller
                     }
                 }
 
+                // Generate temporary token if not available
                 if (empty($foundUser->temp_token)) {
+
                     $foundUser->update([
                         'temp_token' => Str::random(60)
                     ]);
+
                     $foundUser->refresh();
                 }
 
-                // Send SMS OTP
-                // Send SMS OTP through Twilio
-                $this->twilioService->sendOtp($foundUser->phone, $otp);
+                // Send SMS OTP - Existing Airtel implementation
+                // Do not remove or modify
+                $this->deliverRegistrationSms($foundUser->phone, $otp);
 
                 return response()->json([
                     'status' => true,
                     'message' => 'Phone OTP sent successfully',
                     'phone' => $foundUser->phone,
-                    ...(app()->environment('testing') ? ['otp' => $otp] : []),
+                    ...(app()->environment('testing') ? [
+                        'otp' => $otp
+                    ] : []),
                     'expires_in' => 10,
                     'temp_token' => $foundUser->temp_token,
                 ]);
             }
 
-            // ============================================================
-            // For email OTP  ← FIXED BRANCH
-            // ============================================================
+            /*
+            |--------------------------------------------------------------------------
+            | EMAIL OTP - MAILGUN API
+            |--------------------------------------------------------------------------
+            */
 
             // Check if email exists and is registered as customer
             $user = User::where('email', $request->email)
@@ -1911,7 +1842,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Check if email exists with any other role (admin, vendor, etc.)
+            // Check if email exists with any other role
             $userOtherRole = User::where('email', $request->email)
                 ->where('account_type', '!=', 'customer')
                 ->where('is_registered', 1)
@@ -1924,7 +1855,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Generate OTP (static or random) for email
+            // Generate email OTP (static or random)
             if (array_key_exists($request->email, $staticOtps)) {
                 $emailOtp = $staticOtps[$request->email];
             } else {
@@ -1933,42 +1864,61 @@ class AuthController extends Controller
 
             // Case 1: User exists with this email
             if ($user) {
+
                 $user->update([
                     'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'email_otp_expires_at' => now()->addMinutes(
+                        (int) setting('otp_expiry_minutes', 5)
+                    ),
                 ]);
+
                 $foundUser = $user;
             }
+
             // Case 2: User exists with temp_token
             elseif ($userByToken) {
+
                 $userByToken->update([
                     'email' => $request->email,
                     'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'email_otp_expires_at' => now()->addMinutes(
+                        (int) setting('otp_expiry_minutes', 5)
+                    ),
                 ]);
+
                 $foundUser = $userByToken;
             }
-            // Case 3: Check if email or phone exists in any unregistered user
+
+            // Case 3: Check existing unregistered user
             else {
+
                 $existingUser = User::where(function ($query) use ($request) {
                     $query->where('email', $request->email)
                         ->orWhere('phone', $request->phone);
                 })->where('is_registered', 0)->first();
 
                 if ($existingUser) {
+
                     $existingUser->update([
                         'email' => $request->email,
                         'email_otp' => $emailOtp,
-                        'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'email_otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
                     ]);
+
                     $foundUser = $existingUser;
                 }
+
                 // Case 4: Create new user
                 else {
+
                     $foundUser = User::create([
                         'email' => $request->email,
                         'email_otp' => $emailOtp,
-                        'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'email_otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
                         'is_registered' => 0,
                         'registration_step' => 0,
                         'account_type' => 'customer',
@@ -1977,36 +1927,32 @@ class AuthController extends Controller
                 }
             }
 
+            // Generate temporary token if not available
             if (empty($foundUser->temp_token)) {
+
                 $foundUser->update([
                     'temp_token' => Str::random(60)
                 ]);
+
                 $foundUser->refresh();
             }
 
-            // ============================================================
-            // Send email OTP
-            // ============================================================
-            // Changes vs original:
-            //   1. Removed `!app()->environment('testing')` guard
-            //      (testing env relies on MAIL_MAILER config; static OTP
-            //      is still returned in the response for test assertions).
-            //   2. Wrapped in try/catch — mail errors are logged with full
-            //      context (mailer, from, host, port) so you can diagnose.
-            //   3. Response shape is unchanged.
-            // ============================================================
+            /*
+            |--------------------------------------------------------------------------
+            | SEND EMAIL OTP THROUGH MAILGUN API
+            |--------------------------------------------------------------------------
+            */
 
             $mailFailed = false;
 
             try {
-                Log::info('Email OTP: attempting send', [
+
+                Log::info('Email OTP: Mailgun request started', [
                     'user_id'      => $foundUser->id,
-                    'email'        => $foundUser->email,
-                    'mailer'       => config('mail.default'),
+                    'mailer'       => 'mailgun',
                     'from_address' => config('mail.from.address'),
-                    'host'         => config('mail.mailers.smtp.host'),
-                    'port'         => config('mail.mailers.smtp.port'),
-                    'encryption'   => config('mail.mailers.smtp.encryption'),
+                    'domain'       => config('services.mailgun.domain'),
+                    'endpoint'     => config('services.mailgun.endpoint'),
                 ]);
 
                 // Mail::raw(
@@ -2016,25 +1962,41 @@ class AuthController extends Controller
                 //             ->subject('Email verification OTP');
                 //     }
                 // );
-                Mail::mailer('mailgun')
-                    ->to($foundUser->email)
-                    ->send(new EmailVerificationOtpMail($foundUser, $emailOtp));
+                Mail::mailer('mailgun')->raw(
+                    'Your IndieKonnect verification code is ' . $emailOtp,
+                    function ($message) use ($foundUser) {
+                        $message->to($foundUser->email)
+                            ->subject('Email verification OTP');
+                    }
+                );
 
-                Log::info('Email OTP: sent OK', [
-                    'user_id' => $foundUser->id,
-                    'email'   => $foundUser->email,
+                if (!$sentMessage) {
+                    throw new \RuntimeException(
+                        'Mailgun did not return a sent message.'
+                    );
+                }
+
+                Log::info('Email OTP: Mailgun accepted email', [
+                    'user_id'    => $foundUser->id,
+                    'message_id' => $sentMessage->getMessageId(),
                 ]);
             } catch (\Throwable $mailEx) {
+
                 $mailFailed = true;
 
-                Log::error('Email OTP: send FAILED', [
-                    'user_id' => $foundUser->id,
-                    'email'   => $foundUser->email,
-                    'mailer'  => config('mail.default'),
-                    'error'   => $mailEx->getMessage(),
-                    'trace'   => $mailEx->getTraceAsString(),
+                Log::error('Email OTP: Mailgun failed', [
+                    'user_id'   => $foundUser->id,
+                    'mailer'    => 'mailgun',
+                    'exception' => get_class($mailEx),
+                    'code'      => $mailEx->getCode(),
                 ]);
             }
+
+            /*
+            |--------------------------------------------------------------------------
+            | EMAIL OTP RESPONSE - EXISTING STRUCTURE
+            |--------------------------------------------------------------------------
+            */
 
             return response()->json([
                 'status' => true,
@@ -2042,11 +2004,14 @@ class AuthController extends Controller
                     ? 'OTP generated but email delivery failed. Please contact support.'
                     : 'Email OTP sent successfully',
                 'email' => $foundUser->email,
-                ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
+                ...(app()->environment('testing') ? [
+                    'otp' => $emailOtp
+                ] : []),
                 'expires_in' => 10,
                 'temp_token' => $foundUser->temp_token,
             ]);
         } catch (\Exception $e) {
+
             Log::error('Send verification OTP error: ' . $e->getMessage(), [
                 'type'      => $request->type,
                 'email'     => $request->email,
@@ -3073,766 +3038,766 @@ class AuthController extends Controller
      *   1. First call: send Aadhaar number  => returns reference_id
      *   2. Second call: send reference_id + OTP => marks Aadhaar as verified
      */
-    public function distributorStep3Aadhaar(Request $request)
-    {
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone'             => 'required|min:10|max:15',
-                'encrypted_aadhaar' => 'required|string|size:12',
-                'aadhaar_consent'   => 'required|in:0,1',
-                'reference_id'      => 'nullable|string',
-                'otp'               => 'nullable|digits:6',
-            ]);
-
-            if ($validator->fails()) {
-                Log::warning('[Step3-Aadhaar] Validation failed', [
-                    'errors' => $validator->errors()->toArray(),
-                    'phone'  => $request->phone,
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
-            }
-
-            $user = User::where('phone', $request->phone)->first();
-
-            if (!$user) {
-                Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'User not found.',
-                ], 422);
-            }
-
-            $aadhaarNumber = $request->encrypted_aadhaar;
-
-            Log::info('[Step3-Aadhaar] Request started', [
-                'user_id'        => $user->id,
-                'phone'          => $request->phone,
-                'aadhaar_masked' => substr($aadhaarNumber, 0, 4) . '********' . substr($aadhaarNumber, -2),
-                'action'         => ($request->filled('reference_id') && $request->filled('otp'))
-                    ? 'verify_otp'
-                    : 'send_otp',
-            ]);
-
-            /*
-        |--------------------------------------------------------------------------
-        | CASE 1: verify OTP
-        |--------------------------------------------------------------------------
-        */
-            if ($request->filled('reference_id') && $request->filled('otp')) {
-
-                Log::info('[Step3-Aadhaar] Calling verifyAadhaarOtp', [
-                    'user_id'      => $user->id,
-                    'reference_id' => $request->reference_id,
-                    'otp_masked'   => substr($request->otp, 0, 2) . '****',
-                ]);
-
-                $result = $this->kyc->verifyAadhaarOtp(
-                    $request->reference_id,
-                    $request->otp
-                );
-
-                Log::info('[Step3-Aadhaar] verifyAadhaarOtp raw response', [
-                    'user_id' => $user->id,
-                    'success' => $result['success'] ?? false,
-                    'status'  => $result['status'] ?? null,
-                    'data'    => $result['data'] ?? null,
-                ]);
-
-                if (!$result['success']) {
-                    Log::error('[Step3-Aadhaar] OTP verify failed', [
-                        'user_id' => $user->id,
-                        'message' => $result['data']['message'] ?? null,
-                        'data'    => $result['data'] ?? null,
-                    ]);
-
-                    return response()->json([
-                        'status'  => false,
-                        'message' => $result['data']['message'] ?? 'Aadhaar OTP verification failed.',
-                        'errors'  => $result['data'] ?? null,
-                    ], 422);
-                }
-
-                $aadhaarData = $result['data']['data'] ?? [];
-
-                Log::info('[Step3-Aadhaar] Extracted aadhaarData', [
-                    'user_id'       => $user->id,
-                    'aadhaar_data'  => $aadhaarData,
-                    'verified_name' => $aadhaarData['name'] ?? null,
-                ]);
-
-                // Save to DB
-                $distributorProfile = DistributorProfile::updateOrCreate(
-                    ['user_id' => $user->id],
-                    [
-                        'encrypted_aadhaar'   => encrypt($aadhaarNumber),
-                        'aadhaar_consent'     => $request->aadhaar_consent,
-                        'aadhaar_verified'    => 1,
-                        'aadhaar_verified_at' => now(),
-                        'kyc_status'          => 'pending',
-                    ]
-                );
-
-                // $user->update([
-                //     'registration_step' => max($user->registration_step ?? 0, 3),
-                //     'aadhaar_last4'     => substr($aadhaarNumber, -4),
-                // ]);
-
-                $user->update([
-                    'registration_step'    => max($user->registration_step ?? 0, 3),
-                    'aadhaar_last4'        => substr($aadhaarNumber, -4),
-                    'complete_aadhar_card' => $request->encrypted_aadhaar,
-                ]);
-
-                // Confirm what was saved
-                $distributorProfile->refresh();
-                $user->refresh();
-
-                Log::info('[Step3-Aadhaar] Saved to DB', [
-                    'user_id' => $user->id,
-                    'distributor_profile' => [
-                        'id'                  => $distributorProfile->id,
-                        'aadhaar_verified'    => $distributorProfile->aadhaar_verified,
-                        'aadhaar_verified_at' => $distributorProfile->aadhaar_verified_at,
-                        'kyc_status'          => $distributorProfile->kyc_status,
-                    ],
-                    'user' => [
-                        'registration_step' => $user->registration_step,
-                        'aadhaar_last4'     => $user->aadhaar_last4,
-                    ],
-                ]);
-
-                return response()->json([
-                    'status'           => true,
-                    'message'          => 'Aadhaar verified successfully.',
-                    'step'             => 3,
-                    'next_step'        => 4,
-                    'aadhaar_verified' => true,
-                    'aadhaar_last4'    => '****' . substr($aadhaarNumber, -4),
-                    'verified_name'    => $aadhaarData['name'] ?? null,
-                ]);
-            }
-
-            /*
-        |--------------------------------------------------------------------------
-        | CASE 2: send OTP
-        |--------------------------------------------------------------------------
-        */
-            Log::info('[Step3-Aadhaar] Calling sendAadhaarOtp', [
-                'user_id' => $user->id,
-            ]);
-
-            $result = $this->kyc->sendAadhaarOtp($aadhaarNumber);
-
-            Log::info('[Step3-Aadhaar] sendAadhaarOtp raw response', [
-                'user_id' => $user->id,
-                'success' => $result['success'] ?? false,
-                'status'  => $result['status'] ?? null,
-                'data'    => $result['data'] ?? null,
-            ]);
-
-            if (!$result['success']) {
-                Log::error('[Step3-Aadhaar] OTP send failed', [
-                    'user_id' => $user->id,
-                    'message' => $result['data']['message'] ?? null,
-                    'data'    => $result['data'] ?? null,
-                ]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => $result['data']['message'] ?? 'Failed to send Aadhaar OTP.',
-                    'errors'  => $result['data'] ?? null,
-                ], 422);
-            }
-
-            $referenceId = $result['data']['data']['reference_id'] ?? null;
-
-            Log::info('[Step3-Aadhaar] OTP sent, reference_id extracted', [
-                'user_id'      => $user->id,
-                'reference_id' => $referenceId,
-            ]);
-
-            DistributorProfile::updateOrCreate(
-                ['user_id' => $user->id],
-                [
-                    'encrypted_aadhaar' => encrypt($aadhaarNumber),
-                    'aadhaar_consent'   => $request->aadhaar_consent,
-                    'kyc_status'        => 'pending',
-                ]
-            );
-
-            Log::info('[Step3-Aadhaar] Profile staged for OTP verify', [
-                'user_id' => $user->id,
-            ]);
-
-            return response()->json([
-                'status'       => true,
-                'message'      => 'Aadhaar OTP sent successfully. Please verify.',
-                'step'         => 3,
-                'reference_id' => $referenceId,
-            ]);
-        } catch (\Exception $e) {
-            Log::error('[Step3-Aadhaar] Exception', [
-                'message' => $e->getMessage(),
-                'line'    => $e->getLine(),
-                'file'    => $e->getFile(),
-                'trace'   => $e->getTraceAsString(),
-            ]);
-
-            return response()->json([
-                'status'  => false,
-                'message' => $e->getMessage(),
-            ], 500);
-        }
-    }
-
     // public function distributorStep3Aadhaar(Request $request)
     // {
     //     try {
     //         $validator = Validator::make($request->all(), [
-    //             'phone' => 'required|string|min:10|max:15',
-    //             'action' => 'required|in:initiate,verify',
-    //             'aadhaar_consent' => 'required_if:action,initiate|nullable|in:1',
-    //             'session_id' => 'required_if:action,verify|nullable|uuid',
+    //             'phone'             => 'required|min:10|max:15',
+    //             'encrypted_aadhaar' => 'required|string|size:12',
+    //             'aadhaar_consent'   => 'required|in:0,1',
+    //             'reference_id'      => 'nullable|string',
+    //             'otp'               => 'nullable|digits:6',
     //         ]);
 
     //         if ($validator->fails()) {
+    //             Log::warning('[Step3-Aadhaar] Validation failed', [
+    //                 'errors' => $validator->errors()->toArray(),
+    //                 'phone'  => $request->phone,
+    //             ]);
+
     //             return response()->json([
     //                 'status' => false,
     //                 'errors' => $validator->errors(),
     //             ], 422);
     //         }
 
-    //         $user = User::where('phone', $request->phone)
-    //             ->where('account_type', 'distributor')
-    //             ->where('is_registered', 0)
-    //             ->first();
+    //         $user = User::where('phone', $request->phone)->first();
 
     //         if (!$user) {
+    //             Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
+
     //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Distributor not found.',
+    //                 'status'  => false,
+    //                 'message' => 'User not found.',
     //             ], 422);
     //         }
 
-    //         if (
-    //             !$user->phone_verified ||
-    //             !$user->email_verified_at
-    //         ) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Please verify your phone and email first.',
-    //             ], 422);
-    //         }
+    //         $aadhaarNumber = $request->encrypted_aadhaar;
 
-    //         if ((int) $user->registration_step < 2) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Please complete previous registration steps.',
-    //             ], 422);
-    //         }
-
-    //         $cacheKey = 'digilocker_aadhaar_session_' . $user->id;
+    //         Log::info('[Step3-Aadhaar] Request started', [
+    //             'user_id'        => $user->id,
+    //             'phone'          => $request->phone,
+    //             'aadhaar_masked' => substr($aadhaarNumber, 0, 4) . '********' . substr($aadhaarNumber, -2),
+    //             'action'         => ($request->filled('reference_id') && $request->filled('otp'))
+    //                 ? 'verify_otp'
+    //                 : 'send_otp',
+    //         ]);
 
     //         /*
-    //         |--------------------------------------------------------------------------
-    //         | Prevent concurrent verification requests
-    //         |--------------------------------------------------------------------------
-    //         */
+    //     |--------------------------------------------------------------------------
+    //     | CASE 1: verify OTP
+    //     |--------------------------------------------------------------------------
+    //     */
+    //         if ($request->filled('reference_id') && $request->filled('otp')) {
 
-    //         $lock = Cache::lock(
-    //             'digilocker_aadhaar_lock_' . $user->id,
-    //             180
-    //         );
+    //             Log::info('[Step3-Aadhaar] Calling verifyAadhaarOtp', [
+    //                 'user_id'      => $user->id,
+    //                 'reference_id' => $request->reference_id,
+    //                 'otp_masked'   => substr($request->otp, 0, 2) . '****',
+    //             ]);
 
-    //         if (!$lock->get()) {
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'message' => 'Verification is already in progress.',
-    //             ], 429);
-    //         }
+    //             $result = $this->kyc->verifyAadhaarOtp(
+    //                 $request->reference_id,
+    //                 $request->otp
+    //             );
 
-    //         try {
+    //             Log::info('[Step3-Aadhaar] verifyAadhaarOtp raw response', [
+    //                 'user_id' => $user->id,
+    //                 'success' => $result['success'] ?? false,
+    //                 'status'  => $result['status'] ?? null,
+    //                 'data'    => $result['data'] ?? null,
+    //             ]);
+
+    //             if (!$result['success']) {
+    //                 Log::error('[Step3-Aadhaar] OTP verify failed', [
+    //                     'user_id' => $user->id,
+    //                     'message' => $result['data']['message'] ?? null,
+    //                     'data'    => $result['data'] ?? null,
+    //                 ]);
+
+    //                 return response()->json([
+    //                     'status'  => false,
+    //                     'message' => $result['data']['message'] ?? 'Aadhaar OTP verification failed.',
+    //                     'errors'  => $result['data'] ?? null,
+    //                 ], 422);
+    //             }
+
+    //             $aadhaarData = $result['data']['data'] ?? [];
+
+    //             Log::info('[Step3-Aadhaar] Extracted aadhaarData', [
+    //                 'user_id'       => $user->id,
+    //                 'aadhaar_data'  => $aadhaarData,
+    //                 'verified_name' => $aadhaarData['name'] ?? null,
+    //             ]);
+
+    //             // Save to DB
+    //             $distributorProfile = DistributorProfile::updateOrCreate(
+    //                 ['user_id' => $user->id],
+    //                 [
+    //                     'encrypted_aadhaar'   => encrypt($aadhaarNumber),
+    //                     'aadhaar_consent'     => $request->aadhaar_consent,
+    //                     'aadhaar_verified'    => 1,
+    //                     'aadhaar_verified_at' => now(),
+    //                     'kyc_status'          => 'pending',
+    //                 ]
+    //             );
+
+    //             // $user->update([
+    //             //     'registration_step' => max($user->registration_step ?? 0, 3),
+    //             //     'aadhaar_last4'     => substr($aadhaarNumber, -4),
+    //             // ]);
+
+    //             $user->update([
+    //                 'registration_step'    => max($user->registration_step ?? 0, 3),
+    //                 'aadhaar_last4'        => substr($aadhaarNumber, -4),
+    //                 'complete_aadhar_card' => $request->encrypted_aadhaar,
+    //             ]);
+
+    //             // Confirm what was saved
+    //             $distributorProfile->refresh();
     //             $user->refresh();
 
-    //             if (
-    //                 (int) $user->is_registered === 1 ||
-    //                 $user->account_type !== 'distributor' ||
-    //                 (string) $user->phone !== (string) $request->phone ||
-    //                 !$user->phone_verified ||
-    //                 !$user->email_verified_at ||
-    //                 (int) $user->registration_step < 2
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Registration session is no longer valid.',
-    //                 ], 403);
-    //             }
-
-    //             $distributorProfile = DistributorProfile::where(
-    //                 'user_id',
-    //                 $user->id
-    //             )->first();
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Already verified
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             if (
-    //                 $distributorProfile &&
-    //                 (int) $distributorProfile->aadhaar_verified === 1
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => true,
-    //                     'message' => 'Aadhaar already verified.',
-    //                     'step' => 3,
-    //                     'next_step' => 4,
-    //                     'aadhaar_verified' => true,
-    //                     'aadhaar_last4' => $user->aadhaar_last4
-    //                         ? '****' . $user->aadhaar_last4
-    //                         : null,
-    //                 ]);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | CASE 1: Initiate DigiLocker session
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             if ($request->action === 'initiate') {
-
-    //                 $result = $this->kyc
-    //                     ->initiateDigiLockerSession();
-
-    //                 if (!($result['success'] ?? false)) {
-    //                     return response()->json([
-    //                         'status' => false,
-    //                         'message' => $result['message']
-    //                             ?? 'Unable to initiate DigiLocker session.',
-    //                     ], 422);
-    //                 }
-
-    //                 $sessionId = data_get(
-    //                     $result,
-    //                     'data.data.session_id'
-    //                 );
-
-    //                 $authorizationUrl = data_get(
-    //                     $result,
-    //                     'data.data.authorization_url'
-    //                 );
-
-    //                 if (
-    //                     empty($sessionId) ||
-    //                     empty($authorizationUrl)
-    //                 ) {
-    //                     return response()->json([
-    //                         'status' => false,
-    //                         'message' => 'Invalid DigiLocker session response.',
-    //                     ], 502);
-    //                 }
-
-    //                 /*
-    //                 |--------------------------------------------------------------------------
-    //                 | Bind DigiLocker session to registration user
-    //                 |--------------------------------------------------------------------------
-    //                 */
-
-    //                 Cache::put(
-    //                     $cacheKey,
-    //                     [
-    //                         'session_id' => $sessionId,
-    //                         'user_id' => $user->id,
-    //                         'aadhaar_consent' => 1,
-    //                         'created_at' => now()->timestamp,
-    //                     ],
-    //                     now()->addHour()
-    //                 );
-
-    //                 Log::info('[Step3-DigiLocker] Session initiated', [
-    //                     'user_id' => $user->id,
-    //                 ]);
-
-    //                 return response()->json([
-    //                     'status' => true,
-    //                     'message' => 'DigiLocker session initiated successfully.',
-    //                     'step' => 3,
-    //                     'aadhaar_verified' => false,
-    //                     'session_id' => $sessionId,
-    //                     'authorization_url' => $authorizationUrl,
-    //                 ]);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | CASE 2: Verify DigiLocker session
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $sessionId = $request->session_id;
-
-    //             $cachedSession = Cache::get($cacheKey);
-
-    //             if (
-    //                 !is_array($cachedSession) ||
-    //                 (string) ($cachedSession['user_id'] ?? '')
-    //                 !== (string) $user->id ||
-    //                 !hash_equals(
-    //                     (string) ($cachedSession['session_id'] ?? ''),
-    //                     $sessionId
-    //                 )
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Invalid or expired DigiLocker session. Please initiate again.',
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Download Aadhaar XML
-    //             |--------------------------------------------------------------------------
-    //             | Service internally checks:
-    //             | 1. Session status succeeded
-    //             | 2. Aadhaar consent
-    //             | 3. UIDAI issuer
-    //             | 4. Trusted signed URL
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $result = $this->kyc
-    //                 ->downloadDigiLockerAadhaarXml($sessionId);
-
-    //             if (!($result['success'] ?? false)) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => $result['message']
-    //                         ?? 'Aadhaar verification is not completed.',
-    //                     'session_status' => $result['session_status']
-    //                         ?? null,
-    //                     'aadhaar_verified' => false,
-    //                 ], 422);
-    //             }
-
-    //             $xmlContent = $result['xml'] ?? null;
-
-    //             if (
-    //                 !is_string($xmlContent) ||
-    //                 empty($xmlContent) ||
-    //                 strlen($xmlContent) > 2 * 1024 * 1024 ||
-    //                 preg_match('/<!DOCTYPE|<!ENTITY/i', $xmlContent)
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Invalid Aadhaar XML document.',
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Parse Aadhaar XML securely
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $previousXmlSetting = libxml_use_internal_errors(true);
-
-    //             try {
-    //                 $xml = simplexml_load_string(
-    //                     $xmlContent,
-    //                     \SimpleXMLElement::class,
-    //                     LIBXML_NONET
-    //                 );
-    //             } finally {
-    //                 libxml_clear_errors();
-
-    //                 libxml_use_internal_errors(
-    //                     $previousXmlSetting
-    //                 );
-    //             }
-
-    //             if ($xml === false) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Unable to parse Aadhaar XML.',
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Extract UIDAI Aadhaar identity details
-    //             |--------------------------------------------------------------------------
-    //             | Supports the expected UIDAI XML structures:
-    //             | CertificateData/KycRes/UidData/Poi
-    //             | OfflinePaperlessKyc/UidData/Poi
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $uidNodes = $xml->xpath(
-    //                 '//*[local-name()="UidData"]'
-    //             );
-
-    //             $poiNodes = $xml->xpath(
-    //                 '//*[local-name()="UidData"]/*[local-name()="Poi"]'
-    //             );
-
-    //             if (
-    //                 count($uidNodes ?: []) !== 1 ||
-    //                 count($poiNodes ?: []) !== 1
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Unsupported Aadhaar XML structure. Please contact support.',
-    //                 ], 422);
-    //             }
-
-    //             $uidNode = $uidNodes[0];
-    //             $poiNode = $poiNodes[0];
-
-    //             $verifiedName = trim(
-    //                 (string) ($poiNode['name'] ?? '')
-    //             );
-
-    //             $verifiedDob = trim(
-    //                 (string) ($poiNode['dob'] ?? '')
-    //             );
-
-    //             $aadhaarValue = trim(
-    //                 (string) ($uidNode['uid'] ?? '')
-    //             );
-
-    //             if (
-    //                 empty($verifiedName) ||
-    //                 empty($verifiedDob) ||
-    //                 empty($aadhaarValue)
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Required Aadhaar identity details are missing.',
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Validate name against registration details
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $normalizeName = static function ($name) {
-    //                 $name = preg_replace(
-    //                     '/\s+/u',
-    //                     ' ',
-    //                     trim((string) $name)
-    //                 );
-
-    //                 return mb_strtolower($name, 'UTF-8');
-    //             };
-
-    //             if (
-    //                 $normalizeName($verifiedName) !==
-    //                 $normalizeName($user->full_name)
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Name does not match Aadhaar records. Please check your personal details.',
-    //                     'aadhaar_verified' => false,
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Validate date of birth
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $aadhaarDob = null;
-
-    //             foreach (
-    //                 [
-    //                     'd-m-Y',
-    //                     'd/m/Y',
-    //                     'Y-m-d',
-    //                 ] as $format
-    //             ) {
-    //                 try {
-    //                     $parsedDob = Carbon::createFromFormat(
-    //                         '!' . $format,
-    //                         $verifiedDob
-    //                     );
-
-    //                     if (
-    //                         $parsedDob &&
-    //                         $parsedDob->format($format) === $verifiedDob
-    //                     ) {
-    //                         $aadhaarDob = $parsedDob->format('Y-m-d');
-    //                         break;
-    //                     }
-    //                 } catch (\Throwable $e) {
-    //                     // Try the next supported date format.
-    //                 }
-    //             }
-
-    //             if (
-    //                 !$aadhaarDob ||
-    //                 empty($user->date_of_birth) ||
-    //                 $aadhaarDob !== Carbon::parse(
-    //                     $user->date_of_birth
-    //                 )->format('Y-m-d')
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Date of birth does not match Aadhaar records.',
-    //                     'aadhaar_verified' => false,
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Extract Aadhaar last four digits
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             $aadhaarValue = preg_replace(
-    //                 '/[\s-]+/',
-    //                 '',
-    //                 $aadhaarValue
-    //             );
-
-    //             if (!preg_match(
-    //                 '/^(?:[0-9]{12}|[xX*]{8}[0-9]{4})$/',
-    //                 $aadhaarValue
-    //             )) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Invalid Aadhaar identifier in document.',
-    //                 ], 422);
-    //             }
-
-    //             $aadhaarLast4 = substr($aadhaarValue, -4);
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Document authenticity validation gate
-    //             |--------------------------------------------------------------------------
-    //             | Do not mark Aadhaar verified until the UIDAI document
-    //             | authenticity has been validated.
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             if (!method_exists(
-    //                 $this->kyc,
-    //                 'validateAadhaarXmlSignature'
-    //             )) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Aadhaar document received. Document authenticity validation is pending.',
-    //                     'aadhaar_verified' => false,
-    //                 ], 503);
-    //             }
-
-    //             if (
-    //                 $this->kyc->validateAadhaarXmlSignature(
-    //                     $xmlContent
-    //                 ) !== true
-    //             ) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => 'Aadhaar document authenticity validation failed.',
-    //                     'aadhaar_verified' => false,
-    //                 ], 422);
-    //             }
-
-    //             /*
-    //             |--------------------------------------------------------------------------
-    //             | Save verified Aadhaar details
-    //             |--------------------------------------------------------------------------
-    //             */
-
-    //             DB::transaction(function () use (
-    //                 $user,
-    //                 $aadhaarLast4,
-    //                 $request
-    //             ) {
-    //                 $lockedUser = User::whereKey($user->id)
-    //                     ->lockForUpdate()
-    //                     ->firstOrFail();
-
-    //                 if (
-    //                     (int) $lockedUser->is_registered === 1 ||
-    //                     $lockedUser->account_type !== 'distributor' ||
-    //                     (string) $lockedUser->phone !== (string) $request->phone ||
-    //                     !$lockedUser->phone_verified ||
-    //                     !$lockedUser->email_verified_at ||
-    //                     (int) $lockedUser->registration_step < 2 ||
-    //                     $lockedUser->full_name !== $user->full_name ||
-    //                     (string) $lockedUser->date_of_birth
-    //                     !== (string) $user->date_of_birth
-    //                 ) {
-    //                     throw new \RuntimeException(
-    //                         'Registration details changed during verification.'
-    //                     );
-    //                 }
-
-    //                 DistributorProfile::updateOrCreate(
-    //                     ['user_id' => $lockedUser->id],
-    //                     [
-    //                         'encrypted_aadhaar' => encrypt(
-    //                             'XXXXXXXX' . $aadhaarLast4
-    //                         ),
-    //                         'aadhaar_consent' => 1,
-    //                         'aadhaar_verified' => 1,
-    //                         'aadhaar_verified_at' => now(),
-    //                         'kyc_status' => 'pending',
-    //                     ]
-    //                 );
-
-    //                 $lockedUser->update([
-    //                     'registration_step' => max(
-    //                         (int) $lockedUser->registration_step,
-    //                         3
-    //                     ),
-    //                     'aadhaar_last4' => $aadhaarLast4,
-    //                 ]);
-    //             });
-
-    //             Cache::forget($cacheKey);
-
-    //             Log::info('[Step3-DigiLocker] Aadhaar verified', [
+    //             Log::info('[Step3-Aadhaar] Saved to DB', [
     //                 'user_id' => $user->id,
+    //                 'distributor_profile' => [
+    //                     'id'                  => $distributorProfile->id,
+    //                     'aadhaar_verified'    => $distributorProfile->aadhaar_verified,
+    //                     'aadhaar_verified_at' => $distributorProfile->aadhaar_verified_at,
+    //                     'kyc_status'          => $distributorProfile->kyc_status,
+    //                 ],
+    //                 'user' => [
+    //                     'registration_step' => $user->registration_step,
+    //                     'aadhaar_last4'     => $user->aadhaar_last4,
+    //                 ],
     //             ]);
 
     //             return response()->json([
-    //                 'status' => true,
-    //                 'message' => 'Aadhaar verified successfully.',
-    //                 'step' => 3,
-    //                 'next_step' => 4,
+    //                 'status'           => true,
+    //                 'message'          => 'Aadhaar verified successfully.',
+    //                 'step'             => 3,
+    //                 'next_step'        => 4,
     //                 'aadhaar_verified' => true,
-    //                 'aadhaar_last4' => '****' . $aadhaarLast4,
-    //                 'verified_name' => $verifiedName,
+    //                 'aadhaar_last4'    => '****' . substr($aadhaarNumber, -4),
+    //                 'verified_name'    => $aadhaarData['name'] ?? null,
     //             ]);
-    //         } finally {
-    //             $lock->release();
     //         }
-    //     } catch (\Throwable $e) {
-    //         Log::error('[Step3-DigiLocker] Verification failed', [
-    //             'exception' => get_class($e),
-    //             'line' => $e->getLine(),
+
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | CASE 2: send OTP
+    //     |--------------------------------------------------------------------------
+    //     */
+    //         Log::info('[Step3-Aadhaar] Calling sendAadhaarOtp', [
+    //             'user_id' => $user->id,
+    //         ]);
+
+    //         $result = $this->kyc->sendAadhaarOtp($aadhaarNumber);
+
+    //         Log::info('[Step3-Aadhaar] sendAadhaarOtp raw response', [
+    //             'user_id' => $user->id,
+    //             'success' => $result['success'] ?? false,
+    //             'status'  => $result['status'] ?? null,
+    //             'data'    => $result['data'] ?? null,
+    //         ]);
+
+    //         if (!$result['success']) {
+    //             Log::error('[Step3-Aadhaar] OTP send failed', [
+    //                 'user_id' => $user->id,
+    //                 'message' => $result['data']['message'] ?? null,
+    //                 'data'    => $result['data'] ?? null,
+    //             ]);
+
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => $result['data']['message'] ?? 'Failed to send Aadhaar OTP.',
+    //                 'errors'  => $result['data'] ?? null,
+    //             ], 422);
+    //         }
+
+    //         $referenceId = $result['data']['data']['reference_id'] ?? null;
+
+    //         Log::info('[Step3-Aadhaar] OTP sent, reference_id extracted', [
+    //             'user_id'      => $user->id,
+    //             'reference_id' => $referenceId,
+    //         ]);
+
+    //         DistributorProfile::updateOrCreate(
+    //             ['user_id' => $user->id],
+    //             [
+    //                 'encrypted_aadhaar' => encrypt($aadhaarNumber),
+    //                 'aadhaar_consent'   => $request->aadhaar_consent,
+    //                 'kyc_status'        => 'pending',
+    //             ]
+    //         );
+
+    //         Log::info('[Step3-Aadhaar] Profile staged for OTP verify', [
+    //             'user_id' => $user->id,
     //         ]);
 
     //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'Something went wrong during Aadhaar verification. Please try again.',
+    //             'status'       => true,
+    //             'message'      => 'Aadhaar OTP sent successfully. Please verify.',
+    //             'step'         => 3,
+    //             'reference_id' => $referenceId,
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         Log::error('[Step3-Aadhaar] Exception', [
+    //             'message' => $e->getMessage(),
+    //             'line'    => $e->getLine(),
+    //             'file'    => $e->getFile(),
+    //             'trace'   => $e->getTraceAsString(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => $e->getMessage(),
     //         ], 500);
     //     }
     // }
 
+    public function distributorStep3Aadhaar(Request $request)
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone' => 'required|string|min:10|max:15',
+                'action' => 'required|in:initiate,verify',
+                'aadhaar_consent' => 'required_if:action,initiate|nullable|in:1',
+                'session_id' => 'required_if:action,verify|nullable|uuid',
+            ]);
 
+            if ($validator->fails()) {
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+
+            $user = User::where('phone', $request->phone)
+                ->where('account_type', 'distributor')
+                ->where('is_registered', 0)
+                ->first();
+
+            if (!$user) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Distributor not found.',
+                ], 422);
+            }
+
+            if (
+                !$user->phone_verified ||
+                !$user->email_verified_at
+            ) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please verify your phone and email first.',
+                ], 422);
+            }
+
+            if ((int) $user->registration_step < 2) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please complete previous registration steps.',
+                ], 422);
+            }
+
+            $cacheKey = 'digilocker_aadhaar_session_' . $user->id;
+
+            /*
+            |--------------------------------------------------------------------------
+            | Prevent concurrent verification requests
+            |--------------------------------------------------------------------------
+            */
+
+            $lock = Cache::lock(
+                'digilocker_aadhaar_lock_' . $user->id,
+                180
+            );
+
+            if (!$lock->get()) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Verification is already in progress.',
+                ], 429);
+            }
+
+            try {
+                $user->refresh();
+
+                if (
+                    (int) $user->is_registered === 1 ||
+                    $user->account_type !== 'distributor' ||
+                    (string) $user->phone !== (string) $request->phone ||
+                    !$user->phone_verified ||
+                    !$user->email_verified_at ||
+                    (int) $user->registration_step < 2
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Registration session is no longer valid.',
+                    ], 403);
+                }
+
+                $distributorProfile = DistributorProfile::where(
+                    'user_id',
+                    $user->id
+                )->first();
+
+                /*
+                |--------------------------------------------------------------------------
+                | Already verified
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    $distributorProfile &&
+                    (int) $distributorProfile->aadhaar_verified === 1
+                ) {
+                    return response()->json([
+                        'status' => true,
+                        'message' => 'Aadhaar already verified.',
+                        'step' => 3,
+                        'next_step' => 4,
+                        'aadhaar_verified' => true,
+                        'aadhaar_last4' => $user->aadhaar_last4
+                            ? '****' . $user->aadhaar_last4
+                            : null,
+                    ]);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | CASE 1: Initiate DigiLocker session
+                |--------------------------------------------------------------------------
+                */
+
+                if ($request->action === 'initiate') {
+
+                    $result = $this->kyc
+                        ->initiateDigiLockerSession();
+
+                    if (!($result['success'] ?? false)) {
+                        return response()->json([
+                            'status' => false,
+                            'message' => $result['message']
+                                ?? 'Unable to initiate DigiLocker session.',
+                        ], 422);
+                    }
+
+                    $sessionId = data_get(
+                        $result,
+                        'data.data.session_id'
+                    );
+
+                    $authorizationUrl = data_get(
+                        $result,
+                        'data.data.authorization_url'
+                    );
+
+                    if (
+                        empty($sessionId) ||
+                        empty($authorizationUrl)
+                    ) {
+                        return response()->json([
+                            'status' => false,
+                            'message' => 'Invalid DigiLocker session response.',
+                        ], 502);
+                    }
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Bind DigiLocker session to registration user
+                    |--------------------------------------------------------------------------
+                    */
+
+                    Cache::put(
+                        $cacheKey,
+                        [
+                            'session_id' => $sessionId,
+                            'user_id' => $user->id,
+                            'aadhaar_consent' => 1,
+                            'created_at' => now()->timestamp,
+                        ],
+                        now()->addHour()
+                    );
+
+                    Log::info('[Step3-DigiLocker] Session initiated', [
+                        'user_id' => $user->id,
+                    ]);
+
+                    return response()->json([
+                        'status' => true,
+                        'message' => 'DigiLocker session initiated successfully.',
+                        'step' => 3,
+                        'aadhaar_verified' => false,
+                        'session_id' => $sessionId,
+                        'authorization_url' => $authorizationUrl,
+                    ]);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | CASE 2: Verify DigiLocker session
+                |--------------------------------------------------------------------------
+                */
+
+                $sessionId = $request->session_id;
+
+                $cachedSession = Cache::get($cacheKey);
+
+                if (
+                    !is_array($cachedSession) ||
+                    (string) ($cachedSession['user_id'] ?? '')
+                        !== (string) $user->id ||
+                    !hash_equals(
+                        (string) ($cachedSession['session_id'] ?? ''),
+                        $sessionId
+                    )
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Invalid or expired DigiLocker session. Please initiate again.',
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Download Aadhaar XML
+                |--------------------------------------------------------------------------
+                | Service internally checks:
+                | 1. Session status succeeded
+                | 2. Aadhaar consent
+                | 3. UIDAI issuer
+                | 4. Trusted signed URL
+                |--------------------------------------------------------------------------
+                */
+
+                $result = $this->kyc
+                    ->downloadDigiLockerAadhaarXml($sessionId);
+
+                if (!($result['success'] ?? false)) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => $result['message']
+                            ?? 'Aadhaar verification is not completed.',
+                        'session_status' => $result['session_status']
+                            ?? null,
+                        'aadhaar_verified' => false,
+                    ], 422);
+                }
+
+                $xmlContent = $result['xml'] ?? null;
+
+                if (
+                    !is_string($xmlContent) ||
+                    empty($xmlContent) ||
+                    strlen($xmlContent) > 2 * 1024 * 1024 ||
+                    preg_match('/<!DOCTYPE|<!ENTITY/i', $xmlContent)
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Invalid Aadhaar XML document.',
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Parse Aadhaar XML securely
+                |--------------------------------------------------------------------------
+                */
+
+                $previousXmlSetting = libxml_use_internal_errors(true);
+
+                try {
+                    $xml = simplexml_load_string(
+                        $xmlContent,
+                        \SimpleXMLElement::class,
+                        LIBXML_NONET
+                    );
+                } finally {
+                    libxml_clear_errors();
+
+                    libxml_use_internal_errors(
+                        $previousXmlSetting
+                    );
+                }
+
+                if ($xml === false) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Unable to parse Aadhaar XML.',
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Extract UIDAI Aadhaar identity details
+                |--------------------------------------------------------------------------
+                | Supports the expected UIDAI XML structures:
+                | CertificateData/KycRes/UidData/Poi
+                | OfflinePaperlessKyc/UidData/Poi
+                |--------------------------------------------------------------------------
+                */
+
+                $uidNodes = $xml->xpath(
+                    '//*[local-name()="UidData"]'
+                );
+
+                $poiNodes = $xml->xpath(
+                    '//*[local-name()="UidData"]/*[local-name()="Poi"]'
+                );
+
+                if (
+                    count($uidNodes ?: []) !== 1 ||
+                    count($poiNodes ?: []) !== 1
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Unsupported Aadhaar XML structure. Please contact support.',
+                    ], 422);
+                }
+
+                $uidNode = $uidNodes[0];
+                $poiNode = $poiNodes[0];
+
+                $verifiedName = trim(
+                    (string) ($poiNode['name'] ?? '')
+                );
+
+                $verifiedDob = trim(
+                    (string) ($poiNode['dob'] ?? '')
+                );
+
+                $aadhaarValue = trim(
+                    (string) ($uidNode['uid'] ?? '')
+                );
+
+                if (
+                    empty($verifiedName) ||
+                    empty($verifiedDob) ||
+                    empty($aadhaarValue)
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Required Aadhaar identity details are missing.',
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Validate name against registration details
+                |--------------------------------------------------------------------------
+                */
+
+                $normalizeName = static function ($name) {
+                    $name = preg_replace(
+                        '/\s+/u',
+                        ' ',
+                        trim((string) $name)
+                    );
+
+                    return mb_strtolower($name, 'UTF-8');
+                };
+
+                if (
+                    $normalizeName($verifiedName) !==
+                    $normalizeName($user->full_name)
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Name does not match Aadhaar records. Please check your personal details.',
+                        'aadhaar_verified' => false,
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Validate date of birth
+                |--------------------------------------------------------------------------
+                */
+
+                $aadhaarDob = null;
+
+                foreach ([
+                    'd-m-Y',
+                    'd/m/Y',
+                    'Y-m-d',
+                ] as $format) {
+                    try {
+                        $parsedDob = Carbon::createFromFormat(
+                            '!' . $format,
+                            $verifiedDob
+                        );
+
+                        if (
+                            $parsedDob &&
+                            $parsedDob->format($format) === $verifiedDob
+                        ) {
+                            $aadhaarDob = $parsedDob->format('Y-m-d');
+                            break;
+                        }
+                    } catch (\Throwable $e) {
+                        // Try the next supported date format.
+                    }
+                }
+
+                if (
+                    !$aadhaarDob ||
+                    empty($user->date_of_birth) ||
+                    $aadhaarDob !== Carbon::parse(
+                        $user->date_of_birth
+                    )->format('Y-m-d')
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Date of birth does not match Aadhaar records.',
+                        'aadhaar_verified' => false,
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Extract Aadhaar last four digits
+                |--------------------------------------------------------------------------
+                */
+
+                $aadhaarValue = preg_replace(
+                    '/[\s-]+/',
+                    '',
+                    $aadhaarValue
+                );
+
+                if (!preg_match(
+                    '/^(?:[0-9]{12}|[xX*]{8}[0-9]{4})$/',
+                    $aadhaarValue
+                )) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Invalid Aadhaar identifier in document.',
+                    ], 422);
+                }
+
+                $aadhaarLast4 = substr($aadhaarValue, -4);
+
+                /*
+                |--------------------------------------------------------------------------
+                | Document authenticity validation gate
+                |--------------------------------------------------------------------------
+                | Do not mark Aadhaar verified until the UIDAI document
+                | authenticity has been validated.
+                |--------------------------------------------------------------------------
+                */
+
+                if (!method_exists(
+                    $this->kyc,
+                    'validateAadhaarXmlSignature'
+                )) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Aadhaar document received. Document authenticity validation is pending.',
+                        'aadhaar_verified' => false,
+                    ], 503);
+                }
+
+                if (
+                    $this->kyc->validateAadhaarXmlSignature(
+                        $xmlContent
+                    ) !== true
+                ) {
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Aadhaar document authenticity validation failed.',
+                        'aadhaar_verified' => false,
+                    ], 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save verified Aadhaar details
+                |--------------------------------------------------------------------------
+                */
+
+                DB::transaction(function () use (
+                    $user,
+                    $aadhaarLast4,
+                    $request
+                ) {
+                    $lockedUser = User::whereKey($user->id)
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    if (
+                        (int) $lockedUser->is_registered === 1 ||
+                        $lockedUser->account_type !== 'distributor' ||
+                        (string) $lockedUser->phone !== (string) $request->phone ||
+                        !$lockedUser->phone_verified ||
+                        !$lockedUser->email_verified_at ||
+                        (int) $lockedUser->registration_step < 2 ||
+                        $lockedUser->full_name !== $user->full_name ||
+                        (string) $lockedUser->date_of_birth
+                            !== (string) $user->date_of_birth
+                    ) {
+                        throw new \RuntimeException(
+                            'Registration details changed during verification.'
+                        );
+                    }
+
+                    DistributorProfile::updateOrCreate(
+                        ['user_id' => $lockedUser->id],
+                        [
+                            'encrypted_aadhaar' => encrypt(
+                                'XXXXXXXX' . $aadhaarLast4
+                            ),
+                            'aadhaar_consent' => 1,
+                            'aadhaar_verified' => 1,
+                            'aadhaar_verified_at' => now(),
+                            'kyc_status' => 'pending',
+                        ]
+                    );
+
+                    $lockedUser->update([
+                        'registration_step' => max(
+                            (int) $lockedUser->registration_step,
+                            3
+                        ),
+                        'aadhaar_last4' => $aadhaarLast4,
+                    ]);
+                });
+
+                Cache::forget($cacheKey);
+
+                Log::info('[Step3-DigiLocker] Aadhaar verified', [
+                    'user_id' => $user->id,
+                ]);
+
+                return response()->json([
+                    'status' => true,
+                    'message' => 'Aadhaar verified successfully.',
+                    'step' => 3,
+                    'next_step' => 4,
+                    'aadhaar_verified' => true,
+                    'aadhaar_last4' => '****' . $aadhaarLast4,
+                    'verified_name' => $verifiedName,
+                ]);
+
+            } finally {
+                $lock->release();
+            }
+
+        } catch (\Throwable $e) {
+            Log::error('[Step3-DigiLocker] Verification failed', [
+                'exception' => get_class($e),
+                'line' => $e->getLine(),
+            ]);
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Something went wrong during Aadhaar verification. Please try again.',
+            ], 500);
+        }
+    }
+
+    
     /**
      * DISTRIBUTOR: Step 4 - PAN Verification
      *
@@ -6426,17 +6391,15 @@ class AuthController extends Controller
                 //             ->subject('IndieKonnect Password Reset OTP');
                 //     }
                 // );
-                // Mail::mailer('mailgun')->raw(
-                //     "Your IndieKonnect password reset OTP is {$otp}. "
-                //         . "This OTP is valid for 10 minutes. "
-                //         . "Please do not share this OTP with anyone.",
-                //     function ($message) use ($user) {
-                //         $message->to($user->email)
-                //             ->subject('IndieKonnect Password Reset OTP');
-                //     }
-                // );
-                Mail::mailer('mailgun')->to($user->email)
-                    ->send(new PasswordResetOtpMail($user, $otp));
+                Mail::mailer('mailgun')->raw(
+                    "Your IndieKonnect password reset OTP is {$otp}. "
+                        . "This OTP is valid for 10 minutes. "
+                        . "Please do not share this OTP with anyone.",
+                    function ($message) use ($user) {
+                        $message->to($user->email)
+                            ->subject('IndieKonnect Password Reset OTP');
+                    }
+                );
 
                 Log::info('Password reset OTP accepted by Mailgun', [
                     'user_id' => $user->id,
@@ -7167,11 +7130,22 @@ class AuthController extends Controller
     }
 
 
-    private function deliverRegistrationSms(string $phone, string $otp): void
-    {
-        if (!app()->environment('testing') && !$this->airtelSmsService->sendOtp($phone, $otp)) {
-            throw new \RuntimeException('Unable to send SMS OTP. Please try again.');
-        }
+    // private function deliverRegistrationSms(string $phone, string $otp): void
+    // {
+    //     if (!app()->environment('testing') && !$this->airtelSmsService->sendOtp($phone, $otp)) {
+    //         throw new \RuntimeException('Unable to send SMS OTP. Please try again.');
+    //     }
+    // }
+
+    private function deliverRegistrationSms(
+    string $phone,
+    string $otp
+        ): void {
+            if (!$this->airtelSmsService->sendOtp($phone, $otp)) {
+                throw new \RuntimeException(
+                    'Unable to send SMS OTP. Please try again.'
+                );
+            }
     }
 
     public function hqWithoutKit(Request $request): JsonResponse
@@ -7269,6 +7243,7 @@ class AuthController extends Controller
                     'has_more'     => $members->hasMorePages(),
                 ],
             ], 200);
+
         } catch (\Throwable $e) {
 
             Log::error('[HQ][WithoutKit] Failed to fetch members', [
@@ -7283,4 +7258,5 @@ class AuthController extends Controller
             ], 500);
         }
     }
+
 }
