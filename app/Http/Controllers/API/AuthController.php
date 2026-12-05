@@ -2152,6 +2152,7 @@ class AuthController extends Controller
                 'phone_verified' => true,
                 'user' => $user,
                 'temp_token' => $user->temp_token, // Return temp token
+                'placement_access_token' => $this->issuePlacementAccessToken($user->fresh()),
             ]);
         } catch (\Exception $e) {
             Log::error('Verify phone OTP error: ' . $e->getMessage());
@@ -2282,6 +2283,7 @@ class AuthController extends Controller
                 'message' => 'Email verified successfully.',
                 'email_verified' => true,
                 'temp_token' => $user->temp_token, // Return temp token
+                'placement_access_token' => $this->issuePlacementAccessToken($user->fresh()),
             ]);
         } catch (\Exception $e) {
             Log::error('Verify email OTP error: ' . $e->getMessage());
@@ -2887,9 +2889,7 @@ class AuthController extends Controller
         */
 
             try {
-                $response = $this->ignite->validateSponsor(
-                    $sponsorValidationId
-                );
+                $response = $this->validatePlacementSponsor($sponsorId);
             } catch (\Exception $e) {
                 Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
                     'user_id' => $user->id,
@@ -7779,10 +7779,11 @@ class AuthController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'phone' => 'required|string|min:10|max:15',
-            'sponsor_id' => 'required|string|max:50',
+            'sponsor_id' => 'required_without:ba_id|nullable|string|max:50',
+            'ba_id' => 'required_without:sponsor_id|nullable|string|max:50',
+            'placement_access_token' => 'nullable|string|size:64',
             'preferred_placement_ba_id' => 'nullable|string|max:50',
             'expansion_token' => 'nullable|string|size:64',
-            'ba_id' => 'nullable|string|max:100',
         ]);
 
         if ($validator->fails()) {
@@ -7795,16 +7796,38 @@ class AuthController extends Controller
         try {
 
             $sponsorId = $this->placementMainBaId(
-                $request->sponsor_id
+                $request->sponsor_id ?: $request->ba_id
             );
 
             $preferredId = $this->placementMainBaId(
                 $request->preferred_placement_ba_id ?: $sponsorId
             );
 
-            // A cursor can only expand a node previously verified in this sponsor tree.
+            $fullTreeAccess = $this->hasPlacementAccess($request);
+            if ($request->filled('placement_access_token') && !$fullTreeAccess) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Placement session expired. Verify your phone and email again.',
+                ], 403);
+            }
+            if ($fullTreeAccess) {
+                $rateKey = 'placement-tree:' . hash('sha256', (string) $request->phone);
+                if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($rateKey, 15)) {
+                    return response()->json(['status' => false, 'message' => 'Too many tree requests. Please retry shortly.'], 429);
+                }
+                \Illuminate\Support\Facades\RateLimiter::hit($rateKey, 60);
+            }
+
+            // A branch request must carry its server-issued continuation token.
+            if ($request->filled('sponsor_id') && $request->filled('ba_id') && !$request->filled('expansion_token')) {
+                return response()->json(['status' => false, 'message' => 'Missing expansion_token for branch request.'], 422);
+            }
+            // A cursor can only expand a previously verified boundary node.
             if ($request->filled('expansion_token')) {
-                return $this->expandPreferredDistributors($request, $sponsorId);
+                if (!$fullTreeAccess) {
+                    return response()->json(['status' => false, 'message' => 'A verified placement session is required. Verify phone and email OTP again.'], 403);
+                }
+                return $this->expandPreferredDistributors($request, $sponsorId, $fullTreeAccess);
             }
 
             // Existing sponsor and placement verification.
@@ -7817,10 +7840,11 @@ class AuthController extends Controller
             try {
 
                 $tree = $this->getSponsorBinaryTree($sponsorId);
-                $page = $this->preferredExpansionPage(
-                    $sponsorId, (string) $request->phone,
-                    $tree['data']['rows'], []
-                );
+                $page = $fullTreeAccess
+                    ? $this->collectPreferredTree($sponsorId, (string) $request->phone, $tree['data']['rows'], [], $preferredId)
+                    : $this->preferredExpansionPage($sponsorId, (string) $request->phone, $tree['data']['rows'], []);
+                $page['full_tree_access'] = $fullTreeAccess;
+                if (!$fullTreeAccess) $page['tree_complete'] = false;
                 $data = array_merge($data, $page);
 
                 $data['preferred_distributors_available'] = true;
@@ -7849,9 +7873,12 @@ class AuthController extends Controller
 
                 $data['preferred_distributors_available'] = false;
                 $data['preferred_expansions'] = [];
-                $data['preferred_tree'] = null;
                 $data['has_more_preferred_distributors'] = false;
                 $data['preferred_network_limited'] = true;
+                $data['tree_complete'] = false;
+                $data['binary_tree'] = null;
+                $data['preferred_binary_tree'] = null;
+                $data['full_tree_access'] = $fullTreeAccess;
             }
 
             // Hide internal placement member IDs.
@@ -8194,9 +8221,7 @@ class AuthController extends Controller
             $sponsorId
         );
 
-        $sponsorResponse = $this->ignite->validateSponsor(
-            $sponsorValidationId
-        );
+        $sponsorResponse = $this->validatePlacementSponsor($sponsorId);
 
         if (
             (string) ($sponsorResponse['code'] ?? '') !==
@@ -8229,6 +8254,11 @@ class AuthController extends Controller
         }
 
         $preferredMember = $preferredResponse['data'] ?? [];
+        if (!$this->preferredNodeMatches($preferredMember, $preferredId, (int) $preferredMember['member_id'])) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'preferred_placement_ba_id' => 'Preferred distributor response did not match the requested BA ID.',
+            ]);
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -8238,7 +8268,7 @@ class AuthController extends Controller
 
         if ($preferredId !== $sponsorId) {
             $this->assertPreferredNetworkMember(
-                $sponsorId, $preferredId, (int) $preferredMember['member_id']
+                $sponsorId, $preferredId, (int) $preferredMember['member_id'], $preferredMember
             );
         }
 
@@ -8314,6 +8344,10 @@ class AuthController extends Controller
         ])->first();
 
         $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
+        if (!$sponsorName) {
+            $sponsorLocal = User::whereIn('distributor_id', [$sponsorId, $sponsorValidationId])->value('full_name');
+            $sponsorName = $sponsorLocal ? Str::mask($sponsorLocal, '*', 2) : null;
+        }
         $localName = $distributor?->full_name;
         $distributorName = $preferredId === $sponsorId
             ? $sponsorName
@@ -8674,7 +8708,7 @@ class AuthController extends Controller
 }
 
 
-    // A path contains only server-observed nodes in the original sponsor's tree.
+    // A path contains only boundary nodes observed in the original sponsor's tree.
     // Cache is a lookup aid, never a substitute for fresh membership verification.
     private function preferredPathKey(string $sponsorId, string $preferredId): string
     {
@@ -8694,7 +8728,7 @@ class AuthController extends Controller
         return $memberId > 0 && $sameId && (int) ($row['member_id'] ?? 0) === $memberId;
     }
 
-    private function preferredSubtree(string $baId, int $memberId): array
+    private function preferredSubtree(string $baId, int $memberId, ?float $timeout = null): array
     {
         // Preserve the exact TC ID. Main accounts alone may use a suffix fallback.
         $ids = [$baId];
@@ -8703,7 +8737,7 @@ class AuthController extends Controller
             $ids[] = preg_replace('/-001$/', '', $baId);
         }
         foreach (array_unique($ids) as $id) {
-            $response = $this->ignite->binaryTree($id, 5);
+            $response = $this->ignite->binaryTree($id, 5, $timeout);
             if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value) {
                 continue;
             }
@@ -8718,7 +8752,7 @@ class AuthController extends Controller
 
     private function preferredPathRows(string $sponsorId, array $path): array
     {
-        // Bound synchronous path replay. Each anchor is 1–5 levels below its parent.
+        // Limit synchronous requests: at most 20 expansions (100 further binary levels).
         if (count($path) > 20) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'preferred_placement_ba_id' => 'Placement expansion limit reached.',
@@ -8729,10 +8763,8 @@ class AuthController extends Controller
         foreach ($path as $anchor) {
             $id = (string) ($anchor['ba_id'] ?? '');
             $memberId = (int) ($anchor['member_id'] ?? 0);
-            $anchorLevel = (int) ($anchor['level'] ?? 5); // support old boundary tokens
-            $valid = $anchorLevel >= 1 && $anchorLevel <= 5 &&
-                collect($rows)->contains(fn ($row) =>
-                (int) ($row['level'] ?? -1) === $anchorLevel &&
+            $valid = collect($rows)->contains(fn ($row) =>
+                (int) ($row['level'] ?? -1) === 5 &&
                 $this->preferredNodeMatches($row, $id, $memberId)
             );
             if (!$valid || isset($seen[$memberId])) {
@@ -8746,10 +8778,14 @@ class AuthController extends Controller
         return $rows;
     }
 
-    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId): void
+    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId, array $member = []): void
     {
         $rows = $this->preferredPathRows($sponsorId, []);
         if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
+            return;
+        }
+        $root = collect($rows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
+        if (is_array($root) && $this->hasVerifiedPlacementAncestor($member, $rows)) {
             return;
         }
         $proof = Cache::get($this->preferredPathKey($sponsorId, $preferredId));
@@ -8766,85 +8802,44 @@ class AuthController extends Controller
 
     private function preferredExpansionPage(string $sponsorId, string $phone, array $rows, array $path): array
     {
-        // Use the actual level of each selected TC, not count(path) * 5.
-        $offset = array_sum(array_map(fn ($anchor) => (int) ($anchor['level'] ?? 5), $path));
+        $offset = count($path) * 5;
         $options = $this->getPreferredDistributors($sponsorId, $rows);
         foreach ($options as &$option) {
             $option['level'] += $offset;
-            // Cache a server-verified path for placement verification, Step 2 and Step 7.
+            // Keep the path for subsequent verification, Step 2 and Step 7.
             if ($path && !$option['is_sponsor'] && !empty($option['member_id'])) {
-                $key = $this->preferredPathKey($sponsorId, $option['ba_id']);
-                $previous = Cache::get($key);
-                // Prefer a shorter proof, but refresh an equal-length proof.
-                if (!is_array($previous) || (int) ($previous['member_id'] ?? 0) !== (int) $option['member_id'] ||
-                    count($previous['path'] ?? []) >= count($path)) {
-                    Cache::put($key, [
-                        'member_id' => (int) $option['member_id'], 'path' => $path,
-                    ], now()->addHours(24));
-                }
+                Cache::put($this->preferredPathKey($sponsorId, $option['ba_id']), [
+                    'member_id' => (int) $option['member_id'], 'path' => $path,
+                ], now()->addHours(24));
             }
         }
         unset($option);
-        $optionMap = collect($options)->keyBy('ba_id');
         $expansions = [];
-        $treeRows = [];
         $limited = false;
         $seen = [];
-        $ancestors = array_map(fn ($anchor) => (int) ($anchor['member_id'] ?? 0), $path);
         foreach ($rows as $row) {
-            $level = (int) ($row['level'] ?? -1);
-            if ($level < 0 || $level > 5) continue;
+            if ((int) ($row['level'] ?? -1) !== 5 ||
+                (empty($row['far_left_id']) && empty($row['far_right_id']))) {
+                continue;
+            }
             $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
             $memberId = (int) ($row['member_id'] ?? 0);
-            $main = $baId !== '' && preg_match('/^[A-Z0-9]+(?:-001)?$/', $baId) === 1;
-            $mainId = $main ? $this->placementMainBaId($baId) : null;
-            $option = $mainId ? $optionMap->get($mainId) : null;
-            $canSelect = $option && $memberId > 0 && (int) ($option['member_id'] ?? 0) === $memberId;
-            // Same far-end indicators as Genealogy; also accept explicit child BA pointers.
-            $hasDownline = !empty($row['far_left_id']) || !empty($row['far_right_id']) ||
-                !empty($row['far_left_ba_id']) || !empty($row['far_right_ba_id']);
-            // Probe an identified frontier even if Ignite omitted the far-end indicators.
-            // A leaf then simply returns an empty set of descendants.
-            $hasBoundary = $level === 5;
-            $token = null;
-            if ($level > 0 && ($hasDownline || $hasBoundary)) {
-                if (!$baId || !$memberId || count($path) >= 20 || in_array($memberId, $ancestors, true)) {
-                    $limited = true;
-                } elseif (!isset($seen[$memberId])) {
-                    $seen[$memberId] = true;
-                    $nextPath = array_merge($path, [[
-                        'ba_id' => $baId, 'member_id' => $memberId, 'level' => $level,
-                    ]]);
-                    $token = Str::random(64);
-                    Cache::put('placement:expand:v1:' . hash('sha256', $token), [
-                        'sponsor_id' => $sponsorId,
-                        'phone' => $phone,
-                        'path' => $nextPath,
-                    ], now()->addMinutes(30));
-                    // Batch Load More uses only the frontier to avoid overlapping subtrees.
-                    if ($hasBoundary) {
-                        $expansions[] = [
-                            'ba_id' => $baId,
-                            'level' => $offset + $level,
-                            'expansion_token' => $token,
-                        ];
-                    }
-                }
+            if (!$baId || !$memberId || count($path) >= 20) {
+                $limited = true;
+                continue;
             }
-            // Never expose raw Ignite records, unmasked names, balances or contact data
-            // on the pre-registration endpoint.
-            $treeRows[] = [
-                'member_id' => $memberId ?: null,
-                'ba_id' => $baId ?: null,
-                'display_ba_id' => $baId ? preg_replace('/(?:-\d{3,})+$/', '', $baId) : null,
-                'binary_parent_id' => isset($row['binary_parent_id']) ? (int) $row['binary_parent_id'] : null,
-                'binary_side' => isset($row['binary_side']) ? (int) $row['binary_side'] : null,
-                'tc_label' => $baId && preg_match('/-(\d{3,})$/', $baId, $m) ? 'TC-' . $m[1] : ($main ? 'TC-001' : null),
-                'level' => $level,
-                'global_level' => $offset + $level,
-                'full_name' => $option['full_name'] ?? null,
-                'selectable_ba_id' => $canSelect ? $mainId : null,
-                'can_expand' => $token !== null,
+            if (isset($seen[$memberId])) continue;
+            $seen[$memberId] = true;
+            $nextPath = array_merge($path, [['ba_id' => $baId, 'member_id' => $memberId]]);
+            $token = Str::random(64);
+            Cache::put('placement:expand:v1:' . hash('sha256', $token), [
+                'sponsor_id' => $sponsorId,
+                'phone' => $phone,
+                'path' => $nextPath,
+            ], now()->addMinutes(30));
+            $expansions[] = [
+                'ba_id' => $baId,
+                'level' => $offset + 5,
                 'expansion_token' => $token,
             ];
         }
@@ -8854,16 +8849,198 @@ class AuthController extends Controller
             'preferred_expansions' => $expansions,
             'has_more_preferred_distributors' => count($expansions) > 0,
             'preferred_network_limited' => $limited,
-            'preferred_tree' => [
-                'root' => collect($treeRows)->firstWhere('level', 0),
-                'rows' => $treeRows,
-                'depth' => 5,
-                'total_nodes' => count($treeRows),
-            ],
         ];
     }
 
-    private function expandPreferredDistributors(Request $request, string $sponsorId): JsonResponse
+    /** A separate, short-lived credential issued only after successful OTP verification. */
+    private function issuePlacementAccessToken(User $user): ?string
+    {
+        if (!$user->phone_verified || !$user->email_verified_at || $user->is_registered || !$user->is_active) {
+            return null;
+        }
+        $token = Str::random(64);
+        Cache::put('placement:access:v1:' . hash('sha256', $token), [
+            'user_id' => $user->id, 'phone' => preg_replace('/\D/', '', (string) $user->phone),
+        ], now()->addHours(2));
+        return $token;
+    }
+
+    private function hasPlacementAccess(Request $request): bool
+    {
+        if (!$request->filled('placement_access_token')) return false;
+        $access = Cache::get('placement:access:v1:' . hash('sha256', (string) $request->placement_access_token));
+        if (!is_array($access) || preg_replace('/\D/', '', (string) ($access['phone'] ?? '')) !== preg_replace('/\D/', '', (string) $request->phone)) return false;
+        return User::whereKey($access['user_id'])->whereIn('phone', [$request->phone, '+' . ltrim($request->phone, '+'), ltrim($request->phone, '+')])
+            ->where('is_registered', 0)->where('is_active', 1)->where('phone_verified', 1)
+            ->whereNotNull('email_verified_at')->exists();
+    }
+
+    private function validatePlacementSponsor(string $sponsorId): array
+    {
+        $sponsorId = $this->placementMainBaId($sponsorId);
+        $response = $this->ignite->validateSponsor($sponsorId);
+        // Some deployments expect the base ID instead of the documented -001 form.
+        if (in_array((int) ($response['code'] ?? -1), [2001, 3001], true)) {
+            return $this->ignite->validateSponsor(preg_replace('/-001$/', '', $sponsorId));
+        }
+        return $response;
+    }
+
+    /** Verify a manually entered deep BA ID via actual binary parent links, not sponsor links. */
+    private function hasVerifiedPlacementAncestor(array $member, array $verifiedRows): bool
+    {
+        // Every actual row and each documented far-end member ID is a proven
+        // descendant of the verified sponsor root. This also proves membership
+        // when an intermediate parent BA is hidden by the partner API.
+        $known = [];
+        foreach ($verifiedRows as $row) {
+            foreach (['member_id', 'far_left_id', 'far_right_id'] as $key) {
+                $id = (int) ($row[$key] ?? 0);
+                if ($id > 0) $known[$id] = true;
+            }
+        }
+        $seen = [];
+        $deadline = microtime(true) + 12;
+        for ($i = 0; $i < 100 && microtime(true) < $deadline; $i++) {
+            $id = (int) ($member['member_id'] ?? 0);
+            if (!$id || isset($seen[$id])) return false;
+            if (isset($known[$id])) return true;
+            $seen[$id] = true;
+            $parentId = (int) ($member['binary_parent_id'] ?? 0);
+            if (!$parentId || isset($seen[$parentId])) return false;
+            if (isset($known[$parentId])) return true;
+            $parentBa = strtoupper(trim((string) ($member['binary_parent_ba_id'] ?? '')));
+            if ($parentBa === '') return false;
+            try {
+                $response = $this->ignite->memberDetails($parentBa, max(0.1, min(4.0, $deadline - microtime(true))));
+                $parent = $response['data'] ?? [];
+                if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value ||
+                    !is_array($parent) || !$this->preferredNodeMatches($parent, $parentBa, $parentId)) return false;
+                $member = $parent;
+            } catch (\Throwable $e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** Follow every reachable boundary automatically, with a continuation for large networks. */
+    private function collectPreferredTree(string $sponsorId, string $phone, array $initialRows, array $initialPath, ?string $preferredId = null): array
+    {
+        $rowsById = [];
+        $optionsById = [];
+        $pending = [];
+        $expanded = [];
+        $limited = false;
+        $root = collect($initialRows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
+        if (!is_array($root) || empty($root['member_id'])) {
+            throw new \RuntimeException('Missing binary tree root.');
+        }
+        $rootId = (int) $root['member_id'];
+        $absorb = function (array $rows, array $path) use ($sponsorId, $phone, &$rowsById, &$optionsById, &$pending, &$expanded, &$limited): void {
+            $offset = count($path) * 5;
+            $page = $this->preferredExpansionPage($sponsorId, $phone, $rows, $path);
+            $limited = $limited || $page['preferred_network_limited'];
+            foreach ($rows as $row) {
+                $id = (int) ($row['member_id'] ?? 0);
+                if (!$id) continue;
+                $row['level'] = $offset + (int) ($row['level'] ?? 0);
+                $rowsById[$id] = $row;
+            }
+            foreach ($page['preferred_distributors'] as $option) {
+                $optionsById[$option['ba_id']] = $option;
+            }
+            foreach ($page['preferred_expansions'] as $expansion) {
+                $anchor = collect($rows)->first(fn ($row) =>
+                    (int) ($row['level'] ?? -1) === 5 &&
+                    strtoupper(trim((string) ($row['ba_id'] ?? ''))) === $expansion['ba_id']);
+                if (!is_array($anchor)) continue;
+                $id = (int) $anchor['member_id'];
+                if (isset($expanded[$id]) || isset($pending[$id])) continue;
+                $pending[$id] = [
+                    'path' => array_merge($path, [['ba_id' => $expansion['ba_id'], 'member_id' => $id]]),
+                    'expansion' => $expansion,
+                ];
+            }
+        };
+        $absorb($initialRows, $initialPath);
+        $deadline = microtime(true) + 8;
+        $attempts = 0;
+        $queue = array_keys($pending);
+        while ($queue && $attempts < 12 && microtime(true) < $deadline) {
+            $id = array_shift($queue);
+            if (!isset($pending[$id]) || isset($expanded[$id])) continue;
+            $entry = $pending[$id];
+            $anchor = $entry['path'][count($entry['path']) - 1];
+            $attempts++;
+            try {
+                $more = $this->preferredSubtree($anchor['ba_id'], $id, max(0.1, min(3.0, $deadline - microtime(true))));
+                $expanded[$id] = true;
+                unset($pending[$id]);
+                $before = array_keys($pending);
+                $absorb($more, $entry['path']);
+                $queue = array_merge($queue, array_values(array_diff(array_keys($pending), $before)));
+            } catch (\Throwable $e) {
+                // Preserve the cursor; a temporary upstream failure is not an empty branch.
+                Log::warning('[Placement tree] Branch unavailable', ['error' => $e->getMessage()]);
+            }
+        }
+        $children = [];
+        foreach ($rowsById as $id => $row) {
+            $parent = (int) ($row['binary_parent_id'] ?? 0);
+            $side = (int) ($row['binary_side'] ?? 0);
+            if ($id !== $rootId && isset($rowsById[$parent]) && in_array($side, [1, 2], true)) {
+                $children[$parent][$side] = $id;
+            }
+        }
+        $seen = [];
+        $build = function (int $id) use (&$build, &$seen, &$limited, $rowsById, $children, $optionsById, $pending): ?array {
+            if (isset($seen[$id]) || !isset($rowsById[$id])) { $limited = true; return null; }
+            $seen[$id] = true;
+            $row = $rowsById[$id];
+            $ba = strtoupper(trim((string) ($row['ba_id'] ?? '')));
+            $main = $ba !== '' && preg_match('/^[A-Z0-9]+(?:-001)?$/', $ba) === 1;
+            $option = $main ? ($optionsById[$this->placementMainBaId($ba)] ?? null) : null;
+            $left = isset($children[$id][1]) ? $build($children[$id][1]) : null;
+            $right = isset($children[$id][2]) ? $build($children[$id][2]) : null;
+            $leftMore = $left === null && !empty($row['far_left_id']);
+            $rightMore = $right === null && !empty($row['far_right_id']);
+            if (($leftMore || $rightMore) && !isset($pending[$id])) $limited = true;
+            return [
+                'ba_id' => $ba !== '' ? $ba : null,
+                'full_name' => $option['full_name'] ?? null,
+                'level' => (int) $row['level'],
+                'is_selectable' => $option !== null,
+                'is_external' => $ba === '',
+                'left' => $left, 'right' => $right,
+                'left_has_more' => $leftMore, 'right_has_more' => $rightMore,
+                'expansion_token' => $pending[$id]['expansion']['expansion_token'] ?? null,
+            ];
+        };
+        $tree = $build($rootId);
+        $find = function (?array $node) use (&$find, $preferredId): ?array {
+            if (!$node || !$preferredId) return null;
+            $ba = (string) ($node['ba_id'] ?? '');
+            if ($ba !== '' && $node['is_selectable'] && $this->placementMainBaId($ba) === $preferredId) return $node;
+            return $find($node['left']) ?? $find($node['right']);
+        };
+        $preferredTree = $find($tree);
+        $options = array_values($optionsById);
+        usort($options, fn ($a, $b) => $a['level'] <=> $b['level']);
+        return [
+            'preferred_distributors' => $options,
+            'preferred_distributors_available' => true,
+            'preferred_expansions' => array_values(array_column($pending, 'expansion')),
+            'has_more_preferred_distributors' => !empty($pending),
+            'preferred_network_limited' => $limited,
+            'tree_complete' => !$limited && empty($pending),
+            'binary_tree' => $tree,
+            'preferred_binary_tree' => $preferredTree,
+            'loaded_node_count' => count($seen),
+        ];
+    }
+
+    private function expandPreferredDistributors(Request $request, string $sponsorId, bool $fullTreeAccess = false): JsonResponse
     {
         $access = Cache::get('placement:expand:v1:' . hash('sha256', $request->expansion_token));
         if (!is_array($access) || ($access['sponsor_id'] ?? null) !== $sponsorId ||
@@ -8872,15 +9049,9 @@ class AuthController extends Controller
                 'status' => false, 'message' => 'Invalid or expired expansion. Verify sponsor again.',
             ], 403);
         }
-        $anchor = $access['path'][count($access['path']) - 1];
-        if ($request->filled('ba_id') && strtoupper(trim($request->ba_id)) !== ($anchor['ba_id'] ?? null)) {
-            return response()->json([
-                'status' => false, 'message' => 'Expansion token does not match the selected tracking centre.',
-            ], 403);
-        }
         // Existing registration uses phone-only identification. Check eligibility,
         // but this is not authentication of the caller's identity.
-        $eligible = User::where('phone', $request->phone)
+        $eligible = User::whereIn('phone', [$request->phone, '+' . ltrim($request->phone, '+'), ltrim($request->phone, '+')])
             ->where('is_registered', 0)->where('phone_verified', 1)
             ->whereNotNull('email_verified_at')->exists();
         if (!$eligible) {
@@ -8888,14 +9059,17 @@ class AuthController extends Controller
                 'status' => false, 'message' => 'Complete phone and email verification first.',
             ], 403);
         }
-        $sponsor = $this->ignite->validateSponsor(preg_replace('/-001$/', '', $sponsorId));
+        $sponsor = $this->validatePlacementSponsor($sponsorId);
         if ((string) ($sponsor['code'] ?? '') !== (string) ResultCode::OK->value) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'sponsor_id' => 'Unable to validate sponsor ID.',
             ]);
         }
         $rows = $this->preferredPathRows($sponsorId, $access['path']);
-        $page = $this->preferredExpansionPage($sponsorId, (string) $request->phone, $rows, $access['path']);
+        $page = $fullTreeAccess
+            ? $this->collectPreferredTree($sponsorId, (string) $request->phone, $rows, $access['path'])
+            : $this->preferredExpansionPage($sponsorId, (string) $request->phone, $rows, $access['path']);
+        $page['full_tree_access'] = $fullTreeAccess;
         return response()->json([
             'status' => true,
             'message' => 'Preferred distributor network expanded successfully.',
