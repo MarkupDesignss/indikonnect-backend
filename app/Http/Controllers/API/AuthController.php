@@ -8543,13 +8543,23 @@ class AuthController extends Controller
 
     //     })->values()->all();
     // }
-    
+
     private function getPreferredDistributors(string $sponsorId): array
     {
         $sponsorId = $this->placementMainBaId($sponsorId);
 
         // Fetch sponsor's binary network from Ignite.
         $response = $this->ignite->binaryTree($sponsorId, 5);
+
+        // Fallback for primary BA IDs without TC-001 suffix.
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
+            $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
+
+            $response = $this->ignite->binaryTree($baseSponsorId, 5);
+        }
 
         if (
             (string) ($response['code'] ?? '') !==
