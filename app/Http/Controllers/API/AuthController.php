@@ -7833,7 +7833,8 @@ class AuthController extends Controller
             // Existing sponsor and placement verification.
             $data = $this->getRegistrationPlacementOptions(
                 $sponsorId,
-                $preferredId
+                $preferredId,
+                $fullTreeAccess
             );
 
             // Fetch preferred distributors from sponsor network.
@@ -8202,7 +8203,8 @@ class AuthController extends Controller
 
     private function getRegistrationPlacementOptions(
         string $sponsorId,
-        string $preferredId
+        string $preferredId,
+        bool $allowDeepSearch = false
     ): array {
 
         // Normalize both IDs for internal placement.
@@ -8268,7 +8270,7 @@ class AuthController extends Controller
 
         if ($preferredId !== $sponsorId) {
             $this->assertPreferredNetworkMember(
-                $sponsorId, $preferredId, (int) $preferredMember['member_id'], $preferredMember
+                $sponsorId, $preferredId, (int) $preferredMember['member_id'], $preferredMember, $allowDeepSearch
             );
         }
 
@@ -8778,26 +8780,105 @@ class AuthController extends Controller
         return $rows;
     }
 
-    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId, array $member = []): void
+    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId, array $member = [], bool $allowDeepSearch = false): void
     {
         $rows = $this->preferredPathRows($sponsorId, []);
-        if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
-            return;
-        }
-        $root = collect($rows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
-        if (is_array($root) && $this->hasVerifiedPlacementAncestor($member, $rows)) {
+        $trace = [];
+        $reason = '';
+        if ($this->hasVerifiedPlacementAncestor($member, $rows, $trace, $reason)) {
             return;
         }
         $proof = Cache::get($this->preferredPathKey($sponsorId, $preferredId));
         if (is_array($proof) && (int) ($proof['member_id'] ?? 0) === $memberId && !empty($proof['path'])) {
-            $rows = $this->preferredPathRows($sponsorId, $proof['path']);
-            if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
+            try {
+                $proofRows = $this->preferredPathRows($sponsorId, $proof['path']);
+                // Re-check the actual branch, including its known descendant IDs.
+                if ($this->placementRowsContainTrace($proofRows, $trace)) return;
+            } catch (\Throwable $e) {
+                Cache::forget($this->preferredPathKey($sponsorId, $preferredId));
+                Log::warning('[Placement membership] Cached branch no longer verifiable');
+            }
+        }
+        $scan = ['path' => null, 'complete' => false, 'requests' => 0];
+        // Extra upstream calls require a verified registration session.
+        if ($allowDeepSearch) {
+            $scan = $this->searchPlacementProof($rows, $trace);
+            if ($scan['path'] !== null) {
+                Cache::put($this->preferredPathKey($sponsorId, $preferredId), [
+                    'member_id' => $memberId, 'path' => $scan['path'],
+                ], now()->addHours(24));
                 return;
             }
         }
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'preferred_placement_ba_id' => 'Distributor could not be verified within the sponsor network. Verify sponsor and expand the network again if needed.',
+        Log::warning('[Placement membership] Verification incomplete or rejected', [
+            'sponsor_id' => $sponsorId, 'preferred_id' => $preferredId,
+            'preferred_member_id' => $memberId, 'ancestor_reason' => $reason,
+            'ancestor_count' => count($trace), 'deep_search_authorized' => $allowDeepSearch,
+            'branch_requests' => $scan['requests'], 'scan_complete' => $scan['complete'],
         ]);
+        $message = 'Distributor could not be verified within the sponsor network. ';
+        if (!$allowDeepSearch) {
+            $message .= 'Verify phone and email again if your placement session is missing.';
+        } elseif ($scan['complete']) {
+            $message .= 'The BA ID was not found in the accessible binary network. Confirm its placement with support.';
+        } else {
+            $message .= 'The network search is incomplete or an upstream branch is restricted. Verify sponsor and expand the network again if needed.';
+        }
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'preferred_placement_ba_id' => $message,
+        ]);
+    }
+
+    // Actual binary rows and documented far-end IDs prove descent. The trace
+    // contains only the target and ancestors established by Ignite parent links.
+    private function placementRowsContainTrace(array $rows, array $trace): bool
+    {
+        foreach ($rows as $row) {
+            foreach (['member_id', 'far_left_id', 'far_right_id'] as $field) {
+                $id = (int) ($row[$field] ?? 0);
+                if ($id > 0 && isset($trace[$id])) return true;
+            }
+        }
+        return false;
+    }
+
+    // Bounded BFS, following only actual visible boundary nodes. Save a path
+    // for Step 2/7 to verify freshly rather than trusting browser input.
+    private function searchPlacementProof(array $initialRows, array $trace): array
+    {
+        $queue = new \SplQueue();
+        $seen = [];
+        $complete = true;
+        $enqueue = function (array $rows, array $path) use ($queue, &$seen, &$complete): void {
+            foreach ($rows as $row) {
+                if ((int) ($row['level'] ?? -1) !== 5 ||
+                    (empty($row['far_left_id']) && empty($row['far_right_id']))) continue;
+                $id = (int) ($row['member_id'] ?? 0);
+                $ba = strtoupper(trim((string) ($row['ba_id'] ?? '')));
+                if (!$id || !$ba || count($path) >= 20) { $complete = false; continue; }
+                if (isset($seen[$id])) continue;
+                $seen[$id] = true;
+                $queue->enqueue(array_merge($path, [['ba_id' => $ba, 'member_id' => $id]]));
+            }
+        };
+        $enqueue($initialRows, []);
+        $deadline = microtime(true) + 8;
+        $requests = 0;
+        while (!$queue->isEmpty() && $requests < 12 && microtime(true) < $deadline) {
+            $path = $queue->dequeue();
+            $anchor = $path[count($path) - 1];
+            $requests++;
+            try {
+                $rows = $this->preferredSubtree($anchor['ba_id'], $anchor['member_id'], max(0.1, min(2.5, $deadline - microtime(true))));
+                if ($this->placementRowsContainTrace($rows, $trace)) {
+                    return ['path' => $path, 'complete' => false, 'requests' => $requests];
+                }
+                $enqueue($rows, $path);
+            } catch (\Throwable $e) {
+                $complete = false;
+            }
+        }
+        return ['path' => null, 'complete' => $complete && $queue->isEmpty(), 'requests' => $requests];
     }
 
     private function preferredExpansionPage(string $sponsorId, string $phone, array $rows, array $path): array
@@ -8887,40 +8968,48 @@ class AuthController extends Controller
     }
 
     /** Verify a manually entered deep BA ID via actual binary parent links, not sponsor links. */
-    private function hasVerifiedPlacementAncestor(array $member, array $verifiedRows): bool
+    private function hasVerifiedPlacementAncestor(array $member, array $verifiedRows, array &$trace = [], string &$reason = ''): bool
     {
-        // Every actual row and each documented far-end member ID is a proven
-        // descendant of the verified sponsor root. This also proves membership
-        // when an intermediate parent BA is hidden by the partner API.
-        $known = [];
-        foreach ($verifiedRows as $row) {
-            foreach (['member_id', 'far_left_id', 'far_right_id'] as $key) {
-                $id = (int) ($row[$key] ?? 0);
-                if ($id > 0) $known[$id] = true;
-            }
-        }
+        $trace = [];
         $seen = [];
-        $deadline = microtime(true) + 12;
+        $deadline = microtime(true) + 8;
         for ($i = 0; $i < 100 && microtime(true) < $deadline; $i++) {
             $id = (int) ($member['member_id'] ?? 0);
-            if (!$id || isset($seen[$id])) return false;
-            if (isset($known[$id])) return true;
+            if (!$id || isset($seen[$id])) { $reason = 'invalid_or_cyclic_member'; return false; }
             $seen[$id] = true;
+            $trace[$id] = true;
+            if ($this->placementRowsContainTrace($verifiedRows, $trace)) return true;
             $parentId = (int) ($member['binary_parent_id'] ?? 0);
-            if (!$parentId || isset($seen[$parentId])) return false;
-            if (isset($known[$parentId])) return true;
+            if (!$parentId) { $reason = 'no_binary_parent'; return false; }
+            if (isset($seen[$parentId])) { $reason = 'cyclic_parent'; return false; }
+            // A parent ID from the authenticated Ignite reply is valid evidence
+            // even if Ignite hides the corresponding BA ID.
+            $trace[$parentId] = true;
+            if ($this->placementRowsContainTrace($verifiedRows, $trace)) return true;
             $parentBa = strtoupper(trim((string) ($member['binary_parent_ba_id'] ?? '')));
-            if ($parentBa === '') return false;
-            try {
-                $response = $this->ignite->memberDetails($parentBa, max(0.1, min(4.0, $deadline - microtime(true))));
-                $parent = $response['data'] ?? [];
-                if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value ||
-                    !is_array($parent) || !$this->preferredNodeMatches($parent, $parentBa, $parentId)) return false;
-                $member = $parent;
-            } catch (\Throwable $e) {
-                return false;
+            if ($parentBa === '') { $reason = 'parent_ba_hidden'; return false; }
+            $ids = [$parentBa];
+            if (preg_match('/^[A-Z0-9]+(?:-001)?$/', $parentBa)) {
+                $ids[] = $this->placementMainBaId($parentBa);
+                $ids[] = preg_replace('/-001$/', '', $parentBa);
             }
+            $parent = null;
+            foreach (array_unique($ids) as $candidate) {
+                if (microtime(true) >= $deadline) break;
+                try {
+                    $response = $this->ignite->memberDetails($candidate, max(0.1, min(2.5, $deadline - microtime(true))));
+                    $data = $response['data'] ?? null;
+                    if ((string) ($response['code'] ?? '') === (string) ResultCode::OK->value &&
+                        is_array($data) && $this->preferredNodeMatches($data, $parentBa, $parentId)) {
+                        $parent = $data;
+                        break;
+                    }
+                } catch (\Throwable $e) { $reason = 'parent_lookup_failed'; }
+            }
+            if ($parent === null) { $reason = $reason ?: 'parent_lookup_refused_or_mismatch'; return false; }
+            $member = $parent;
         }
+        $reason = 'ancestor_search_budget';
         return false;
     }
 
