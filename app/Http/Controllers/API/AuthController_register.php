@@ -11,6 +11,7 @@ use App\Models\RoleUser;
 use App\Models\RefreshToken;
 use Illuminate\Support\Facades\Cache;
 use App\Models\RejectedUser;
+use App\Mail\EmailVerificationOtpMail;
 use App\Models\AdminNotification;
 use App\Models\Beneficiary;
 use App\Models\DistributorProfile;
@@ -1857,13 +1858,16 @@ class AuthController extends Controller
                 //             ->subject('Email verification OTP');
                 //     }
                 // );
-                Mail::mailer('mailgun')->raw(
-                    'Your IndieKonnect verification code is ' . $emailOtp,
-                    function ($message) use ($foundUser) {
-                        $message->to($foundUser->email)
-                            ->subject('Email verification OTP');
-                    }
-                );
+                // Mail::mailer('mailgun')->raw(
+                //     'Your IndieKonnect verification code is ' . $emailOtp,
+                //     function ($message) use ($foundUser) {
+                //         $message->to($foundUser->email)
+                //             ->subject('Email verification OTP');
+                //     }
+                // );
+                Mail::mailer('mailgun')
+                    ->to($foundUser->email)
+                    ->send(new EmailVerificationOtpMail($foundUser, $emailOtp));
 
                 Log::info('Email OTP: sent OK', [
                     'user_id' => $foundUser->id,
