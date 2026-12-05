@@ -3441,7 +3441,7 @@ class AuthController_twillio extends Controller
                 if (
                     !is_array($cachedSession) ||
                     (string) ($cachedSession['user_id'] ?? '')
-                        !== (string) $user->id ||
+                    !== (string) $user->id ||
                     !hash_equals(
                         (string) ($cachedSession['session_id'] ?? ''),
                         $sessionId
@@ -3611,11 +3611,13 @@ class AuthController_twillio extends Controller
 
                 $aadhaarDob = null;
 
-                foreach ([
-                    'd-m-Y',
-                    'd/m/Y',
-                    'Y-m-d',
-                ] as $format) {
+                foreach (
+                    [
+                        'd-m-Y',
+                        'd/m/Y',
+                        'Y-m-d',
+                    ] as $format
+                ) {
                     try {
                         $parsedDob = Carbon::createFromFormat(
                             '!' . $format,
@@ -3728,7 +3730,7 @@ class AuthController_twillio extends Controller
                         (int) $lockedUser->registration_step < 2 ||
                         $lockedUser->full_name !== $user->full_name ||
                         (string) $lockedUser->date_of_birth
-                            !== (string) $user->date_of_birth
+                        !== (string) $user->date_of_birth
                     ) {
                         throw new \RuntimeException(
                             'Registration details changed during verification.'
@@ -3772,11 +3774,9 @@ class AuthController_twillio extends Controller
                     'aadhaar_last4' => '****' . $aadhaarLast4,
                     'verified_name' => $verifiedName,
                 ]);
-
             } finally {
                 $lock->release();
             }
-
         } catch (\Throwable $e) {
             Log::error('[Step3-DigiLocker] Verification failed', [
                 'exception' => get_class($e),
@@ -3790,7 +3790,7 @@ class AuthController_twillio extends Controller
         }
     }
 
-    
+
     /**
      * DISTRIBUTOR: Step 4 - PAN Verification
      *
@@ -7225,7 +7225,6 @@ class AuthController_twillio extends Controller
                     'has_more'     => $members->hasMorePages(),
                 ],
             ], 200);
-
         } catch (\Throwable $e) {
 
             Log::error('[HQ][WithoutKit] Failed to fetch members', [
@@ -7240,5 +7239,4 @@ class AuthController_twillio extends Controller
             ], 500);
         }
     }
-
 }
