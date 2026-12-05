@@ -7782,6 +7782,7 @@ class AuthController extends Controller
             'sponsor_id' => 'required|string|max:50',
             'preferred_placement_ba_id' => 'nullable|string|max:50',
             'expansion_token' => 'nullable|string|size:64',
+            'ba_id' => 'nullable|string|max:100',
         ]);
 
         if ($validator->fails()) {
@@ -7801,7 +7802,7 @@ class AuthController extends Controller
                 $request->preferred_placement_ba_id ?: $sponsorId
             );
 
-            // A cursor can only expand a previously verified boundary node.
+            // A cursor can only expand a node previously verified in this sponsor tree.
             if ($request->filled('expansion_token')) {
                 return $this->expandPreferredDistributors($request, $sponsorId);
             }
@@ -7848,6 +7849,7 @@ class AuthController extends Controller
 
                 $data['preferred_distributors_available'] = false;
                 $data['preferred_expansions'] = [];
+                $data['preferred_tree'] = null;
                 $data['has_more_preferred_distributors'] = false;
                 $data['preferred_network_limited'] = true;
             }
@@ -8672,7 +8674,7 @@ class AuthController extends Controller
 }
 
 
-    // A path contains only boundary nodes observed in the original sponsor's tree.
+    // A path contains only server-observed nodes in the original sponsor's tree.
     // Cache is a lookup aid, never a substitute for fresh membership verification.
     private function preferredPathKey(string $sponsorId, string $preferredId): string
     {
@@ -8716,7 +8718,7 @@ class AuthController extends Controller
 
     private function preferredPathRows(string $sponsorId, array $path): array
     {
-        // Limit synchronous requests: at most 20 expansions (100 further binary levels).
+        // Bound synchronous path replay. Each anchor is 1–5 levels below its parent.
         if (count($path) > 20) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'preferred_placement_ba_id' => 'Placement expansion limit reached.',
@@ -8727,8 +8729,10 @@ class AuthController extends Controller
         foreach ($path as $anchor) {
             $id = (string) ($anchor['ba_id'] ?? '');
             $memberId = (int) ($anchor['member_id'] ?? 0);
-            $valid = collect($rows)->contains(fn ($row) =>
-                (int) ($row['level'] ?? -1) === 5 &&
+            $anchorLevel = (int) ($anchor['level'] ?? 5); // support old boundary tokens
+            $valid = $anchorLevel >= 1 && $anchorLevel <= 5 &&
+                collect($rows)->contains(fn ($row) =>
+                (int) ($row['level'] ?? -1) === $anchorLevel &&
                 $this->preferredNodeMatches($row, $id, $memberId)
             );
             if (!$valid || isset($seen[$memberId])) {
@@ -8762,44 +8766,85 @@ class AuthController extends Controller
 
     private function preferredExpansionPage(string $sponsorId, string $phone, array $rows, array $path): array
     {
-        $offset = count($path) * 5;
+        // Use the actual level of each selected TC, not count(path) * 5.
+        $offset = array_sum(array_map(fn ($anchor) => (int) ($anchor['level'] ?? 5), $path));
         $options = $this->getPreferredDistributors($sponsorId, $rows);
         foreach ($options as &$option) {
             $option['level'] += $offset;
-            // Keep the path for subsequent verification, Step 2 and Step 7.
+            // Cache a server-verified path for placement verification, Step 2 and Step 7.
             if ($path && !$option['is_sponsor'] && !empty($option['member_id'])) {
-                Cache::put($this->preferredPathKey($sponsorId, $option['ba_id']), [
-                    'member_id' => (int) $option['member_id'], 'path' => $path,
-                ], now()->addHours(24));
+                $key = $this->preferredPathKey($sponsorId, $option['ba_id']);
+                $previous = Cache::get($key);
+                // Prefer a shorter proof, but refresh an equal-length proof.
+                if (!is_array($previous) || (int) ($previous['member_id'] ?? 0) !== (int) $option['member_id'] ||
+                    count($previous['path'] ?? []) >= count($path)) {
+                    Cache::put($key, [
+                        'member_id' => (int) $option['member_id'], 'path' => $path,
+                    ], now()->addHours(24));
+                }
             }
         }
         unset($option);
+        $optionMap = collect($options)->keyBy('ba_id');
         $expansions = [];
+        $treeRows = [];
         $limited = false;
         $seen = [];
+        $ancestors = array_map(fn ($anchor) => (int) ($anchor['member_id'] ?? 0), $path);
         foreach ($rows as $row) {
-            if ((int) ($row['level'] ?? -1) !== 5 ||
-                (empty($row['far_left_id']) && empty($row['far_right_id']))) {
-                continue;
-            }
+            $level = (int) ($row['level'] ?? -1);
+            if ($level < 0 || $level > 5) continue;
             $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
             $memberId = (int) ($row['member_id'] ?? 0);
-            if (!$baId || !$memberId || count($path) >= 20) {
-                $limited = true;
-                continue;
+            $main = $baId !== '' && preg_match('/^[A-Z0-9]+(?:-001)?$/', $baId) === 1;
+            $mainId = $main ? $this->placementMainBaId($baId) : null;
+            $option = $mainId ? $optionMap->get($mainId) : null;
+            $canSelect = $option && $memberId > 0 && (int) ($option['member_id'] ?? 0) === $memberId;
+            // Same far-end indicators as Genealogy; also accept explicit child BA pointers.
+            $hasDownline = !empty($row['far_left_id']) || !empty($row['far_right_id']) ||
+                !empty($row['far_left_ba_id']) || !empty($row['far_right_ba_id']);
+            // Probe an identified frontier even if Ignite omitted the far-end indicators.
+            // A leaf then simply returns an empty set of descendants.
+            $hasBoundary = $level === 5;
+            $token = null;
+            if ($level > 0 && ($hasDownline || $hasBoundary)) {
+                if (!$baId || !$memberId || count($path) >= 20 || in_array($memberId, $ancestors, true)) {
+                    $limited = true;
+                } elseif (!isset($seen[$memberId])) {
+                    $seen[$memberId] = true;
+                    $nextPath = array_merge($path, [[
+                        'ba_id' => $baId, 'member_id' => $memberId, 'level' => $level,
+                    ]]);
+                    $token = Str::random(64);
+                    Cache::put('placement:expand:v1:' . hash('sha256', $token), [
+                        'sponsor_id' => $sponsorId,
+                        'phone' => $phone,
+                        'path' => $nextPath,
+                    ], now()->addMinutes(30));
+                    // Batch Load More uses only the frontier to avoid overlapping subtrees.
+                    if ($hasBoundary) {
+                        $expansions[] = [
+                            'ba_id' => $baId,
+                            'level' => $offset + $level,
+                            'expansion_token' => $token,
+                        ];
+                    }
+                }
             }
-            if (isset($seen[$memberId])) continue;
-            $seen[$memberId] = true;
-            $nextPath = array_merge($path, [['ba_id' => $baId, 'member_id' => $memberId]]);
-            $token = Str::random(64);
-            Cache::put('placement:expand:v1:' . hash('sha256', $token), [
-                'sponsor_id' => $sponsorId,
-                'phone' => $phone,
-                'path' => $nextPath,
-            ], now()->addMinutes(30));
-            $expansions[] = [
-                'ba_id' => $baId,
-                'level' => $offset + 5,
+            // Never expose raw Ignite records, unmasked names, balances or contact data
+            // on the pre-registration endpoint.
+            $treeRows[] = [
+                'member_id' => $memberId ?: null,
+                'ba_id' => $baId ?: null,
+                'display_ba_id' => $baId ? preg_replace('/(?:-\d{3,})+$/', '', $baId) : null,
+                'binary_parent_id' => isset($row['binary_parent_id']) ? (int) $row['binary_parent_id'] : null,
+                'binary_side' => isset($row['binary_side']) ? (int) $row['binary_side'] : null,
+                'tc_label' => $baId && preg_match('/-(\d{3,})$/', $baId, $m) ? 'TC-' . $m[1] : ($main ? 'TC-001' : null),
+                'level' => $level,
+                'global_level' => $offset + $level,
+                'full_name' => $option['full_name'] ?? null,
+                'selectable_ba_id' => $canSelect ? $mainId : null,
+                'can_expand' => $token !== null,
                 'expansion_token' => $token,
             ];
         }
@@ -8809,6 +8854,12 @@ class AuthController extends Controller
             'preferred_expansions' => $expansions,
             'has_more_preferred_distributors' => count($expansions) > 0,
             'preferred_network_limited' => $limited,
+            'preferred_tree' => [
+                'root' => collect($treeRows)->firstWhere('level', 0),
+                'rows' => $treeRows,
+                'depth' => 5,
+                'total_nodes' => count($treeRows),
+            ],
         ];
     }
 
@@ -8819,6 +8870,12 @@ class AuthController extends Controller
             ($access['phone'] ?? null) !== (string) $request->phone || empty($access['path'])) {
             return response()->json([
                 'status' => false, 'message' => 'Invalid or expired expansion. Verify sponsor again.',
+            ], 403);
+        }
+        $anchor = $access['path'][count($access['path']) - 1];
+        if ($request->filled('ba_id') && strtoupper(trim($request->ba_id)) !== ($anchor['ba_id'] ?? null)) {
+            return response()->json([
+                'status' => false, 'message' => 'Expansion token does not match the selected tracking centre.',
             ], 403);
         }
         // Existing registration uses phone-only identification. Check eligibility,
