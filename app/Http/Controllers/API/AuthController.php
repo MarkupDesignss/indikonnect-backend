@@ -7781,6 +7781,7 @@ class AuthController extends Controller
             'phone' => 'required|string|min:10|max:15',
             'sponsor_id' => 'required|string|max:50',
             'preferred_placement_ba_id' => 'nullable|string|max:50',
+            'expansion_token' => 'nullable|string|size:64',
         ]);
 
         if ($validator->fails()) {
@@ -7800,6 +7801,11 @@ class AuthController extends Controller
                 $request->preferred_placement_ba_id ?: $sponsorId
             );
 
+            // A cursor can only expand a previously verified boundary node.
+            if ($request->filled('expansion_token')) {
+                return $this->expandPreferredDistributors($request, $sponsorId);
+            }
+
             // Existing sponsor and placement verification.
             $data = $this->getRegistrationPlacementOptions(
                 $sponsorId,
@@ -7809,8 +7815,12 @@ class AuthController extends Controller
             // Fetch preferred distributors from sponsor network.
             try {
 
-                $data['preferred_distributors'] =
-                    $this->getPreferredDistributors($sponsorId);
+                $tree = $this->getSponsorBinaryTree($sponsorId);
+                $page = $this->preferredExpansionPage(
+                    $sponsorId, (string) $request->phone,
+                    $tree['data']['rows'], []
+                );
+                $data = array_merge($data, $page);
 
                 $data['preferred_distributors_available'] = true;
 
@@ -7837,6 +7847,9 @@ class AuthController extends Controller
                 ];
 
                 $data['preferred_distributors_available'] = false;
+                $data['preferred_expansions'] = [];
+                $data['has_more_preferred_distributors'] = false;
+                $data['preferred_network_limited'] = true;
             }
 
             // Hide internal placement member IDs.
@@ -8222,38 +8235,9 @@ class AuthController extends Controller
         */
 
         if ($preferredId !== $sponsorId) {
-
-            // $treeResponse = $this->ignite->binaryTree(
-            //     $sponsorId,
-            //     5
-            // );
-            $treeResponse = $this->getSponsorBinaryTree($sponsorId);
-
-            if (
-                (string) ($treeResponse['code'] ?? '') !==
-                (string) ResultCode::OK->value
-            ) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'sponsor_id' =>
-                    'Unable to verify sponsor network.',
-                ]);
-            }
-
-            $isEligible = collect(
-                $treeResponse['data']['rows'] ?? []
-            )->contains(function ($row) use ($preferredMember) {
-
-                return !empty($preferredMember['member_id'])
-                    && (int) ($row['member_id'] ?? 0)
-                    === (int) $preferredMember['member_id'];
-            });
-
-            if (!$isEligible) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'preferred_placement_ba_id' =>
-                    'Distributor could not be verified within the sponsor network.',
-                ]);
-            }
+            $this->assertPreferredNetworkMember(
+                $sponsorId, $preferredId, (int) $preferredMember['member_id']
+            );
         }
 
         /*
@@ -8323,20 +8307,18 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $distributor = User::where(
-            'distributor_id',
-            $preferredId
-        )->first();
+        $distributor = User::whereIn('distributor_id', [
+            $preferredId, preg_replace('/-001$/', '', $preferredId),
+        ])->first();
 
-        $sponsorName =
-            $sponsorResponse['data']['fullname_masked'] ?? null;
-
+        $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
+        $localName = $distributor?->full_name;
         $distributorName = $preferredId === $sponsorId
             ? $sponsorName
-            : (
-                $preferredMember['fullname_masked']
-                ?? $distributor?->full_name
-            );
+            : ($preferredMember['fullname_masked'] ?? null);
+        if (!$distributorName && $localName) {
+            $distributorName = Str::mask($localName, '*', 2);
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -8545,26 +8527,10 @@ class AuthController extends Controller
     //     })->values()->all();
     // }
 
-    private function getPreferredDistributors(string $sponsorId): array
+    private function getPreferredDistributors(string $sponsorId, array $rows): array
     {
-       $sponsorId = $this->placementMainBaId($sponsorId);
-
-       $response = $this->getSponsorBinaryTree($sponsorId);
-
-        if (
-            (string) ($response['code'] ?? '') !==
-            (string) ResultCode::OK->value
-        ) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'sponsor_id' => 'Unable to fetch sponsor network.',
-            ]);
-        }
-
-        $rows = collect($response['data']['rows'] ?? []);
-
-        if ($rows->isEmpty()) {
-            throw new \RuntimeException('Sponsor network is empty.');
-        }
+        $sponsorId = $this->placementMainBaId($sponsorId);
+        $rows = collect($rows);
 
         /*
         |--------------------------------------------------------------------------
@@ -8659,12 +8625,6 @@ class AuthController extends Controller
 
         })->values();
 
-        if (!$distributors->contains('is_sponsor', true)) {
-            throw new \RuntimeException(
-                'Sponsor root not found in binary network.'
-            );
-        }
-
         return $distributors->all();
     }
 
@@ -8711,4 +8671,181 @@ class AuthController extends Controller
     ]);
 }
 
+
+    // A path contains only boundary nodes observed in the original sponsor's tree.
+    // Cache is a lookup aid, never a substitute for fresh membership verification.
+    private function preferredPathKey(string $sponsorId, string $preferredId): string
+    {
+        return 'placement:path:v1:' . hash('sha256', $sponsorId . '|' . $preferredId);
+    }
+
+    private function preferredNodeMatches(array $row, string $baId, int $memberId): bool
+    {
+        $actual = strtoupper(trim((string) ($row['ba_id'] ?? '')));
+        $expected = strtoupper(trim($baId));
+        // Only main BA IDs may be compared with or without -001.
+        $sameId = $actual === $expected || (
+            preg_match('/^[A-Z0-9]+(?:-001)?$/', $actual) === 1 &&
+            preg_match('/^[A-Z0-9]+(?:-001)?$/', $expected) === 1 &&
+            $this->placementMainBaId($actual) === $this->placementMainBaId($expected)
+        );
+        return $memberId > 0 && $sameId && (int) ($row['member_id'] ?? 0) === $memberId;
+    }
+
+    private function preferredSubtree(string $baId, int $memberId): array
+    {
+        // Preserve the exact TC ID. Main accounts alone may use a suffix fallback.
+        $ids = [$baId];
+        if (preg_match('/^[A-Z0-9]+(?:-001)?$/', $baId) === 1) {
+            $ids[] = $this->placementMainBaId($baId);
+            $ids[] = preg_replace('/-001$/', '', $baId);
+        }
+        foreach (array_unique($ids) as $id) {
+            $response = $this->ignite->binaryTree($id, 5);
+            if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value) {
+                continue;
+            }
+            $rows = $response['data']['rows'] ?? [];
+            $root = collect($rows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
+            if (is_array($root) && $this->preferredNodeMatches($root, $baId, $memberId)) {
+                return $rows;
+            }
+        }
+        throw new \RuntimeException('Unable to retrieve verified placement subtree.');
+    }
+
+    private function preferredPathRows(string $sponsorId, array $path): array
+    {
+        // Limit synchronous requests: at most 20 expansions (100 further binary levels).
+        if (count($path) > 20) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'preferred_placement_ba_id' => 'Placement expansion limit reached.',
+            ]);
+        }
+        $rows = $this->getSponsorBinaryTree($sponsorId)['data']['rows'];
+        $seen = [];
+        foreach ($path as $anchor) {
+            $id = (string) ($anchor['ba_id'] ?? '');
+            $memberId = (int) ($anchor['member_id'] ?? 0);
+            $valid = collect($rows)->contains(fn ($row) =>
+                (int) ($row['level'] ?? -1) === 5 &&
+                $this->preferredNodeMatches($row, $id, $memberId)
+            );
+            if (!$valid || isset($seen[$memberId])) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'preferred_placement_ba_id' => 'Sponsor network changed. Verify and expand again.',
+                ]);
+            }
+            $seen[$memberId] = true;
+            $rows = $this->preferredSubtree($id, $memberId);
+        }
+        return $rows;
+    }
+
+    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId): void
+    {
+        $rows = $this->preferredPathRows($sponsorId, []);
+        if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
+            return;
+        }
+        $proof = Cache::get($this->preferredPathKey($sponsorId, $preferredId));
+        if (is_array($proof) && (int) ($proof['member_id'] ?? 0) === $memberId && !empty($proof['path'])) {
+            $rows = $this->preferredPathRows($sponsorId, $proof['path']);
+            if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
+                return;
+            }
+        }
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'preferred_placement_ba_id' => 'Distributor could not be verified within the sponsor network. Verify sponsor and expand the network again if needed.',
+        ]);
+    }
+
+    private function preferredExpansionPage(string $sponsorId, string $phone, array $rows, array $path): array
+    {
+        $offset = count($path) * 5;
+        $options = $this->getPreferredDistributors($sponsorId, $rows);
+        foreach ($options as &$option) {
+            $option['level'] += $offset;
+            // Keep the path for subsequent verification, Step 2 and Step 7.
+            if ($path && !$option['is_sponsor'] && !empty($option['member_id'])) {
+                Cache::put($this->preferredPathKey($sponsorId, $option['ba_id']), [
+                    'member_id' => (int) $option['member_id'], 'path' => $path,
+                ], now()->addHours(24));
+            }
+        }
+        unset($option);
+        $expansions = [];
+        $limited = false;
+        $seen = [];
+        foreach ($rows as $row) {
+            if ((int) ($row['level'] ?? -1) !== 5 ||
+                (empty($row['far_left_id']) && empty($row['far_right_id']))) {
+                continue;
+            }
+            $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
+            $memberId = (int) ($row['member_id'] ?? 0);
+            if (!$baId || !$memberId || count($path) >= 20) {
+                $limited = true;
+                continue;
+            }
+            if (isset($seen[$memberId])) continue;
+            $seen[$memberId] = true;
+            $nextPath = array_merge($path, [['ba_id' => $baId, 'member_id' => $memberId]]);
+            $token = Str::random(64);
+            Cache::put('placement:expand:v1:' . hash('sha256', $token), [
+                'sponsor_id' => $sponsorId,
+                'phone' => $phone,
+                'path' => $nextPath,
+            ], now()->addMinutes(30));
+            $expansions[] = [
+                'ba_id' => $baId,
+                'level' => $offset + 5,
+                'expansion_token' => $token,
+            ];
+        }
+        return [
+            'preferred_distributors' => $options,
+            'preferred_distributors_available' => true,
+            'preferred_expansions' => $expansions,
+            'has_more_preferred_distributors' => count($expansions) > 0,
+            'preferred_network_limited' => $limited,
+        ];
+    }
+
+    private function expandPreferredDistributors(Request $request, string $sponsorId): JsonResponse
+    {
+        $access = Cache::get('placement:expand:v1:' . hash('sha256', $request->expansion_token));
+        if (!is_array($access) || ($access['sponsor_id'] ?? null) !== $sponsorId ||
+            ($access['phone'] ?? null) !== (string) $request->phone || empty($access['path'])) {
+            return response()->json([
+                'status' => false, 'message' => 'Invalid or expired expansion. Verify sponsor again.',
+            ], 403);
+        }
+        // Existing registration uses phone-only identification. Check eligibility,
+        // but this is not authentication of the caller's identity.
+        $eligible = User::where('phone', $request->phone)
+            ->where('is_registered', 0)->where('phone_verified', 1)
+            ->whereNotNull('email_verified_at')->exists();
+        if (!$eligible) {
+            return response()->json([
+                'status' => false, 'message' => 'Complete phone and email verification first.',
+            ], 403);
+        }
+        $sponsor = $this->ignite->validateSponsor(preg_replace('/-001$/', '', $sponsorId));
+        if ((string) ($sponsor['code'] ?? '') !== (string) ResultCode::OK->value) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'sponsor_id' => 'Unable to validate sponsor ID.',
+            ]);
+        }
+        $rows = $this->preferredPathRows($sponsorId, $access['path']);
+        $page = $this->preferredExpansionPage($sponsorId, (string) $request->phone, $rows, $access['path']);
+        return response()->json([
+            'status' => true,
+            'message' => 'Preferred distributor network expanded successfully.',
+            'data' => array_merge([
+                'sponsor_id' => $sponsorId,
+                'expanded_ba_id' => $access['path'][count($access['path']) - 1]['ba_id'],
+            ], $page),
+        ]);
+    }
 }
