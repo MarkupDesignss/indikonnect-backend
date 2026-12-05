@@ -272,8 +272,8 @@ class AirtelSmsService
             fn ($phone) => '********' . substr($phone, -4),
             $formattedDestinations
         ),
-        'connect_timeout' => 10,
-        'request_timeout' => 20,
+        'connect_timeout' => 30,
+        'request_timeout' => 60,
     ];
 
     Log::info('Airtel SMS API Request', $logContext);
@@ -284,12 +284,18 @@ class AirtelSmsService
 
     try {
 
-        $response = Http::connectTimeout(10)
-            ->timeout(20)
+        $response = Http::connectTimeout(30)
+            ->timeout(60)
             ->acceptJson()
             ->asJson()
             ->withOptions([
                 'allow_redirects' => false,
+
+                'curl' => [
+                    CURLOPT_RESOLVE => [
+                        'iqsms.airtel.in:443:122.187.47.153',
+                    ],
+                ],
 
                 'on_stats' => function (
                     \GuzzleHttp\TransferStats $stats
