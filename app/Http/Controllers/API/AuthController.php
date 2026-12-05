@@ -3801,83 +3801,218 @@ class AuthController extends Controller
     //     }
     // }
 
-       public function distributorStep3Aadhaar(Request $request)
-    {
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone'             => 'required|min:10|max:15',
-                'encrypted_aadhaar' => 'required|digits:12',
-                'aadhaar_consent'   => 'required|in:1',
-                'reference_id'      => 'nullable|string',
-                'otp'               => 'nullable|digits:6',
+    //    public function distributorStep3Aadhaar(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone'             => 'required|min:10|max:15',
+    //             'encrypted_aadhaar' => 'required|digits:12',
+    //             'aadhaar_consent'   => 'required|in:1',
+    //             'reference_id'      => 'nullable|string',
+    //             'otp'               => 'nullable|digits:6',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             Log::warning('[Step3-Aadhaar] Validation failed', [
+    //                 'errors' => $validator->errors()->toArray(),
+    //                 'phone'  => $request->phone,
+    //             ]);
+
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors(),
+    //             ], 422);
+    //         }
+
+    //         $user = User::where('phone', $request->phone)->first();
+
+    //         if (!$user) {
+    //             Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
+
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'User not found.',
+    //             ], 422);
+    //         }
+
+    //         if ($user->is_registered || $user->account_type !== 'distributor') {
+    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+    //         }
+
+
+    //         if ($user->registration_step < 2) {
+    //             return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
+    //         }
+
+    //         $aadhaarNumber = $request->encrypted_aadhaar;
+
+    //         DB::transaction(function () use ($user, $request, $aadhaarNumber) {
+    //             DistributorProfile::updateOrCreate(
+    //                 ['user_id' => $user->id],
+    //                 [
+    //                     'encrypted_aadhaar' => encrypt($aadhaarNumber),
+    //                     'aadhaar_consent' => $request->aadhaar_consent,
+    //                     'aadhaar_verified' => 0,
+    //                     'aadhaar_verified_at' => null,
+    //                     'kyc_status' => 'pending',
+    //                 ]
+    //             );
+    //             $user->update([
+    //                 'registration_step' => max($user->registration_step ?? 0, 3),
+    //                 'aadhaar_last4' => substr($aadhaarNumber, -4),
+    //             ]);
+    //         });
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'Aadhaar details saved successfully.',
+    //             'step' => 3,
+    //             'next_step' => 4,
+    //             'aadhaar_verified' => false,
+    //             'aadhaar_submitted' => true,
+    //             'otp_required' => false,
+    //             'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]);
+    //         return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
+    //     }
+    // }
+
+    public function distributorStep3Aadhaar(Request $request)
+{
+    $documentPath = null;
+
+    try {
+        $validator = Validator::make($request->all(), [
+            'phone'             => 'required|min:10|max:15',
+            'encrypted_aadhaar' => 'required|digits:12',
+            'aadhaar_consent'   => 'required|in:1',
+            'reference_id'      => 'nullable|string',
+            'otp'               => 'nullable|digits:6',
+            'adhar_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
+        ]);
+
+        if ($validator->fails()) {
+            Log::warning('[Step3-Aadhaar] Validation failed', [
+                'errors' => $validator->errors()->toArray(),
+                'phone'  => $request->phone,
             ]);
-
-            if ($validator->fails()) {
-                Log::warning('[Step3-Aadhaar] Validation failed', [
-                    'errors' => $validator->errors()->toArray(),
-                    'phone'  => $request->phone,
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
-            }
-
-            $user = User::where('phone', $request->phone)->first();
-
-            if (!$user) {
-                Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'User not found.',
-                ], 422);
-            }
-
-            if ($user->is_registered || $user->account_type !== 'distributor') {
-                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-            }
-
-
-            if ($user->registration_step < 2) {
-                return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
-            }
-
-            $aadhaarNumber = $request->encrypted_aadhaar;
-
-            DB::transaction(function () use ($user, $request, $aadhaarNumber) {
-                DistributorProfile::updateOrCreate(
-                    ['user_id' => $user->id],
-                    [
-                        'encrypted_aadhaar' => encrypt($aadhaarNumber),
-                        'aadhaar_consent' => $request->aadhaar_consent,
-                        'aadhaar_verified' => 0,
-                        'aadhaar_verified_at' => null,
-                        'kyc_status' => 'pending',
-                    ]
-                );
-                $user->update([
-                    'registration_step' => max($user->registration_step ?? 0, 3),
-                    'aadhaar_last4' => substr($aadhaarNumber, -4),
-                ]);
-            });
 
             return response()->json([
-                'status' => true,
-                'message' => 'Aadhaar details saved successfully.',
-                'step' => 3,
-                'next_step' => 4,
-                'aadhaar_verified' => false,
-                'aadhaar_submitted' => true,
-                'otp_required' => false,
-                'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
-            ]);
-        } catch (\Exception $e) {
-            Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]);
-            return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
+                'status' => false,
+                'errors' => $validator->errors(),
+            ], 422);
         }
+
+        $user = User::where('phone', $request->phone)->first();
+
+        if (!$user) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'User not found.',
+            ], 422);
+        }
+
+        if ($user->is_registered || $user->account_type !== 'distributor') {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Invalid registration request.',
+            ], 422);
+        }
+
+        if ($user->registration_step < 2) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Invalid registration step.',
+            ], 422);
+        }
+
+        $aadhaarNumber = $request->encrypted_aadhaar;
+
+        /*
+        |--------------------------------------------------------------------------
+        | Upload Aadhaar Document
+        |--------------------------------------------------------------------------
+        */
+
+        if ($request->hasFile('adhar_doc')) {
+            $documentPath = $request->file('adhar_doc')
+                ->store('aadhaar_documents', 'local');
+
+            if (!$documentPath) {
+                throw new \RuntimeException('Document upload failed.');
+            }
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Save Aadhaar Details Without Third-Party Verification
+        |--------------------------------------------------------------------------
+        */
+
+        DB::transaction(function () use (
+            $user,
+            $request,
+            $aadhaarNumber,
+            $documentPath
+        ) {
+            DistributorProfile::updateOrCreate(
+                ['user_id' => $user->id],
+                [
+                    'encrypted_aadhaar'   => encrypt($aadhaarNumber),
+                    'aadhaar_consent'     => $request->aadhaar_consent,
+                    'aadhaar_verified'    => 0,
+                    'aadhaar_verified_at' => null,
+                    'kyc_status'          => 'pending',
+                ]
+            );
+
+            $userData = [
+                'registration_step' => max(
+                    $user->registration_step ?? 0,
+                    3
+                ),
+                'aadhaar_last4' => substr($aadhaarNumber, -4),
+            ];
+
+            // Update document only when a new file is uploaded
+            if ($documentPath !== null) {
+                $userData['adhar_doc'] = $documentPath;
+            }
+
+            $user->update($userData);
+        });
+
+        return response()->json([
+            'status'             => true,
+            'message'            => 'Aadhaar details saved successfully.',
+            'step'               => 3,
+            'next_step'          => 4,
+            'aadhaar_verified'   => false,
+            'aadhaar_submitted'  => true,
+            'otp_required'       => false,
+            'aadhaar_last4'      => '****' . substr($aadhaarNumber, -4),
+            'adhar_doc_uploaded' => !empty($user->adhar_doc),
+        ]);
+
+    } catch (\Exception $e) {
+
+        // Remove uploaded file if database operation fails
+        if ($documentPath) {
+            Storage::disk('local')->delete($documentPath);
+        }
+
+        Log::error('[Step3-Aadhaar] Save failed', [
+            'exception_type' => get_class($e),
+        ]);
+
+        return response()->json([
+            'status'  => false,
+            'message' => 'Unable to save Aadhaar details.',
+        ], 500);
     }
+}
 
 
     /**
