@@ -624,38 +624,127 @@ class WarehouseStockController extends Controller
     //     ], 201);
     // }
 
+    // public function store(Request $request): JsonResponse
+    // {
+
+    //     $validated = $request->validate([
+    //         'warehouse_id' => ['required', 'exists:warehouses,id'],
+    //         'product_id' => ['required', 'array', 'min:1'],
+    //         'product_id.*' => ['required', 'exists:products,id'],
+    //         'variant_id' => ['nullable', 'array'],
+    //         'variant_id.*' => ['nullable', 'exists:product_variants,id'],
+    //     ]);
+
+    //     $warehouseId = $validated['warehouse_id'];
+    //     $productIds = $validated['product_id'];
+    //     $variantIds = $validated['variant_id'] ?? [];
+
+    //     if (!empty($variantIds) && count($variantIds) !== count($productIds)) {
+    //         return response()->json([
+    //             'message' => 'The number of variant_id values must match the number of product_id values.',
+    //         ], 422);
+    //     }
+
+    //     $createdStocks = [];
+    //     $duplicates = [];
+
+    //     DB::transaction(function () use (
+    //         $warehouseId,
+    //         $productIds,
+    //         $variantIds,
+    //         &$createdStocks,
+    //         &$duplicates
+    //     ) {
+    //         $processedProducts = [];
+
+    //         foreach ($productIds as $index => $productId) {
+
+    //             $variantId = $variantIds[$index] ?? null;
+
+    //             // Prevent duplicate product in the same request
+    //             if (in_array($productId, $processedProducts)) {
+    //                 $duplicates[] = [
+    //                     'product_id' => $productId,
+    //                     'variant_id' => $variantId,
+    //                     'message' => 'Product already exists in this request.',
+    //                 ];
+    //                 continue;
+    //             }
+
+    //             $processedProducts[] = $productId;
+
+    //             // Check if product is already assigned to this warehouse
+    //             $exists = WarehouseStock::where('warehouse_id', $warehouseId)
+    //                 ->where('product_id', $productId)
+    //                 ->exists();
+
+    //             if ($exists) {
+    //                 $duplicates[] = [
+    //                     'product_id' => $productId,
+    //                     'variant_id' => $variantId,
+    //                     'message' => 'This product is already assigned to this warehouse. Please use update instead.',
+    //                 ];
+
+    //                 continue;
+    //             }
+
+    //             $product = Product::find($productId);
+
+    //             if (!$product) {
+    //                 continue;
+    //             }
+
+    //             // Create only when product is not already assigned
+    //             $stock = WarehouseStock::create([
+    //                 'warehouse_id' => $warehouseId,
+    //                 'product_id' => $productId,
+    //                 'variant_id' => $variantId,
+    //                 'quantity' => (int) ($product->stock_quantity ?? 0),
+    //             ]);
+
+    //             $stock->load([
+    //                 'warehouse',
+    //                 'product',
+    //                 'variant',
+    //             ]);
+
+    //             $createdStocks[] = $this->formatSingle($stock);
+    //         }
+    //     });
+
+    //     return response()->json([
+    //         'message' => 'Warehouse stocks created successfully.',
+    //         'data' => $createdStocks,
+    //         'duplicates' => $duplicates,
+    //     ], 201);
+    // }
     public function store(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'warehouse_id' => ['required', 'exists:warehouses,id'],
-            'product_id' => ['required', 'array', 'min:1'],
-            'product_id.*' => ['required', 'exists:products,id'],
-            'variant_id' => ['nullable', 'array'],
-            'variant_id.*' => ['nullable', 'exists:product_variants,id'],
-        ]);
+        try {
+            $validated = $request->validate([
+                'warehouse_id' => ['required', 'exists:warehouses,id'],
+                'product_id' => ['required', 'array', 'min:1'],
+                'product_id.*' => ['required', 'exists:products,id'],
+                'variant_id' => ['nullable', 'array'],
+                'variant_id.*' => ['nullable', 'exists:product_variants,id'],
+            ]);
 
-        $warehouseId = $validated['warehouse_id'];
-        $productIds = $validated['product_id'];
-        $variantIds = $validated['variant_id'] ?? [];
+            $warehouseId = $validated['warehouse_id'];
+            $productIds = $validated['product_id'];
+            $variantIds = $validated['variant_id'] ?? [];
 
-        if (!empty($variantIds) && count($variantIds) !== count($productIds)) {
-            return response()->json([
-                'message' => 'The number of variant_id values must match the number of product_id values.',
-            ], 422);
-        }
+            if (!empty($variantIds) && count($variantIds) !== count($productIds)) {
+                return response()->json([
+                    'message' => 'The number of variant_id values must match the number of product_id values.',
+                ], 422);
+            }
 
-        $createdStocks = [];
-        $duplicates = [];
-
-        DB::transaction(function () use (
-            $warehouseId,
-            $productIds,
-            $variantIds,
-            &$createdStocks,
-            &$duplicates
-        ) {
+            $createdStocks = [];
+            $duplicates = [];
+            $alreadyAssigned = [];
             $processedProducts = [];
 
+            // Check all products before creating stocks
             foreach ($productIds as $index => $productId) {
 
                 $variantId = $variantIds[$index] ?? null;
@@ -667,6 +756,7 @@ class WarehouseStockController extends Controller
                         'variant_id' => $variantId,
                         'message' => 'Product already exists in this request.',
                     ];
+
                     continue;
                 }
 
@@ -678,45 +768,86 @@ class WarehouseStockController extends Controller
                     ->exists();
 
                 if ($exists) {
-                    $duplicates[] = [
+                    $product = Product::find($productId);
+
+                    $alreadyAssigned[] = $product->name ?? 'Product ID: ' . $productId;
+                }
+            }
+
+            // Return all already assigned product names
+            if (!empty($alreadyAssigned)) {
+                return response()->json([
+                    'message' => implode(', ', $alreadyAssigned) . ' already assigned to this warehouse.',
+                ], 409);
+            }
+
+            // Create warehouse stocks
+            DB::transaction(function () use (
+                $warehouseId,
+                $productIds,
+                $variantIds,
+                &$createdStocks
+            ) {
+                $processedProducts = [];
+
+                foreach ($productIds as $index => $productId) {
+
+                    $variantId = $variantIds[$index] ?? null;
+
+                    // Skip duplicate products in the same request
+                    if (in_array($productId, $processedProducts)) {
+                        continue;
+                    }
+
+                    $processedProducts[] = $productId;
+
+                    $product = Product::find($productId);
+
+                    if (!$product) {
+                        continue;
+                    }
+
+                    $stock = WarehouseStock::create([
+                        'warehouse_id' => $warehouseId,
                         'product_id' => $productId,
                         'variant_id' => $variantId,
-                        'message' => 'This product is already assigned to this warehouse. Please use update instead.',
-                    ];
+                        'quantity' => (int) ($product->stock ?? 0),
+                    ]);
 
-                    continue;
+                    $stock->load([
+                        'warehouse',
+                        'product',
+                        'variant',
+                    ]);
+
+                    $createdStocks[] = $this->formatSingle($stock);
                 }
+            });
 
-                $product = Product::find($productId);
+            return response()->json([
+                'message' => 'Warehouse stocks created successfully.',
+                'data' => $createdStocks,
+                'duplicates' => $duplicates,
+            ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
 
-                if (!$product) {
-                    continue;
-                }
+            \Log::error('Warehouse stock creation failed', [
+                'warehouse_id' => $request->warehouse_id,
+                'product_ids' => $request->product_id,
+                'error' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
 
-                // Create only when product is not already assigned
-                $stock = WarehouseStock::create([
-                    'warehouse_id' => $warehouseId,
-                    'product_id' => $productId,
-                    'variant_id' => $variantId,
-                    'quantity' => (int) ($product->stock_quantity ?? 0),
-                ]);
-
-                $stock->load([
-                    'warehouse',
-                    'product',
-                    'variant',
-                ]);
-
-                $createdStocks[] = $this->formatSingle($stock);
-            }
-        });
-
-        return response()->json([
-            'message' => 'Warehouse stocks created successfully.',
-            'data' => $createdStocks,
-            'duplicates' => $duplicates,
-        ], 201);
+            return response()->json([
+                'message' => 'Something went wrong while creating warehouse stocks.',
+                'error' => config('app.debug') ? $e->getMessage() : null,
+            ], 500);
+        }
     }
+
 
 
     // ============================================================
