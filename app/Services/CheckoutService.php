@@ -12,6 +12,7 @@ use App\Models\Cart;
 use App\Models\Address;
 use App\Models\CartItem;
 use App\Models\User;
+use Illuminate\Support\Facades\Schema;
 use App\Models\Product;
 use Illuminate\Support\Facades\Storage;
 use App\Services\InventoryReservationService;
@@ -5848,6 +5849,136 @@ class CheckoutService
         $creditNoteService->generateFromReturn($returnOrder, $refundId, $refundAmount);
     }
 
+    // private function processPartialRefund(
+    //     Order $order,
+    //     OrderLine $orderLine,
+    //     string $reason,
+    //     ?float $refundAmount = null,
+    //     ?string $adminNotes = null,
+    //     ?int $approvedBy = null
+    // ): void {
+    //     $refundAmount = $refundAmount ?? (float) $orderLine->line_total;
+
+    //     $refundable = $this->getRefundableAmount($order);
+
+    //     if ($refundAmount > $refundable) {
+    //         throw new Exception(
+    //             "Refund amount ({$refundAmount}) exceeds refundable amount ({$refundable}) for order {$order->order_reference}"
+    //         );
+    //     }
+
+    //     if ($refundAmount <= 0) {
+    //         Log::warning('Partial refund skipped: refund amount is zero', [
+    //             'order_id' => $order->id,
+    //             'order_line_id' => $orderLine->id,
+    //         ]);
+
+    //         return;
+    //     }
+
+    //     $gateway = strtolower($order->payment_gateway ?? 'razorpay');
+
+    //     try {
+    //         $refundResponse = null;
+    //         $refundStatus = 'completed';
+    //         $gatewayReference = null;
+
+    //         // Only Razorpay will process an actual gateway refund.
+    //         if ($gateway === 'razorpay') {
+    //             $paymentId = $order->gateway_transaction_id;
+
+    //             if (empty($paymentId)) {
+    //                 throw new Exception(
+    //                     'Razorpay Payment ID missing for order: ' . $order->order_reference
+    //                 );
+    //             }
+
+    //             $refundResponse = $this->razorpayService->refundPayment(
+    //                 $paymentId,
+    //                 $refundAmount
+    //             );
+
+    //             if (empty($refundResponse['refund_id'])) {
+    //                 throw new Exception('Razorpay refund failed: no refund ID');
+    //             }
+
+    //             $statusMap = [
+    //                 'processing' => 'initiated',
+    //                 'pending' => 'initiated',
+    //                 'initiated' => 'initiated',
+    //                 'processed' => 'completed',
+    //                 'completed' => 'completed',
+    //                 'success' => 'completed',
+    //                 'failed' => 'failed',
+    //             ];
+
+    //             $gatewayStatus = strtolower(
+    //                 $refundResponse['status'] ?? 'processed'
+    //             );
+
+    //             $refundStatus = $statusMap[$gatewayStatus] ?? 'completed';
+    //             $gatewayReference = $refundResponse['refund_id'];
+    //         } else {
+    //             // All other gateways: manual refund.
+    //             $refundStatus = 'completed';
+    //             $gatewayReference = null;
+    //         }
+
+    //         $refund = Refund::create([
+    //             'order_id' => $order->id,
+    //             'order_line_id' => $orderLine->id,
+    //             'return_id' => null,
+    //             'amount' => $refundAmount,
+    //             'gateway_reference' => $gatewayReference,
+    //             'status' => $refundStatus,
+    //             'completed_at' => $refundStatus === 'completed' ? now() : null,
+    //             'failure_reason' => null,
+    //             'notes' => $adminNotes,
+    //             'approved_by' => $approvedBy,
+    //             'refund_method' => $gateway,
+    //         ]);
+
+    //         $totalRefunded = Refund::where('order_id', $order->id)
+    //             ->whereIn('status', ['initiated', 'completed'])
+    //             ->sum('amount');
+
+    //         $fullyRefunded = $totalRefunded >= (float) $order->amount_paid;
+
+    //         $order->update([
+    //             'refund_status' => $fullyRefunded ? 'completed' : 'partial',
+    //             'refunded_at' => $fullyRefunded ? now() : $order->refunded_at,
+    //         ]);
+
+    //         $this->generateCreditNoteForLine(
+    //             $order,
+    //             $orderLine,
+    //             $refund->id,
+    //             $reason,
+    //             $refundAmount
+    //         );
+
+    //         Log::info('Partial refund processed', [
+    //             'order_id' => $order->id,
+    //             'order_line_id' => $orderLine->id,
+    //             'refund_id' => $refund->id,
+    //             'gateway' => $gateway,
+    //             'refund_type' => $gateway === 'razorpay' ? 'gateway' : 'manual',
+    //             'amount' => $refundAmount,
+    //             'total_refunded' => $totalRefunded,
+    //             'fully_refunded' => $fullyRefunded,
+    //         ]);
+    //     } catch (\Throwable $e) {
+    //         Log::error('Partial refund failed', [
+    //             'order_id' => $order->id,
+    //             'order_line_id' => $orderLine->id,
+    //             'gateway' => $gateway,
+    //             'error' => $e->getMessage(),
+    //         ]);
+
+    //         throw $e;
+    //     }
+    // }
+
     private function processPartialRefund(
         Order $order,
         OrderLine $orderLine,
@@ -5856,9 +5987,9 @@ class CheckoutService
         ?string $adminNotes = null,
         ?int $approvedBy = null
     ): void {
-        $refundAmount = $refundAmount ?? (float) $orderLine->line_total;
+        $refundAmount = round($refundAmount ?? (float) $orderLine->line_total, 2);
 
-        $refundable = $this->getRefundableAmount($order);
+        $refundable = round((float) $this->getRefundableAmount($order), 2);
 
         if ($refundAmount > $refundable) {
             throw new Exception(
@@ -5916,6 +6047,11 @@ class CheckoutService
                 );
 
                 $refundStatus = $statusMap[$gatewayStatus] ?? 'completed';
+
+                if ($refundStatus === 'failed') {
+                    throw new Exception('Razorpay refund failed.');
+                }
+
                 $gatewayReference = $refundResponse['refund_id'];
             } else {
                 // All other gateways: manual refund.
@@ -5923,7 +6059,7 @@ class CheckoutService
                 $gatewayReference = null;
             }
 
-            $refund = Refund::create([
+            $refundData = [
                 'order_id' => $order->id,
                 'order_line_id' => $orderLine->id,
                 'return_id' => null,
@@ -5935,11 +6071,30 @@ class CheckoutService
                 'notes' => $adminNotes,
                 'approved_by' => $approvedBy,
                 'refund_method' => $gateway,
-            ]);
+            ];
 
-            $totalRefunded = Refund::where('order_id', $order->id)
-                ->whereIn('status', ['initiated', 'completed'])
-                ->sum('amount');
+            // Store adjusted amount when the column exists.
+            $hasAdjustedAmount = Schema::hasColumn('refunds', 'adjusted_amount');
+
+            if ($hasAdjustedAmount) {
+                $refundData['adjusted_amount'] = $refundAmount;
+            }
+
+            $refund = Refund::create($refundData);
+
+            // Calculate total refunded using adjusted_amount when available.
+            $totalRefundedQuery = Refund::where('order_id', $order->id)
+                ->whereIn('status', ['initiated', 'completed']);
+
+            if ($hasAdjustedAmount) {
+                $totalRefunded = (float) $totalRefundedQuery
+                    ->sum('adjusted_amount');
+            } else {
+                $totalRefunded = (float) $totalRefundedQuery
+                    ->sum('amount');
+            }
+
+            $totalRefunded = round($totalRefunded, 2);
 
             $fullyRefunded = $totalRefunded >= (float) $order->amount_paid;
 
@@ -5977,6 +6132,7 @@ class CheckoutService
             throw $e;
         }
     }
+
 
 
     // private function processPartialRefund(
