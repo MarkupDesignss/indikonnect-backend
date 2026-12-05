@@ -3862,6 +3862,7 @@ class ReturnService
     //     }
     // }
 
+
     protected function processRefund(
         OrderReturn $returnOrder,
         ?float $refundAmount = null,
@@ -3879,6 +3880,8 @@ class ReturnService
         // ---------------------------------------------
         // Resolve refund amount
         // ---------------------------------------------
+        $orderPaidAmount = (float) $returnOrder->refund_subtotal;
+
         if ($refundAmount === null) {
             $refundAmount = (float) $returnOrder->total_refund_amount;
         }
@@ -3892,8 +3895,6 @@ class ReturnService
             throw new Exception('Refund amount must be greater than zero.');
         }
 
-        $orderPaidAmount = (float) $returnOrder->refund_subtotal;
-
         if ($orderPaidAmount > 0 && $refundAmount > $orderPaidAmount) {
             throw new Exception(
                 "Refund amount ({$refundAmount}) cannot exceed the paid amount ({$orderPaidAmount}) "
@@ -3904,6 +3905,8 @@ class ReturnService
         // ---------------------------------------------
         // Deduction breakdown
         // ---------------------------------------------
+        // refundAmount is already the NET amount.
+        // Do not deduct another 5% here.
         $deductionAmount = round($orderPaidAmount - $refundAmount, 2);
 
         if ($deductionAmount < 0) {
@@ -3912,7 +3915,9 @@ class ReturnService
 
         $deductionBreakdown = [
             'order_paid_amount' => round($orderPaidAmount, 2),
-            'deduction_percent' => 5,
+            'deduction_percent' => $orderPaidAmount > 0
+                ? round(($deductionAmount / $orderPaidAmount) * 100, 2)
+                : 0,
             'deduction_amount' => $deductionAmount,
             'net_refund' => $refundAmount,
             'calculated_at' => now()->toDateTimeString(),
@@ -3924,7 +3929,7 @@ class ReturnService
                 'order_id' => $order->id,
                 'payment_gateway' => $gateway,
                 'order_paid' => $orderPaidAmount,
-                'deduction_5pct' => $deductionAmount,
+                'deduction_amount' => $deductionAmount,
                 'refund_amount' => $refundAmount,
                 'admin_notes' => $adminNotes,
                 'approved_by' => $approvedBy,
@@ -3962,7 +3967,6 @@ class ReturnService
                     );
                 }
 
-                // Map Razorpay response status
                 $statusMap = [
                     'processing' => 'initiated',
                     'pending' => 'initiated',
@@ -3976,11 +3980,14 @@ class ReturnService
                 $refundStatus = $statusMap[strtolower($refundResponse['status'])] ?? 'initiated';
 
                 $gatewayReference = $refundResponse['refund_id'];
+
+                if ($refundStatus === 'failed') {
+                    throw new Exception('Razorpay refund failed.');
+                }
             } else {
 
                 // ---------------------------------------------
-                // All other gateways: MANUAL REFUND
-                // No API calls, no gateway service, no webhook.
+                // Other gateways: MANUAL REFUND
                 // ---------------------------------------------
                 $refundStatus = 'completed';
                 $gatewayReference = null;
@@ -3989,11 +3996,16 @@ class ReturnService
             // ---------------------------------------------
             // Insert into refunds table
             // ---------------------------------------------
-            $refund = Refund::create([
+            $refundData = [
                 'order_id' => $order->id,
                 'order_line_id' => $returnOrder->order_line_id,
                 'return_id' => $returnOrder->id,
-                'amount' => $refundAmount,
+
+                // Original amount before deduction
+                'amount' => $orderPaidAmount > 0
+                    ? $orderPaidAmount
+                    : $refundAmount,
+
                 'gateway_reference' => $gatewayReference,
                 'status' => $refundStatus,
                 'completed_at' => $refundStatus === 'completed'
@@ -4004,7 +4016,14 @@ class ReturnService
                 'approved_by' => $approvedBy,
                 'refund_method' => $gateway,
                 'deduction_breakdown' => $deductionBreakdown,
-            ]);
+            ];
+
+            // Store final refund amount separately.
+            if (Schema::hasColumn('refunds', 'adjusted_amount')) {
+                $refundData['adjusted_amount'] = $refundAmount;
+            }
+
+            $refund = Refund::create($refundData);
 
             // ---------------------------------------------
             // Update OrderReturn
@@ -4053,7 +4072,11 @@ class ReturnService
 
             return [
                 'success' => true,
+
+                // Gateway refund ID for Razorpay,
+                // local refund ID for manual refunds.
                 'refund_id' => $gatewayReference ?? $refund->id,
+
                 'local_refund_id' => $refund->id,
                 'amount' => $refundAmount,
                 'status' => $refundStatus,
@@ -4883,7 +4906,7 @@ class ReturnService
         ?string $cancel = null
     ): void {
         $refundable = $this->getRefundableAmount($order);
-        $refundAmount = $refundAmount ?? $refundable;
+        $refundAmount = round($refundAmount ?? $refundable, 2);
 
         if ($refundAmount > $refundable) {
             throw new Exception(
@@ -4905,13 +4928,17 @@ class ReturnService
             $refundStatus = 'completed';
             $gatewayReference = null;
 
-            // Actual refund API only for Razorpay.
+            // ---------------------------------------------
+            // Actual refund API only for Razorpay
+            // ---------------------------------------------
             if ($gateway === 'razorpay') {
+
                 $paymentId = $order->gateway_transaction_id;
 
                 if (empty($paymentId)) {
                     throw new Exception(
-                        'Razorpay Payment ID missing for order: ' . $order->order_reference
+                        'Razorpay Payment ID missing for order: '
+                            . $order->order_reference
                     );
                 }
 
@@ -4921,6 +4948,7 @@ class ReturnService
                 );
 
                 if (
+                    !is_array($refundResponse) ||
                     empty($refundResponse['refund_id']) ||
                     empty($refundResponse['status'])
                 ) {
@@ -4942,34 +4970,75 @@ class ReturnService
                 $refundStatus = $statusMap[strtolower($refundResponse['status'])] ?? 'initiated';
 
                 $gatewayReference = $refundResponse['refund_id'];
+
+                if ($refundStatus === 'failed') {
+                    throw new Exception('Razorpay refund failed.');
+                }
             } else {
-                // Non-Razorpay gateways are handled manually.
+
+                // ---------------------------------------------
+                // Other gateways: MANUAL REFUND
+                // ---------------------------------------------
                 $refundStatus = 'completed';
                 $gatewayReference = null;
             }
 
-            $refund = Refund::create([
+            // ---------------------------------------------
+            // Prepare refund data
+            // ---------------------------------------------
+            $refundData = [
                 'order_id' => $order->id,
                 'order_line_id' => $orderLineId,
                 'return_id' => null,
                 'amount' => $refundAmount,
                 'gateway_reference' => $gatewayReference,
                 'status' => $refundStatus,
-                'completed_at' => $refundStatus === 'completed' ? now() : null,
+                'completed_at' => $refundStatus === 'completed'
+                    ? now()
+                    : null,
                 'failure_reason' => null,
-                'notes' => $adminNotes,
+                'notes' => $adminNotes ?: $reason,
                 'approved_by' => $approvedBy,
                 'refund_method' => $gateway,
-            ]);
+            ];
 
+            // ---------------------------------------------
+            // Save adjusted amount if column exists
+            // ---------------------------------------------
+            if (Schema::hasColumn('refunds', 'adjusted_amount')) {
+                $refundData['adjusted_amount'] = $refundAmount;
+            }
+
+            // ---------------------------------------------
+            // Insert refund record
+            // ---------------------------------------------
+            $refund = Refund::create($refundData);
+
+            // ---------------------------------------------
+            // Calculate total refunded amount
+            // ---------------------------------------------
             $totalRefunded = Refund::where('order_id', $order->id)
                 ->whereIn('status', ['initiated', 'completed'])
-                ->sum('amount');
+                ->sum('adjusted_amount');
+
+            // Fallback for installations without adjusted_amount
+            if (!Schema::hasColumn('refunds', 'adjusted_amount')) {
+                $totalRefunded = Refund::where('order_id', $order->id)
+                    ->whereIn('status', ['initiated', 'completed'])
+                    ->sum('amount');
+            }
+
+            $totalRefunded = round((float) $totalRefunded, 2);
 
             $fullyRefunded = $totalRefunded >= (float) $order->amount_paid;
 
+            // ---------------------------------------------
+            // Update order refund status
+            // ---------------------------------------------
             $order->update([
-                'refund_status' => $fullyRefunded ? 'completed' : 'partial',
+                'refund_status' => $fullyRefunded
+                    ? 'completed'
+                    : 'partial',
                 'refunded_at' => $fullyRefunded
                     ? now()
                     : $order->refunded_at,
@@ -4980,23 +5049,26 @@ class ReturnService
                 'gateway' => $gateway,
                 'refund_id' => $refund->id,
                 'gateway_refund' => $gatewayReference,
-                'refund_type' => $gateway === 'razorpay' ? 'gateway' : 'manual',
+                'refund_type' => $gateway === 'razorpay'
+                    ? 'gateway'
+                    : 'manual',
                 'order_line_id' => $orderLineId,
                 'amount' => $refundAmount,
                 'total_refunded' => $totalRefunded,
                 'fully_refunded' => $fullyRefunded,
             ]);
         } catch (\Throwable $e) {
+
             Log::error('Refund failed', [
                 'order_id' => $order->id,
                 'gateway' => $gateway,
+                'refund_amount' => $refundAmount,
                 'error' => $e->getMessage(),
             ]);
 
             throw $e;
         }
     }
-
 
 
     protected function generateCreditNoteForCancellation(Order $order, int $refundId, string $reason, $refundAmount): void
