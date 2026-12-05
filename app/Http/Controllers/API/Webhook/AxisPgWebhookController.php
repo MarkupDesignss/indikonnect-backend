@@ -166,7 +166,7 @@ class AxisPgWebhookController extends Controller
                     config(
                         'services.frontend.customer_url',
                         // 'https://www.markupdesigns.net/indiekonnect-web'
-                        'https://www.indiekonnect.com/'
+                        'https://indiekonnect.com/'
                     ),
                     '/'
                 );
