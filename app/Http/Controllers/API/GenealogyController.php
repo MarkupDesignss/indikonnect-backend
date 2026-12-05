@@ -463,330 +463,396 @@ class GenealogyController extends Controller
     //     ]);
     // }
 
-    public function downlineList(Request $request)
-{
-    $startTime = microtime(true);
+     public function downlineList(Request $request)
+    {
+        $startedAt = microtime(true);
 
-    $user = Auth::user();
+        $user = Auth::user();
 
-    Log::info('[Ignite][Downline] API Started', [
-        'user_id' => $user?->id,
-        'distributor_id' => $user?->distributor_id,
-        'requested_depth' => $request->input('depth', 3),
-    ]);
+        if (!$user || !$user->distributor_id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not registered on Ignite yet.',
+            ], 422);
+        }
 
-    if (!$user || !$user->distributor_id) {
-
-        Log::warning('[Ignite][Downline] Distributor not registered');
-
-        return response()->json([
-            'success' => false,
-            'message' => 'You are not registered on Ignite yet.',
-        ], 422);
-    }
-
-    $mainBaId = $this->normalizeMainBaId(
-        $user->distributor_id
-    );
-
-    $depth = min(
-        max((int) $request->input('depth', 3), 1),
-        3
-    );
-
-    /*
-    |--------------------------------------------------------------------------
-    | 1. Ignite Unilevel Tree
-    |--------------------------------------------------------------------------
-    */
-
-    $treeStartTime = microtime(true);
-
-    Log::info('[Ignite][Downline] Unilevel Tree Request', [
-        'ba_id' => $mainBaId,
-        'depth' => $depth,
-    ]);
-
-    $response = $this->ignite->unilevelTree(
-        $mainBaId,
-        $depth
-    );
-
-    Log::info('[Ignite][Downline] Unilevel Tree Response', [
-        'ba_id' => $mainBaId,
-        'code' => $response['code'] ?? null,
-        'message' => $response['msg'] ?? null,
-        'total_rows' => count($response['data']['rows'] ?? []),
-        'execution_time_seconds' => round(
-            microtime(true) - $treeStartTime,
-            4
-        ),
-    ]);
-
-    if (($response['code'] ?? null) !== ResultCode::OK->value) {
-
-        Log::error('[Ignite][Downline] Unilevel Tree Failed', [
-            'ba_id' => $mainBaId,
-            'code' => $response['code'] ?? null,
-            'message' => $response['msg'] ?? null,
-        ]);
-
-        return response()->json([
-            'success' => false,
-            'message' => $response['msg'] ?? 'Failed to fetch downline',
-            'code' => $response['code'] ?? null,
-        ], 422);
-    }
-
-    $rows = $response['data']['rows'] ?? [];
-
-    /*
-    |--------------------------------------------------------------------------
-    | 2. Ignite Pending Placements
-    |--------------------------------------------------------------------------
-    */
-
-    $igniteNames = [];
-    $pendingStartTime = microtime(true);
-
-    try {
-
-        Log::info('[Ignite][Downline] Pending Placements Request', [
-            'ba_id' => $mainBaId,
-        ]);
-
-        $pendingResp = $this->ignite->pendingPlacements(
-            $mainBaId
+        $mainBaId = $this->normalizeMainBaId(
+            $user->distributor_id
         );
 
-        Log::info('[Ignite][Downline] Pending Placements Response', [
+        $depth = min(
+            max((int) $request->input('depth', 3), 1),
+            3
+        );
+
+        Log::info('[Ignite][Downline] API Started', [
             'ba_id' => $mainBaId,
-            'code' => $pendingResp['code'] ?? null,
-            'total_rows' => count(
-                $pendingResp['data']['rows'] ?? []
-            ),
-            'execution_time_seconds' => round(
-                microtime(true) - $pendingStartTime,
-                4
-            ),
+            'depth' => $depth,
         ]);
 
-        if (
-            ($pendingResp['code'] ?? null) ===
-            ResultCode::OK->value
-        ) {
+        /*
+        |--------------------------------------------------------------------------
+        | 1. Fetch Unilevel Tree
+        |--------------------------------------------------------------------------
+        */
 
-            $pendingRows = $pendingResp['data']['rows'] ?? [];
+        $treeStart = microtime(true);
 
-            foreach ($pendingRows as $pRow) {
+        $response = $this->ignite->unilevelTree(
+            $mainBaId,
+            $depth
+        );
+
+        $treeSeconds = microtime(true) - $treeStart;
+
+        if (($response['code'] ?? null) !== ResultCode::OK->value) {
+
+            Log::error('[Ignite][Downline] Unilevel Tree Failed', [
+                'ba_id' => $mainBaId,
+                'code' => $response['code'] ?? null,
+                'message' => $response['msg'] ?? null,
+                'seconds' => round($treeSeconds, 4),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => $response['msg'] ?? 'Failed to fetch downline',
+                'code' => $response['code'] ?? null,
+            ], 422);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Remove Root Member
+        |--------------------------------------------------------------------------
+        */
+
+        $rows = collect($response['data']['rows'] ?? [])
+            ->filter(function ($row) {
+                return (int) ($row['level'] ?? 0) !== 0;
+            })
+            ->values();
+
+        Log::info('[Ignite][Downline] Unilevel Tree Response', [
+            'ba_id' => $mainBaId,
+            'total_members' => $rows->count(),
+            'seconds' => round($treeSeconds, 4),
+            'available_fields' => array_keys($rows->first() ?? []),
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | 3. Fetch All Local Users in Single Query
+        |--------------------------------------------------------------------------
+        */
+
+        $dbStart = microtime(true);
+
+        $baIds = $rows->pluck('ba_id')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        $localUsers = collect();
+
+        if (!empty($baIds)) {
+
+            $localUsers = User::whereIn('distributor_id', $baIds)
+                ->get([
+                    'id',
+                    'distributor_id',
+                    'full_name',
+                    'email',
+                    'phone',
+                    'created_at',
+                ])
+                ->keyBy('distributor_id');
+        }
+
+        $dbSeconds = microtime(true) - $dbStart;
+
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Identify Missing Local Member Names
+        |--------------------------------------------------------------------------
+        */
+
+        $missingBaIds = collect($baIds)
+            ->filter(function ($baId) use ($localUsers) {
+
+                $localUser = $localUsers->get($baId);
+
+                return !$localUser ||
+                    $localUser->full_name === null;
+
+            })
+            ->values();
+
+        /*
+        |--------------------------------------------------------------------------
+        | 5. Pending Placements Only If Required
+        |--------------------------------------------------------------------------
+        */
+
+        $igniteNames = [];
+        $pendingSeconds = 0;
+        $pendingApiCalled = false;
+
+        if ($missingBaIds->isNotEmpty()) {
+
+            $pendingStart = microtime(true);
+            $pendingApiCalled = true;
+
+            try {
+
+                $pendingResp = $this->ignite->pendingPlacements(
+                    $mainBaId
+                );
 
                 if (
-                    !empty($pRow['ba_id']) &&
-                    !empty($pRow['fullname'])
+                    ($pendingResp['code'] ?? null) ===
+                    ResultCode::OK->value
                 ) {
-                    $igniteNames[$pRow['ba_id']] =
-                        $pRow['fullname'];
+
+                    foreach (
+                        $pendingResp['data']['rows'] ?? [] as $pRow
+                    ) {
+
+                        if (
+                            !empty($pRow['ba_id']) &&
+                            !empty($pRow['fullname'])
+                        ) {
+                            $igniteNames[$pRow['ba_id']] =
+                                $pRow['fullname'];
+                        }
+                    }
+                }
+
+            } catch (\Throwable $e) {
+
+                Log::warning('[Ignite][Downline] Pending Placements Failed', [
+                    'ba_id' => $mainBaId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            $pendingSeconds = microtime(true) - $pendingStart;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 6. Prepare Member Details
+        |--------------------------------------------------------------------------
+        */
+
+        $memberDetailsMap = [];
+
+        $memberDetailsCalls = 0;
+        $treeDetailsUsed = 0;
+        $repeatedCallsSkipped = 0;
+        $memberDetailsSeconds = 0;
+
+        $processingStart = microtime(true);
+
+        $downlines = $rows->map(function ($row) use (
+            $localUsers,
+            $igniteNames,
+            &$memberDetailsMap,
+            &$memberDetailsCalls,
+            &$treeDetailsUsed,
+            &$repeatedCallsSkipped,
+            &$memberDetailsSeconds
+        ) {
+
+            $baId = $row['ba_id'] ?? null;
+
+            $localUser = $baId
+                ? $localUsers->get($baId)
+                : null;
+
+            $memberDetails = [];
+
+            /*
+            |--------------------------------------------------------------------------
+            | Use Tree Data If Rank and Status Are Available
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                isset($row['rank_no']) &&
+                isset($row['membership_status']) &&
+                $row['membership_status'] !== ''
+            ) {
+
+                $memberDetails = [
+                    'rank_no' => $row['rank_no'],
+                    'membership_status' => $row['membership_status'],
+                ];
+
+                $treeDetailsUsed++;
+
+            } elseif ($baId) {
+
+                /*
+                |--------------------------------------------------------------------------
+                | Avoid Duplicate Member Details Calls Within Same Request
+                |--------------------------------------------------------------------------
+                */
+
+                if (array_key_exists($baId, $memberDetailsMap)) {
+
+                    $memberDetails = $memberDetailsMap[$baId];
+
+                    $repeatedCallsSkipped++;
+
+                } else {
+
+                    $memberStart = microtime(true);
+
+                    $memberDetailsCalls++;
+
+                    // Existing helper and its caching remain unchanged.
+                    $memberDetails = $this->fetchMemberDetails(
+                        $baId
+                    );
+
+                    $duration = microtime(true) - $memberStart;
+
+                    $memberDetailsSeconds += $duration;
+
+                    $memberDetailsMap[$baId] = $memberDetails;
+
+                    // Log only slow member lookups.
+                    if ($duration >= 0.1) {
+
+                        Log::info('[Ignite][Downline] Slow Member Lookup', [
+                            'ba_id' => $baId,
+                            'seconds' => round($duration, 4),
+                            'rank_no' => $memberDetails['rank_no'] ?? null,
+                            'membership_status' =>
+                                $memberDetails['membership_status'] ?? null,
+                        ]);
+                    }
                 }
             }
-        }
 
-    } catch (\Throwable $e) {
+            /*
+            |--------------------------------------------------------------------------
+            | Resolve Member Name
+            |--------------------------------------------------------------------------
+            */
 
-        Log::error('[Ignite][Downline] Pending Placements Failed', [
+            $name = $localUser?->full_name
+                ?? ($igniteNames[$baId] ?? null)
+                ?? 'Unknown Member';
+
+            /*
+            |--------------------------------------------------------------------------
+            | Existing Response Structure
+            |--------------------------------------------------------------------------
+            */
+
+            return [
+                'member_id' => $row['member_id'] ?? null,
+
+                'ba_id' => $baId,
+
+                'full_name' => $name,
+
+                'email' => $localUser?->email ?? null,
+
+                'phone' => $localUser?->phone ?? null,
+
+                'joined_at' =>
+                    $localUser?->created_at?->format('d/m/Y') ?? null,
+
+                'rank_no' =>
+                    $memberDetails['rank_no'] ?? 0,
+
+                'status' => ucfirst(
+                    $memberDetails['membership_status'] ?? 'Inactive'
+                ),
+
+                'level' => $row['level'] ?? null,
+
+                'binary_side' => $row['binary_side'] ?? null,
+
+                'cv_left' => $row['cv_left'] ?? '0.0000',
+
+                'cv_right' => $row['cv_right'] ?? '0.0000',
+
+                'floating_cv_left' =>
+                    $row['floating_cv_left'] ?? '0.0000',
+
+                'floating_cv_right' =>
+                    $row['floating_cv_right'] ?? '0.0000',
+            ];
+
+        })->values();
+
+        /*
+        |--------------------------------------------------------------------------
+        | 7. API Performance Summary
+        |--------------------------------------------------------------------------
+        */
+
+        Log::info('[Ignite][Downline] API Performance Summary', [
             'ba_id' => $mainBaId,
-            'error' => $e->getMessage(),
-            'execution_time_seconds' => round(
-                microtime(true) - $pendingStartTime,
+
+            'depth' => $depth,
+
+            'total_members' => $downlines->count(),
+
+            'unique_ba_ids' => count($baIds),
+
+            'local_users_found' => $localUsers->count(),
+
+            'missing_local_members' => $missingBaIds->count(),
+
+            'total_db_queries' => empty($baIds) ? 0 : 1,
+
+            'pending_api_called' => $pendingApiCalled,
+
+            'member_details_calls' => $memberDetailsCalls,
+
+            'tree_details_used' => $treeDetailsUsed,
+
+            'repeated_calls_skipped' => $repeatedCallsSkipped,
+
+            'unilevel_tree_seconds' => round($treeSeconds, 4),
+
+            'database_seconds' => round($dbSeconds, 4),
+
+            'pending_placements_seconds' => round($pendingSeconds, 4),
+
+            'member_details_seconds' => round(
+                $memberDetailsSeconds,
                 4
             ),
+
+            'processing_seconds' => round(
+                microtime(true) - $processingStart,
+                4
+            ),
+
+            'total_api_seconds' => round(
+                microtime(true) - $startedAt,
+                4
+            ),
+
+            'memory_usage_mb' => round(
+                memory_get_usage(true) / 1024 / 1024,
+                2
+            ),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'data' => $downlines,
+            'total' => $downlines->count(),
         ]);
     }
-
-    /*
-    |--------------------------------------------------------------------------
-    | 3. Process Downline Members
-    |--------------------------------------------------------------------------
-    */
-
-    $processingStartTime = microtime(true);
-
-    $totalDbTime = 0;
-    $totalMemberApiTime = 0;
-    $totalDbQueries = 0;
-    $totalMemberApiCalls = 0;
-
-    $downlines = collect($rows)->map(function ($row) use (
-        $igniteNames,
-        &$totalDbTime,
-        &$totalMemberApiTime,
-        &$totalDbQueries,
-        &$totalMemberApiCalls
-    ) {
-
-        if ((int) ($row['level'] ?? 0) === 0) {
-            return null;
-        }
-
-        $memberStartTime = microtime(true);
-
-        $baId = $row['ba_id'] ?? null;
-
-        /*
-        |--------------------------------------------------------------------------
-        | Local Database Query
-        |--------------------------------------------------------------------------
-        */
-
-        $dbStartTime = microtime(true);
-
-        $localUser = $baId
-            ? User::where('distributor_id', $baId)->first()
-            : null;
-
-        $dbTime = microtime(true) - $dbStartTime;
-
-        $totalDbTime += $dbTime;
-
-        if ($baId) {
-            $totalDbQueries++;
-        }
-
-        Log::debug('[Ignite][Downline] Local User Query', [
-            'ba_id' => $baId,
-            'local_user_found' => $localUser !== null,
-            'execution_time_seconds' => round($dbTime, 4),
-        ]);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Ignite Member Details API
-        |--------------------------------------------------------------------------
-        */
-
-        $memberApiStartTime = microtime(true);
-
-        Log::info('[Ignite][Downline] Member Details Request', [
-            'ba_id' => $baId,
-            'level' => $row['level'] ?? null,
-        ]);
-
-        $memberDetails = $baId
-            ? $this->fetchMemberDetails($baId)
-            : [];
-
-        $memberApiTime = microtime(true) - $memberApiStartTime;
-
-        $totalMemberApiTime += $memberApiTime;
-
-        if ($baId) {
-            $totalMemberApiCalls++;
-        }
-
-        Log::info('[Ignite][Downline] Member Details Response', [
-            'ba_id' => $baId,
-            'rank_no' => $memberDetails['rank_no'] ?? null,
-            'membership_status' =>
-                $memberDetails['membership_status'] ?? null,
-
-            'execution_time_seconds' => round(
-                $memberApiTime,
-                4
-            ),
-        ]);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Resolve Member Name
-        |--------------------------------------------------------------------------
-        */
-
-        $name = $localUser?->full_name
-            ?? ($igniteNames[$baId] ?? null)
-            ?? 'Unknown Member';
-
-        Log::debug('[Ignite][Downline] Member Processing Completed', [
-            'ba_id' => $baId,
-            'local_db_seconds' => round($dbTime, 4),
-            'ignite_api_seconds' => round($memberApiTime, 4),
-            'total_seconds' => round(
-                microtime(true) - $memberStartTime,
-                4
-            ),
-        ]);
-
-        return [
-            'member_id' => $row['member_id'] ?? null,
-            'ba_id' => $baId,
-            'full_name' => $name,
-            'email' => $localUser?->email ?? null,
-            'phone' => $localUser?->phone ?? null,
-            'joined_at' => $localUser?->created_at?->format('d/m/Y') ?? null,
-            'rank_no' => $memberDetails['rank_no'] ?? 0,
-            'status' => ucfirst(
-                $memberDetails['membership_status'] ?? 'Inactive'
-            ),
-            'level' => $row['level'] ?? null,
-            'binary_side' => $row['binary_side'] ?? null,
-            'cv_left' => $row['cv_left'] ?? '0.0000',
-            'cv_right' => $row['cv_right'] ?? '0.0000',
-            'floating_cv_left' => $row['floating_cv_left'] ?? '0.0000',
-            'floating_cv_right' => $row['floating_cv_right'] ?? '0.0000',
-        ];
-
-    })->filter()->values();
-
-    /*
-    |--------------------------------------------------------------------------
-    | 4. Final API Performance Summary
-    |--------------------------------------------------------------------------
-    */
-
-    Log::info('[Ignite][Downline] API Performance Summary', [
-        'ba_id' => $mainBaId,
-        'depth' => $depth,
-        'total_members' => $downlines->count(),
-
-        'total_db_queries' => $totalDbQueries,
-
-        'total_member_details_calls' => $totalMemberApiCalls,
-
-        'total_database_seconds' => round(
-            $totalDbTime,
-            4
-        ),
-
-        'total_member_api_seconds' => round(
-            $totalMemberApiTime,
-            4
-        ),
-
-        'total_processing_seconds' => round(
-            microtime(true) - $processingStartTime,
-            4
-        ),
-
-        'total_api_execution_seconds' => round(
-            microtime(true) - $startTime,
-            4
-        ),
-
-        'memory_usage_mb' => round(
-            memory_get_usage(true) / 1024 / 1024,
-            2
-        ),
-
-        'peak_memory_mb' => round(
-            memory_get_peak_usage(true) / 1024 / 1024,
-            2
-        ),
-    ]);
-
-    return response()->json([
-        'success' => true,
-        'data' => $downlines,
-        'total' => $downlines->count(),
-    ]);
-}
 
     /**
      * Get pending placements for the authenticated sponsor.
