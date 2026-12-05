@@ -7717,6 +7717,64 @@ class AuthController extends Controller
         return response()->json($response);
     }
 
+    // public function verifyPlacementDistributor(Request $request)
+    // {
+    //     $validator = Validator::make($request->all(), [
+    //         'phone' => 'required|string|min:10|max:15',
+    //         'sponsor_id' => 'required|string|max:50',
+    //         'preferred_placement_ba_id' => 'nullable|string|max:50',
+    //     ]);
+
+    //     if ($validator->fails()) {
+    //         return response()->json([
+    //             'status' => false,
+    //             'errors' => $validator->errors(),
+    //         ], 422);
+    //     }
+
+    //     try {
+    //         $sponsorId = $this->placementMainBaId(
+    //             $request->sponsor_id
+    //         );
+
+    //         $preferredId = $this->placementMainBaId(
+    //             $request->preferred_placement_ba_id ?: $sponsorId
+    //         );
+
+    //         $data = $this->getRegistrationPlacementOptions(
+    //             $sponsorId,
+    //             $preferredId
+    //         );
+
+    //         foreach ($data['tracking_centres'] as &$centre) {
+    //             foreach ($centre['placement_sides'] as &$side) {
+    //                 unset($side['placement_member_id']);
+    //             }
+    //             unset($side);
+    //         }
+    //         unset($centre);
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'Distributor verified successfully.',
+    //             'data' => $data,
+    //         ]);
+    //     } catch (\Illuminate\Validation\ValidationException $e) {
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage(),
+    //             'errors' => $e->errors(),
+    //         ], 422);
+    //     } catch (\Throwable $e) {
+    //         Log::error('[Verify Placement] ' . $e->getMessage());
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Unable to verify placement right now.',
+    //         ], 503);
+    //     }
+    // }
+
     public function verifyPlacementDistributor(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -7733,6 +7791,7 @@ class AuthController extends Controller
         }
 
         try {
+
             $sponsorId = $this->placementMainBaId(
                 $request->sponsor_id
             );
@@ -7741,17 +7800,55 @@ class AuthController extends Controller
                 $request->preferred_placement_ba_id ?: $sponsorId
             );
 
+            // Existing sponsor and placement verification.
             $data = $this->getRegistrationPlacementOptions(
                 $sponsorId,
                 $preferredId
             );
 
+            // Fetch preferred distributors from sponsor network.
+            try {
+
+                $data['preferred_distributors'] =
+                    $this->getPreferredDistributors($sponsorId);
+
+                $data['preferred_distributors_available'] = true;
+
+            } catch (\Throwable $e) {
+
+                Log::warning('[Verify Placement] Sponsor network unavailable', [
+                    'sponsor_id' => $sponsorId,
+                    'error' => $e->getMessage(),
+                ]);
+
+                // Preserve existing registration flow if listing fails.
+                $baseId = preg_replace('/-001$/', '', $sponsorId);
+
+                $data['preferred_distributors'] = [
+                    [
+                        'member_id' => null,
+                        'ba_id' => $sponsorId,
+                        'display_ba_id' => $baseId,
+                        'full_name' => $data['fullname_masked'] ?? null,
+                        'level' => 0,
+                        'is_sponsor' => true,
+                        'label' => $baseId . ' - Sponsor',
+                    ],
+                ];
+
+                $data['preferred_distributors_available'] = false;
+            }
+
+            // Hide internal placement member IDs.
             foreach ($data['tracking_centres'] as &$centre) {
+
                 foreach ($centre['placement_sides'] as &$side) {
                     unset($side['placement_member_id']);
                 }
+
                 unset($side);
             }
+
             unset($centre);
 
             return response()->json([
@@ -7759,14 +7856,23 @@ class AuthController extends Controller
                 'message' => 'Distributor verified successfully.',
                 'data' => $data,
             ]);
+
         } catch (\Illuminate\Validation\ValidationException $e) {
+
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage(),
                 'errors' => $e->errors(),
             ], 422);
+
         } catch (\Throwable $e) {
-            Log::error('[Verify Placement] ' . $e->getMessage());
+
+            Log::error('[Verify Placement] Failed', [
+                'sponsor_id' => $request->sponsor_id,
+                'preferred_placement_ba_id' =>
+                    $request->preferred_placement_ba_id,
+                'error' => $e->getMessage(),
+            ]);
 
             return response()->json([
                 'status' => false,
@@ -7774,6 +7880,7 @@ class AuthController extends Controller
             ], 503);
         }
     }
+
 
     private function placementMainBaId(string $baId): string
     {
@@ -8374,10 +8481,74 @@ class AuthController extends Controller
         }
     }
 
+    // private function getPreferredDistributors(string $sponsorId): array
+    // {
+    //     $sponsorId = $this->placementMainBaId($sponsorId);
+
+    //     $response = $this->ignite->binaryTree($sponsorId, 5);
+
+    //     if (
+    //         (string) ($response['code'] ?? '') !==
+    //         (string) ResultCode::OK->value
+    //     ) {
+    //         throw \Illuminate\Validation\ValidationException::withMessages([
+    //             'sponsor_id' => 'Unable to fetch sponsor network.',
+    //         ]);
+    //     }
+
+    //     $rows = collect($response['data']['rows'] ?? [])
+    //         ->filter(function ($row) {
+    //             return !empty($row['ba_id'])
+    //                 && str_ends_with($row['ba_id'], '-001');
+    //         })
+    //         ->unique('ba_id')
+    //         ->values();
+
+    //     $lookupIds = $rows->pluck('ba_id')
+    //         ->flatMap(function ($baId) {
+    //             return [
+    //                 $baId,
+    //                 preg_replace('/-001$/', '', $baId),
+    //             ];
+    //         })
+    //         ->unique()
+    //         ->values()
+    //         ->all();
+
+    //     $users = User::whereIn('distributor_id', $lookupIds)
+    //         ->get(['distributor_id', 'full_name'])
+    //         ->keyBy('distributor_id');
+
+    //     return $rows->map(function ($row) use ($users, $sponsorId) {
+
+    //         $baId = $row['ba_id'];
+    //         $baseId = preg_replace('/-001$/', '', $baId);
+
+    //         $localUser = $users->get($baId)
+    //             ?? $users->get($baseId);
+
+    //         return [
+    //             'member_id' => $row['member_id'] ?? null,
+    //             'ba_id' => $baId,
+    //             'display_ba_id' => $baseId,
+    //             'full_name' => $localUser?->full_name,
+    //             'level' => $row['level'] ?? null,
+    //             'is_sponsor' => $baId === $sponsorId,
+    //             'label' => $baseId . (
+    //                 $localUser?->full_name
+    //                     ? ' - ' . $localUser->full_name
+    //                     : ''
+    //             ),
+    //         ];
+
+    //     })->values()->all();
+    // }
+    
     private function getPreferredDistributors(string $sponsorId): array
     {
         $sponsorId = $this->placementMainBaId($sponsorId);
 
+        // Fetch sponsor's binary network from Ignite.
         $response = $this->ignite->binaryTree($sponsorId, 5);
 
         if (
@@ -8389,52 +8560,112 @@ class AuthController extends Controller
             ]);
         }
 
-        $rows = collect($response['data']['rows'] ?? [])
+        $rows = collect($response['data']['rows'] ?? []);
+
+        if ($rows->isEmpty()) {
+            throw new \RuntimeException('Sponsor network is empty.');
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Filter Main BA Accounts Only
+        |--------------------------------------------------------------------------
+        |
+        | AIA4940313          => Accept
+        | AIA4940313-001      => Accept
+        | AIA4940313-002      => Exclude
+        | AIA4940313-003      => Exclude
+        | AIA4940313-001-004  => Exclude
+        | null               => Exclude
+        |
+        */
+
+        $rows = $rows
             ->filter(function ($row) {
-                return !empty($row['ba_id'])
-                    && str_ends_with($row['ba_id'], '-001');
+
+                $baId = strtoupper(trim(
+                    (string) ($row['ba_id'] ?? '')
+                ));
+
+                if ($baId === '') {
+                    return false;
+                }
+
+                return preg_match(
+                    '/^[A-Z0-9]+(?:-001)?$/',
+                    $baId
+                ) === 1;
             })
-            ->unique('ba_id')
+            ->unique(function ($row) {
+                return $this->placementMainBaId($row['ba_id']);
+            })
+            ->sortBy('level')
             ->values();
 
-        $lookupIds = $rows->pluck('ba_id')
-            ->flatMap(function ($baId) {
-                return [
-                    $baId,
-                    preg_replace('/-001$/', '', $baId),
-                ];
-            })
-            ->unique()
-            ->values()
-            ->all();
+        // Prepare local database lookup IDs.
+        $lookupIds = $rows->flatMap(function ($row) {
 
+            $baId = $this->placementMainBaId($row['ba_id']);
+
+            return [
+                $baId,
+                preg_replace('/-001$/', '', $baId),
+            ];
+
+        })->unique()->values()->all();
+
+        // Fetch distributor names in a single database query.
         $users = User::whereIn('distributor_id', $lookupIds)
-            ->get(['distributor_id', 'full_name'])
+            ->get([
+                'distributor_id',
+                'full_name',
+            ])
             ->keyBy('distributor_id');
 
-        return $rows->map(function ($row) use ($users, $sponsorId) {
+        $distributors = $rows->map(function ($row) use (
+            $users,
+            $sponsorId
+        ) {
 
-            $baId = $row['ba_id'];
+            $baId = $this->placementMainBaId($row['ba_id']);
+
             $baseId = preg_replace('/-001$/', '', $baId);
 
             $localUser = $users->get($baId)
                 ?? $users->get($baseId);
 
+            $isSponsor = $baId === $sponsorId;
+
+            // Mask names for the pre-registration endpoint.
+            $fullName = $localUser?->full_name;
+
+            $maskedName = $fullName
+                ? \Illuminate\Support\Str::mask($fullName, '*', 2)
+                : null;
+
             return [
                 'member_id' => $row['member_id'] ?? null,
                 'ba_id' => $baId,
                 'display_ba_id' => $baseId,
-                'full_name' => $localUser?->full_name,
-                'level' => $row['level'] ?? null,
-                'is_sponsor' => $baId === $sponsorId,
+                'full_name' => $maskedName,
+                'level' => (int) ($row['level'] ?? 0),
+                'is_sponsor' => $isSponsor,
                 'label' => $baseId . (
-                    $localUser?->full_name
-                        ? ' - ' . $localUser->full_name
-                        : ''
+                    $isSponsor
+                        ? ' - Sponsor'
+                        : ($maskedName ? ' - ' . $maskedName : '')
                 ),
             ];
 
-        })->values()->all();
+        })->values();
+
+        if (!$distributors->contains('is_sponsor', true)) {
+            throw new \RuntimeException(
+                'Sponsor root not found in binary network.'
+            );
+        }
+
+        return $distributors->all();
     }
 
 }
