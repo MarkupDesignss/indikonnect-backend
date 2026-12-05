@@ -3073,764 +3073,764 @@ class AuthController extends Controller
      *   1. First call: send Aadhaar number  => returns reference_id
      *   2. Second call: send reference_id + OTP => marks Aadhaar as verified
      */
-    // public function distributorStep3Aadhaar(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone'             => 'required|min:10|max:15',
-    //             'encrypted_aadhaar' => 'required|string|size:12',
-    //             'aadhaar_consent'   => 'required|in:0,1',
-    //             'reference_id'      => 'nullable|string',
-    //             'otp'               => 'nullable|digits:6',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             Log::warning('[Step3-Aadhaar] Validation failed', [
-    //                 'errors' => $validator->errors()->toArray(),
-    //                 'phone'  => $request->phone,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors(),
-    //             ], 422);
-    //         }
-
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         if (!$user) {
-    //             Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.',
-    //             ], 422);
-    //         }
-
-    //         $aadhaarNumber = $request->encrypted_aadhaar;
-
-    //         Log::info('[Step3-Aadhaar] Request started', [
-    //             'user_id'        => $user->id,
-    //             'phone'          => $request->phone,
-    //             'aadhaar_masked' => substr($aadhaarNumber, 0, 4) . '********' . substr($aadhaarNumber, -2),
-    //             'action'         => ($request->filled('reference_id') && $request->filled('otp'))
-    //                 ? 'verify_otp'
-    //                 : 'send_otp',
-    //         ]);
-
-    //         /*
-    //     |--------------------------------------------------------------------------
-    //     | CASE 1: verify OTP
-    //     |--------------------------------------------------------------------------
-    //     */
-    //         if ($request->filled('reference_id') && $request->filled('otp')) {
-
-    //             Log::info('[Step3-Aadhaar] Calling verifyAadhaarOtp', [
-    //                 'user_id'      => $user->id,
-    //                 'reference_id' => $request->reference_id,
-    //                 'otp_masked'   => substr($request->otp, 0, 2) . '****',
-    //             ]);
-
-    //             $result = $this->kyc->verifyAadhaarOtp(
-    //                 $request->reference_id,
-    //                 $request->otp
-    //             );
-
-    //             Log::info('[Step3-Aadhaar] verifyAadhaarOtp raw response', [
-    //                 'user_id' => $user->id,
-    //                 'success' => $result['success'] ?? false,
-    //                 'status'  => $result['status'] ?? null,
-    //                 'data'    => $result['data'] ?? null,
-    //             ]);
-
-    //             if (!$result['success']) {
-    //                 Log::error('[Step3-Aadhaar] OTP verify failed', [
-    //                     'user_id' => $user->id,
-    //                     'message' => $result['data']['message'] ?? null,
-    //                     'data'    => $result['data'] ?? null,
-    //                 ]);
-
-    //                 return response()->json([
-    //                     'status'  => false,
-    //                     'message' => $result['data']['message'] ?? 'Aadhaar OTP verification failed.',
-    //                     'errors'  => $result['data'] ?? null,
-    //                 ], 422);
-    //             }
-
-    //             $aadhaarData = $result['data']['data'] ?? [];
-
-    //             Log::info('[Step3-Aadhaar] Extracted aadhaarData', [
-    //                 'user_id'       => $user->id,
-    //                 'aadhaar_data'  => $aadhaarData,
-    //                 'verified_name' => $aadhaarData['name'] ?? null,
-    //             ]);
-
-    //             // Save to DB
-    //             $distributorProfile = DistributorProfile::updateOrCreate(
-    //                 ['user_id' => $user->id],
-    //                 [
-    //                     'encrypted_aadhaar'   => encrypt($aadhaarNumber),
-    //                     'aadhaar_consent'     => $request->aadhaar_consent,
-    //                     'aadhaar_verified'    => 1,
-    //                     'aadhaar_verified_at' => now(),
-    //                     'kyc_status'          => 'pending',
-    //                 ]
-    //             );
-
-    //             // $user->update([
-    //             //     'registration_step' => max($user->registration_step ?? 0, 3),
-    //             //     'aadhaar_last4'     => substr($aadhaarNumber, -4),
-    //             // ]);
-
-    //             $user->update([
-    //                 'registration_step'    => max($user->registration_step ?? 0, 3),
-    //                 'aadhaar_last4'        => substr($aadhaarNumber, -4),
-    //                 'complete_aadhar_card' => $request->encrypted_aadhaar,
-    //             ]);
-
-    //             // Confirm what was saved
-    //             $distributorProfile->refresh();
-    //             $user->refresh();
-
-    //             Log::info('[Step3-Aadhaar] Saved to DB', [
-    //                 'user_id' => $user->id,
-    //                 'distributor_profile' => [
-    //                     'id'                  => $distributorProfile->id,
-    //                     'aadhaar_verified'    => $distributorProfile->aadhaar_verified,
-    //                     'aadhaar_verified_at' => $distributorProfile->aadhaar_verified_at,
-    //                     'kyc_status'          => $distributorProfile->kyc_status,
-    //                 ],
-    //                 'user' => [
-    //                     'registration_step' => $user->registration_step,
-    //                     'aadhaar_last4'     => $user->aadhaar_last4,
-    //                 ],
-    //             ]);
-
-    //             return response()->json([
-    //                 'status'           => true,
-    //                 'message'          => 'Aadhaar verified successfully.',
-    //                 'step'             => 3,
-    //                 'next_step'        => 4,
-    //                 'aadhaar_verified' => true,
-    //                 'aadhaar_last4'    => '****' . substr($aadhaarNumber, -4),
-    //                 'verified_name'    => $aadhaarData['name'] ?? null,
-    //             ]);
-    //         }
-
-    //         /*
-    //     |--------------------------------------------------------------------------
-    //     | CASE 2: send OTP
-    //     |--------------------------------------------------------------------------
-    //     */
-    //         Log::info('[Step3-Aadhaar] Calling sendAadhaarOtp', [
-    //             'user_id' => $user->id,
-    //         ]);
-
-    //         $result = $this->kyc->sendAadhaarOtp($aadhaarNumber);
-
-    //         Log::info('[Step3-Aadhaar] sendAadhaarOtp raw response', [
-    //             'user_id' => $user->id,
-    //             'success' => $result['success'] ?? false,
-    //             'status'  => $result['status'] ?? null,
-    //             'data'    => $result['data'] ?? null,
-    //         ]);
-
-    //         if (!$result['success']) {
-    //             Log::error('[Step3-Aadhaar] OTP send failed', [
-    //                 'user_id' => $user->id,
-    //                 'message' => $result['data']['message'] ?? null,
-    //                 'data'    => $result['data'] ?? null,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => $result['data']['message'] ?? 'Failed to send Aadhaar OTP.',
-    //                 'errors'  => $result['data'] ?? null,
-    //             ], 422);
-    //         }
-
-    //         $referenceId = $result['data']['data']['reference_id'] ?? null;
-
-    //         Log::info('[Step3-Aadhaar] OTP sent, reference_id extracted', [
-    //             'user_id'      => $user->id,
-    //             'reference_id' => $referenceId,
-    //         ]);
-
-    //         DistributorProfile::updateOrCreate(
-    //             ['user_id' => $user->id],
-    //             [
-    //                 'encrypted_aadhaar' => encrypt($aadhaarNumber),
-    //                 'aadhaar_consent'   => $request->aadhaar_consent,
-    //                 'kyc_status'        => 'pending',
-    //             ]
-    //         );
-
-    //         Log::info('[Step3-Aadhaar] Profile staged for OTP verify', [
-    //             'user_id' => $user->id,
-    //         ]);
-
-    //         return response()->json([
-    //             'status'       => true,
-    //             'message'      => 'Aadhaar OTP sent successfully. Please verify.',
-    //             'step'         => 3,
-    //             'reference_id' => $referenceId,
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('[Step3-Aadhaar] Exception', [
-    //             'message' => $e->getMessage(),
-    //             'line'    => $e->getLine(),
-    //             'file'    => $e->getFile(),
-    //             'trace'   => $e->getTraceAsString(),
-    //         ]);
-
-    //         return response()->json([
-    //             'status'  => false,
-    //             'message' => $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
-
     public function distributorStep3Aadhaar(Request $request)
     {
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|string|min:10|max:15',
-                'action' => 'required|in:initiate,verify',
-                'aadhaar_consent' => 'required_if:action,initiate|nullable|in:1',
-                'session_id' => 'required_if:action,verify|nullable|uuid',
+                'phone'             => 'required|min:10|max:15',
+                'encrypted_aadhaar' => 'required|string|size:12',
+                'aadhaar_consent'   => 'required|in:0,1',
+                'reference_id'      => 'nullable|string',
+                'otp'               => 'nullable|digits:6',
             ]);
 
             if ($validator->fails()) {
+                Log::warning('[Step3-Aadhaar] Validation failed', [
+                    'errors' => $validator->errors()->toArray(),
+                    'phone'  => $request->phone,
+                ]);
+
                 return response()->json([
                     'status' => false,
                     'errors' => $validator->errors(),
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)
-                ->where('account_type', 'distributor')
-                ->where('is_registered', 0)
-                ->first();
+            $user = User::where('phone', $request->phone)->first();
 
             if (!$user) {
+                Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
+
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Distributor not found.',
+                    'status'  => false,
+                    'message' => 'User not found.',
                 ], 422);
             }
 
-            if (
-                !$user->phone_verified ||
-                !$user->email_verified_at
-            ) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please verify your phone and email first.',
-                ], 422);
-            }
+            $aadhaarNumber = $request->encrypted_aadhaar;
 
-            if ((int) $user->registration_step < 2) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete previous registration steps.',
-                ], 422);
-            }
-
-            $cacheKey = 'digilocker_aadhaar_session_' . $user->id;
+            Log::info('[Step3-Aadhaar] Request started', [
+                'user_id'        => $user->id,
+                'phone'          => $request->phone,
+                'aadhaar_masked' => substr($aadhaarNumber, 0, 4) . '********' . substr($aadhaarNumber, -2),
+                'action'         => ($request->filled('reference_id') && $request->filled('otp'))
+                    ? 'verify_otp'
+                    : 'send_otp',
+            ]);
 
             /*
-            |--------------------------------------------------------------------------
-            | Prevent concurrent verification requests
-            |--------------------------------------------------------------------------
-            */
+        |--------------------------------------------------------------------------
+        | CASE 1: verify OTP
+        |--------------------------------------------------------------------------
+        */
+            if ($request->filled('reference_id') && $request->filled('otp')) {
 
-            $lock = Cache::lock(
-                'digilocker_aadhaar_lock_' . $user->id,
-                180
-            );
+                Log::info('[Step3-Aadhaar] Calling verifyAadhaarOtp', [
+                    'user_id'      => $user->id,
+                    'reference_id' => $request->reference_id,
+                    'otp_masked'   => substr($request->otp, 0, 2) . '****',
+                ]);
 
-            if (!$lock->get()) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Verification is already in progress.',
-                ], 429);
-            }
+                $result = $this->kyc->verifyAadhaarOtp(
+                    $request->reference_id,
+                    $request->otp
+                );
 
-            try {
+                Log::info('[Step3-Aadhaar] verifyAadhaarOtp raw response', [
+                    'user_id' => $user->id,
+                    'success' => $result['success'] ?? false,
+                    'status'  => $result['status'] ?? null,
+                    'data'    => $result['data'] ?? null,
+                ]);
+
+                if (!$result['success']) {
+                    Log::error('[Step3-Aadhaar] OTP verify failed', [
+                        'user_id' => $user->id,
+                        'message' => $result['data']['message'] ?? null,
+                        'data'    => $result['data'] ?? null,
+                    ]);
+
+                    return response()->json([
+                        'status'  => false,
+                        'message' => $result['data']['message'] ?? 'Aadhaar OTP verification failed.',
+                        'errors'  => $result['data'] ?? null,
+                    ], 422);
+                }
+
+                $aadhaarData = $result['data']['data'] ?? [];
+
+                Log::info('[Step3-Aadhaar] Extracted aadhaarData', [
+                    'user_id'       => $user->id,
+                    'aadhaar_data'  => $aadhaarData,
+                    'verified_name' => $aadhaarData['name'] ?? null,
+                ]);
+
+                // Save to DB
+                $distributorProfile = DistributorProfile::updateOrCreate(
+                    ['user_id' => $user->id],
+                    [
+                        'encrypted_aadhaar'   => encrypt($aadhaarNumber),
+                        'aadhaar_consent'     => $request->aadhaar_consent,
+                        'aadhaar_verified'    => 1,
+                        'aadhaar_verified_at' => now(),
+                        'kyc_status'          => 'pending',
+                    ]
+                );
+
+                // $user->update([
+                //     'registration_step' => max($user->registration_step ?? 0, 3),
+                //     'aadhaar_last4'     => substr($aadhaarNumber, -4),
+                // ]);
+
+                $user->update([
+                    'registration_step'    => max($user->registration_step ?? 0, 3),
+                    'aadhaar_last4'        => substr($aadhaarNumber, -4),
+                    'complete_aadhar_card' => $request->encrypted_aadhaar,
+                ]);
+
+                // Confirm what was saved
+                $distributorProfile->refresh();
                 $user->refresh();
 
-                if (
-                    (int) $user->is_registered === 1 ||
-                    $user->account_type !== 'distributor' ||
-                    (string) $user->phone !== (string) $request->phone ||
-                    !$user->phone_verified ||
-                    !$user->email_verified_at ||
-                    (int) $user->registration_step < 2
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Registration session is no longer valid.',
-                    ], 403);
-                }
-
-                $distributorProfile = DistributorProfile::where(
-                    'user_id',
-                    $user->id
-                )->first();
-
-                /*
-                |--------------------------------------------------------------------------
-                | Already verified
-                |--------------------------------------------------------------------------
-                */
-
-                if (
-                    $distributorProfile &&
-                    (int) $distributorProfile->aadhaar_verified === 1
-                ) {
-                    return response()->json([
-                        'status' => true,
-                        'message' => 'Aadhaar already verified.',
-                        'step' => 3,
-                        'next_step' => 4,
-                        'aadhaar_verified' => true,
-                        'aadhaar_last4' => $user->aadhaar_last4
-                            ? '****' . $user->aadhaar_last4
-                            : null,
-                    ]);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | CASE 1: Initiate DigiLocker session
-                |--------------------------------------------------------------------------
-                */
-
-                if ($request->action === 'initiate') {
-
-                    $result = $this->kyc
-                        ->initiateDigiLockerSession();
-
-                    if (!($result['success'] ?? false)) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => $result['message']
-                                ?? 'Unable to initiate DigiLocker session.',
-                        ], 422);
-                    }
-
-                    $sessionId = data_get(
-                        $result,
-                        'data.data.session_id'
-                    );
-
-                    $authorizationUrl = data_get(
-                        $result,
-                        'data.data.authorization_url'
-                    );
-
-                    if (
-                        empty($sessionId) ||
-                        empty($authorizationUrl)
-                    ) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => 'Invalid DigiLocker session response.',
-                        ], 502);
-                    }
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Bind DigiLocker session to registration user
-                    |--------------------------------------------------------------------------
-                    */
-
-                    Cache::put(
-                        $cacheKey,
-                        [
-                            'session_id' => $sessionId,
-                            'user_id' => $user->id,
-                            'aadhaar_consent' => 1,
-                            'created_at' => now()->timestamp,
-                        ],
-                        now()->addHour()
-                    );
-
-                    Log::info('[Step3-DigiLocker] Session initiated', [
-                        'user_id' => $user->id,
-                    ]);
-
-                    return response()->json([
-                        'status' => true,
-                        'message' => 'DigiLocker session initiated successfully.',
-                        'step' => 3,
-                        'aadhaar_verified' => false,
-                        'session_id' => $sessionId,
-                        'authorization_url' => $authorizationUrl,
-                    ]);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | CASE 2: Verify DigiLocker session
-                |--------------------------------------------------------------------------
-                */
-
-                $sessionId = $request->session_id;
-
-                $cachedSession = Cache::get($cacheKey);
-
-                if (
-                    !is_array($cachedSession) ||
-                    (string) ($cachedSession['user_id'] ?? '')
-                    !== (string) $user->id ||
-                    !hash_equals(
-                        (string) ($cachedSession['session_id'] ?? ''),
-                        $sessionId
-                    )
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Invalid or expired DigiLocker session. Please initiate again.',
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Download Aadhaar XML
-                |--------------------------------------------------------------------------
-                | Service internally checks:
-                | 1. Session status succeeded
-                | 2. Aadhaar consent
-                | 3. UIDAI issuer
-                | 4. Trusted signed URL
-                |--------------------------------------------------------------------------
-                */
-
-                $result = $this->kyc
-                    ->downloadDigiLockerAadhaarXml($sessionId);
-
-                if (!($result['success'] ?? false)) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => $result['message']
-                            ?? 'Aadhaar verification is not completed.',
-                        'session_status' => $result['session_status']
-                            ?? null,
-                        'aadhaar_verified' => false,
-                    ], 422);
-                }
-
-                $xmlContent = $result['xml'] ?? null;
-
-                if (
-                    !is_string($xmlContent) ||
-                    empty($xmlContent) ||
-                    strlen($xmlContent) > 2 * 1024 * 1024 ||
-                    preg_match('/<!DOCTYPE|<!ENTITY/i', $xmlContent)
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Invalid Aadhaar XML document.',
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Parse Aadhaar XML securely
-                |--------------------------------------------------------------------------
-                */
-
-                $previousXmlSetting = libxml_use_internal_errors(true);
-
-                try {
-                    $xml = simplexml_load_string(
-                        $xmlContent,
-                        \SimpleXMLElement::class,
-                        LIBXML_NONET
-                    );
-                } finally {
-                    libxml_clear_errors();
-
-                    libxml_use_internal_errors(
-                        $previousXmlSetting
-                    );
-                }
-
-                if ($xml === false) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Unable to parse Aadhaar XML.',
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Extract UIDAI Aadhaar identity details
-                |--------------------------------------------------------------------------
-                | Supports the expected UIDAI XML structures:
-                | CertificateData/KycRes/UidData/Poi
-                | OfflinePaperlessKyc/UidData/Poi
-                |--------------------------------------------------------------------------
-                */
-
-                $uidNodes = $xml->xpath(
-                    '//*[local-name()="UidData"]'
-                );
-
-                $poiNodes = $xml->xpath(
-                    '//*[local-name()="UidData"]/*[local-name()="Poi"]'
-                );
-
-                if (
-                    count($uidNodes ?: []) !== 1 ||
-                    count($poiNodes ?: []) !== 1
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Unsupported Aadhaar XML structure. Please contact support.',
-                    ], 422);
-                }
-
-                $uidNode = $uidNodes[0];
-                $poiNode = $poiNodes[0];
-
-                $verifiedName = trim(
-                    (string) ($poiNode['name'] ?? '')
-                );
-
-                $verifiedDob = trim(
-                    (string) ($poiNode['dob'] ?? '')
-                );
-
-                $aadhaarValue = trim(
-                    (string) ($uidNode['uid'] ?? '')
-                );
-
-                if (
-                    empty($verifiedName) ||
-                    empty($verifiedDob) ||
-                    empty($aadhaarValue)
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Required Aadhaar identity details are missing.',
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Validate name against registration details
-                |--------------------------------------------------------------------------
-                */
-
-                $normalizeName = static function ($name) {
-                    $name = preg_replace(
-                        '/\s+/u',
-                        ' ',
-                        trim((string) $name)
-                    );
-
-                    return mb_strtolower($name, 'UTF-8');
-                };
-
-                if (
-                    $normalizeName($verifiedName) !==
-                    $normalizeName($user->full_name)
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Name does not match Aadhaar records. Please check your personal details.',
-                        'aadhaar_verified' => false,
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Validate date of birth
-                |--------------------------------------------------------------------------
-                */
-
-                $aadhaarDob = null;
-
-                foreach (
-                    [
-                        'd-m-Y',
-                        'd/m/Y',
-                        'Y-m-d',
-                    ] as $format
-                ) {
-                    try {
-                        $parsedDob = Carbon::createFromFormat(
-                            '!' . $format,
-                            $verifiedDob
-                        );
-
-                        if (
-                            $parsedDob &&
-                            $parsedDob->format($format) === $verifiedDob
-                        ) {
-                            $aadhaarDob = $parsedDob->format('Y-m-d');
-                            break;
-                        }
-                    } catch (\Throwable $e) {
-                        // Try the next supported date format.
-                    }
-                }
-
-                if (
-                    !$aadhaarDob ||
-                    empty($user->date_of_birth) ||
-                    $aadhaarDob !== Carbon::parse(
-                        $user->date_of_birth
-                    )->format('Y-m-d')
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Date of birth does not match Aadhaar records.',
-                        'aadhaar_verified' => false,
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Extract Aadhaar last four digits
-                |--------------------------------------------------------------------------
-                */
-
-                $aadhaarValue = preg_replace(
-                    '/[\s-]+/',
-                    '',
-                    $aadhaarValue
-                );
-
-                if (!preg_match(
-                    '/^(?:[0-9]{12}|[xX*]{8}[0-9]{4})$/',
-                    $aadhaarValue
-                )) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Invalid Aadhaar identifier in document.',
-                    ], 422);
-                }
-
-                $aadhaarLast4 = substr($aadhaarValue, -4);
-
-                /*
-                |--------------------------------------------------------------------------
-                | Document authenticity validation gate
-                |--------------------------------------------------------------------------
-                | Do not mark Aadhaar verified until the UIDAI document
-                | authenticity has been validated.
-                |--------------------------------------------------------------------------
-                */
-
-                if (!method_exists(
-                    $this->kyc,
-                    'validateAadhaarXmlSignature'
-                )) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Aadhaar document received. Document authenticity validation is pending.',
-                        'aadhaar_verified' => false,
-                    ], 503);
-                }
-
-                if (
-                    $this->kyc->validateAadhaarXmlSignature(
-                        $xmlContent
-                    ) !== true
-                ) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Aadhaar document authenticity validation failed.',
-                        'aadhaar_verified' => false,
-                    ], 422);
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Save verified Aadhaar details
-                |--------------------------------------------------------------------------
-                */
-
-                DB::transaction(function () use (
-                    $user,
-                    $aadhaarLast4,
-                    $request
-                ) {
-                    $lockedUser = User::whereKey($user->id)
-                        ->lockForUpdate()
-                        ->firstOrFail();
-
-                    if (
-                        (int) $lockedUser->is_registered === 1 ||
-                        $lockedUser->account_type !== 'distributor' ||
-                        (string) $lockedUser->phone !== (string) $request->phone ||
-                        !$lockedUser->phone_verified ||
-                        !$lockedUser->email_verified_at ||
-                        (int) $lockedUser->registration_step < 2 ||
-                        $lockedUser->full_name !== $user->full_name ||
-                        (string) $lockedUser->date_of_birth
-                        !== (string) $user->date_of_birth
-                    ) {
-                        throw new \RuntimeException(
-                            'Registration details changed during verification.'
-                        );
-                    }
-
-                    DistributorProfile::updateOrCreate(
-                        ['user_id' => $lockedUser->id],
-                        [
-                            'encrypted_aadhaar' => encrypt(
-                                'XXXXXXXX' . $aadhaarLast4
-                            ),
-                            'aadhaar_consent' => 1,
-                            'aadhaar_verified' => 1,
-                            'aadhaar_verified_at' => now(),
-                            'kyc_status' => 'pending',
-                        ]
-                    );
-
-                    $lockedUser->update([
-                        'registration_step' => max(
-                            (int) $lockedUser->registration_step,
-                            3
-                        ),
-                        'aadhaar_last4' => $aadhaarLast4,
-                    ]);
-                });
-
-                Cache::forget($cacheKey);
-
-                Log::info('[Step3-DigiLocker] Aadhaar verified', [
+                Log::info('[Step3-Aadhaar] Saved to DB', [
                     'user_id' => $user->id,
+                    'distributor_profile' => [
+                        'id'                  => $distributorProfile->id,
+                        'aadhaar_verified'    => $distributorProfile->aadhaar_verified,
+                        'aadhaar_verified_at' => $distributorProfile->aadhaar_verified_at,
+                        'kyc_status'          => $distributorProfile->kyc_status,
+                    ],
+                    'user' => [
+                        'registration_step' => $user->registration_step,
+                        'aadhaar_last4'     => $user->aadhaar_last4,
+                    ],
                 ]);
 
                 return response()->json([
-                    'status' => true,
-                    'message' => 'Aadhaar verified successfully.',
-                    'step' => 3,
-                    'next_step' => 4,
+                    'status'           => true,
+                    'message'          => 'Aadhaar verified successfully.',
+                    'step'             => 3,
+                    'next_step'        => 4,
                     'aadhaar_verified' => true,
-                    'aadhaar_last4' => '****' . $aadhaarLast4,
-                    'verified_name' => $verifiedName,
+                    'aadhaar_last4'    => '****' . substr($aadhaarNumber, -4),
+                    'verified_name'    => $aadhaarData['name'] ?? null,
                 ]);
-            } finally {
-                $lock->release();
             }
-        } catch (\Throwable $e) {
-            Log::error('[Step3-DigiLocker] Verification failed', [
-                'exception' => get_class($e),
-                'line' => $e->getLine(),
+
+            /*
+        |--------------------------------------------------------------------------
+        | CASE 2: send OTP
+        |--------------------------------------------------------------------------
+        */
+            Log::info('[Step3-Aadhaar] Calling sendAadhaarOtp', [
+                'user_id' => $user->id,
+            ]);
+
+            $result = $this->kyc->sendAadhaarOtp($aadhaarNumber);
+
+            Log::info('[Step3-Aadhaar] sendAadhaarOtp raw response', [
+                'user_id' => $user->id,
+                'success' => $result['success'] ?? false,
+                'status'  => $result['status'] ?? null,
+                'data'    => $result['data'] ?? null,
+            ]);
+
+            if (!$result['success']) {
+                Log::error('[Step3-Aadhaar] OTP send failed', [
+                    'user_id' => $user->id,
+                    'message' => $result['data']['message'] ?? null,
+                    'data'    => $result['data'] ?? null,
+                ]);
+
+                return response()->json([
+                    'status'  => false,
+                    'message' => $result['data']['message'] ?? 'Failed to send Aadhaar OTP.',
+                    'errors'  => $result['data'] ?? null,
+                ], 422);
+            }
+
+            $referenceId = $result['data']['data']['reference_id'] ?? null;
+
+            Log::info('[Step3-Aadhaar] OTP sent, reference_id extracted', [
+                'user_id'      => $user->id,
+                'reference_id' => $referenceId,
+            ]);
+
+            DistributorProfile::updateOrCreate(
+                ['user_id' => $user->id],
+                [
+                    'encrypted_aadhaar' => encrypt($aadhaarNumber),
+                    'aadhaar_consent'   => $request->aadhaar_consent,
+                    'kyc_status'        => 'pending',
+                ]
+            );
+
+            Log::info('[Step3-Aadhaar] Profile staged for OTP verify', [
+                'user_id' => $user->id,
             ]);
 
             return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong during Aadhaar verification. Please try again.',
+                'status'       => true,
+                'message'      => 'Aadhaar OTP sent successfully. Please verify.',
+                'step'         => 3,
+                'reference_id' => $referenceId,
+            ]);
+        } catch (\Exception $e) {
+            Log::error('[Step3-Aadhaar] Exception', [
+                'message' => $e->getMessage(),
+                'line'    => $e->getLine(),
+                'file'    => $e->getFile(),
+                'trace'   => $e->getTraceAsString(),
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => $e->getMessage(),
             ], 500);
         }
     }
+
+    // public function distributorStep3Aadhaar(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|string|min:10|max:15',
+    //             'action' => 'required|in:initiate,verify',
+    //             'aadhaar_consent' => 'required_if:action,initiate|nullable|in:1',
+    //             'session_id' => 'required_if:action,verify|nullable|uuid',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors(),
+    //             ], 422);
+    //         }
+
+    //         $user = User::where('phone', $request->phone)
+    //             ->where('account_type', 'distributor')
+    //             ->where('is_registered', 0)
+    //             ->first();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Distributor not found.',
+    //             ], 422);
+    //         }
+
+    //         if (
+    //             !$user->phone_verified ||
+    //             !$user->email_verified_at
+    //         ) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please verify your phone and email first.',
+    //             ], 422);
+    //         }
+
+    //         if ((int) $user->registration_step < 2) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete previous registration steps.',
+    //             ], 422);
+    //         }
+
+    //         $cacheKey = 'digilocker_aadhaar_session_' . $user->id;
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Prevent concurrent verification requests
+    //         |--------------------------------------------------------------------------
+    //         */
+
+    //         $lock = Cache::lock(
+    //             'digilocker_aadhaar_lock_' . $user->id,
+    //             180
+    //         );
+
+    //         if (!$lock->get()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Verification is already in progress.',
+    //             ], 429);
+    //         }
+
+    //         try {
+    //             $user->refresh();
+
+    //             if (
+    //                 (int) $user->is_registered === 1 ||
+    //                 $user->account_type !== 'distributor' ||
+    //                 (string) $user->phone !== (string) $request->phone ||
+    //                 !$user->phone_verified ||
+    //                 !$user->email_verified_at ||
+    //                 (int) $user->registration_step < 2
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Registration session is no longer valid.',
+    //                 ], 403);
+    //             }
+
+    //             $distributorProfile = DistributorProfile::where(
+    //                 'user_id',
+    //                 $user->id
+    //             )->first();
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Already verified
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             if (
+    //                 $distributorProfile &&
+    //                 (int) $distributorProfile->aadhaar_verified === 1
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => true,
+    //                     'message' => 'Aadhaar already verified.',
+    //                     'step' => 3,
+    //                     'next_step' => 4,
+    //                     'aadhaar_verified' => true,
+    //                     'aadhaar_last4' => $user->aadhaar_last4
+    //                         ? '****' . $user->aadhaar_last4
+    //                         : null,
+    //                 ]);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | CASE 1: Initiate DigiLocker session
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             if ($request->action === 'initiate') {
+
+    //                 $result = $this->kyc
+    //                     ->initiateDigiLockerSession();
+
+    //                 if (!($result['success'] ?? false)) {
+    //                     return response()->json([
+    //                         'status' => false,
+    //                         'message' => $result['message']
+    //                             ?? 'Unable to initiate DigiLocker session.',
+    //                     ], 422);
+    //                 }
+
+    //                 $sessionId = data_get(
+    //                     $result,
+    //                     'data.data.session_id'
+    //                 );
+
+    //                 $authorizationUrl = data_get(
+    //                     $result,
+    //                     'data.data.authorization_url'
+    //                 );
+
+    //                 if (
+    //                     empty($sessionId) ||
+    //                     empty($authorizationUrl)
+    //                 ) {
+    //                     return response()->json([
+    //                         'status' => false,
+    //                         'message' => 'Invalid DigiLocker session response.',
+    //                     ], 502);
+    //                 }
+
+    //                 /*
+    //                 |--------------------------------------------------------------------------
+    //                 | Bind DigiLocker session to registration user
+    //                 |--------------------------------------------------------------------------
+    //                 */
+
+    //                 Cache::put(
+    //                     $cacheKey,
+    //                     [
+    //                         'session_id' => $sessionId,
+    //                         'user_id' => $user->id,
+    //                         'aadhaar_consent' => 1,
+    //                         'created_at' => now()->timestamp,
+    //                     ],
+    //                     now()->addHour()
+    //                 );
+
+    //                 Log::info('[Step3-DigiLocker] Session initiated', [
+    //                     'user_id' => $user->id,
+    //                 ]);
+
+    //                 return response()->json([
+    //                     'status' => true,
+    //                     'message' => 'DigiLocker session initiated successfully.',
+    //                     'step' => 3,
+    //                     'aadhaar_verified' => false,
+    //                     'session_id' => $sessionId,
+    //                     'authorization_url' => $authorizationUrl,
+    //                 ]);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | CASE 2: Verify DigiLocker session
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $sessionId = $request->session_id;
+
+    //             $cachedSession = Cache::get($cacheKey);
+
+    //             if (
+    //                 !is_array($cachedSession) ||
+    //                 (string) ($cachedSession['user_id'] ?? '')
+    //                 !== (string) $user->id ||
+    //                 !hash_equals(
+    //                     (string) ($cachedSession['session_id'] ?? ''),
+    //                     $sessionId
+    //                 )
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Invalid or expired DigiLocker session. Please initiate again.',
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Download Aadhaar XML
+    //             |--------------------------------------------------------------------------
+    //             | Service internally checks:
+    //             | 1. Session status succeeded
+    //             | 2. Aadhaar consent
+    //             | 3. UIDAI issuer
+    //             | 4. Trusted signed URL
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $result = $this->kyc
+    //                 ->downloadDigiLockerAadhaarXml($sessionId);
+
+    //             if (!($result['success'] ?? false)) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => $result['message']
+    //                         ?? 'Aadhaar verification is not completed.',
+    //                     'session_status' => $result['session_status']
+    //                         ?? null,
+    //                     'aadhaar_verified' => false,
+    //                 ], 422);
+    //             }
+
+    //             $xmlContent = $result['xml'] ?? null;
+
+    //             if (
+    //                 !is_string($xmlContent) ||
+    //                 empty($xmlContent) ||
+    //                 strlen($xmlContent) > 2 * 1024 * 1024 ||
+    //                 preg_match('/<!DOCTYPE|<!ENTITY/i', $xmlContent)
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Invalid Aadhaar XML document.',
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Parse Aadhaar XML securely
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $previousXmlSetting = libxml_use_internal_errors(true);
+
+    //             try {
+    //                 $xml = simplexml_load_string(
+    //                     $xmlContent,
+    //                     \SimpleXMLElement::class,
+    //                     LIBXML_NONET
+    //                 );
+    //             } finally {
+    //                 libxml_clear_errors();
+
+    //                 libxml_use_internal_errors(
+    //                     $previousXmlSetting
+    //                 );
+    //             }
+
+    //             if ($xml === false) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Unable to parse Aadhaar XML.',
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Extract UIDAI Aadhaar identity details
+    //             |--------------------------------------------------------------------------
+    //             | Supports the expected UIDAI XML structures:
+    //             | CertificateData/KycRes/UidData/Poi
+    //             | OfflinePaperlessKyc/UidData/Poi
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $uidNodes = $xml->xpath(
+    //                 '//*[local-name()="UidData"]'
+    //             );
+
+    //             $poiNodes = $xml->xpath(
+    //                 '//*[local-name()="UidData"]/*[local-name()="Poi"]'
+    //             );
+
+    //             if (
+    //                 count($uidNodes ?: []) !== 1 ||
+    //                 count($poiNodes ?: []) !== 1
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Unsupported Aadhaar XML structure. Please contact support.',
+    //                 ], 422);
+    //             }
+
+    //             $uidNode = $uidNodes[0];
+    //             $poiNode = $poiNodes[0];
+
+    //             $verifiedName = trim(
+    //                 (string) ($poiNode['name'] ?? '')
+    //             );
+
+    //             $verifiedDob = trim(
+    //                 (string) ($poiNode['dob'] ?? '')
+    //             );
+
+    //             $aadhaarValue = trim(
+    //                 (string) ($uidNode['uid'] ?? '')
+    //             );
+
+    //             if (
+    //                 empty($verifiedName) ||
+    //                 empty($verifiedDob) ||
+    //                 empty($aadhaarValue)
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Required Aadhaar identity details are missing.',
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Validate name against registration details
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $normalizeName = static function ($name) {
+    //                 $name = preg_replace(
+    //                     '/\s+/u',
+    //                     ' ',
+    //                     trim((string) $name)
+    //                 );
+
+    //                 return mb_strtolower($name, 'UTF-8');
+    //             };
+
+    //             if (
+    //                 $normalizeName($verifiedName) !==
+    //                 $normalizeName($user->full_name)
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Name does not match Aadhaar records. Please check your personal details.',
+    //                     'aadhaar_verified' => false,
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Validate date of birth
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $aadhaarDob = null;
+
+    //             foreach (
+    //                 [
+    //                     'd-m-Y',
+    //                     'd/m/Y',
+    //                     'Y-m-d',
+    //                 ] as $format
+    //             ) {
+    //                 try {
+    //                     $parsedDob = Carbon::createFromFormat(
+    //                         '!' . $format,
+    //                         $verifiedDob
+    //                     );
+
+    //                     if (
+    //                         $parsedDob &&
+    //                         $parsedDob->format($format) === $verifiedDob
+    //                     ) {
+    //                         $aadhaarDob = $parsedDob->format('Y-m-d');
+    //                         break;
+    //                     }
+    //                 } catch (\Throwable $e) {
+    //                     // Try the next supported date format.
+    //                 }
+    //             }
+
+    //             if (
+    //                 !$aadhaarDob ||
+    //                 empty($user->date_of_birth) ||
+    //                 $aadhaarDob !== Carbon::parse(
+    //                     $user->date_of_birth
+    //                 )->format('Y-m-d')
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Date of birth does not match Aadhaar records.',
+    //                     'aadhaar_verified' => false,
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Extract Aadhaar last four digits
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             $aadhaarValue = preg_replace(
+    //                 '/[\s-]+/',
+    //                 '',
+    //                 $aadhaarValue
+    //             );
+
+    //             if (!preg_match(
+    //                 '/^(?:[0-9]{12}|[xX*]{8}[0-9]{4})$/',
+    //                 $aadhaarValue
+    //             )) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Invalid Aadhaar identifier in document.',
+    //                 ], 422);
+    //             }
+
+    //             $aadhaarLast4 = substr($aadhaarValue, -4);
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Document authenticity validation gate
+    //             |--------------------------------------------------------------------------
+    //             | Do not mark Aadhaar verified until the UIDAI document
+    //             | authenticity has been validated.
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             if (!method_exists(
+    //                 $this->kyc,
+    //                 'validateAadhaarXmlSignature'
+    //             )) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Aadhaar document received. Document authenticity validation is pending.',
+    //                     'aadhaar_verified' => false,
+    //                 ], 503);
+    //             }
+
+    //             if (
+    //                 $this->kyc->validateAadhaarXmlSignature(
+    //                     $xmlContent
+    //                 ) !== true
+    //             ) {
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Aadhaar document authenticity validation failed.',
+    //                     'aadhaar_verified' => false,
+    //                 ], 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Save verified Aadhaar details
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             DB::transaction(function () use (
+    //                 $user,
+    //                 $aadhaarLast4,
+    //                 $request
+    //             ) {
+    //                 $lockedUser = User::whereKey($user->id)
+    //                     ->lockForUpdate()
+    //                     ->firstOrFail();
+
+    //                 if (
+    //                     (int) $lockedUser->is_registered === 1 ||
+    //                     $lockedUser->account_type !== 'distributor' ||
+    //                     (string) $lockedUser->phone !== (string) $request->phone ||
+    //                     !$lockedUser->phone_verified ||
+    //                     !$lockedUser->email_verified_at ||
+    //                     (int) $lockedUser->registration_step < 2 ||
+    //                     $lockedUser->full_name !== $user->full_name ||
+    //                     (string) $lockedUser->date_of_birth
+    //                     !== (string) $user->date_of_birth
+    //                 ) {
+    //                     throw new \RuntimeException(
+    //                         'Registration details changed during verification.'
+    //                     );
+    //                 }
+
+    //                 DistributorProfile::updateOrCreate(
+    //                     ['user_id' => $lockedUser->id],
+    //                     [
+    //                         'encrypted_aadhaar' => encrypt(
+    //                             'XXXXXXXX' . $aadhaarLast4
+    //                         ),
+    //                         'aadhaar_consent' => 1,
+    //                         'aadhaar_verified' => 1,
+    //                         'aadhaar_verified_at' => now(),
+    //                         'kyc_status' => 'pending',
+    //                     ]
+    //                 );
+
+    //                 $lockedUser->update([
+    //                     'registration_step' => max(
+    //                         (int) $lockedUser->registration_step,
+    //                         3
+    //                     ),
+    //                     'aadhaar_last4' => $aadhaarLast4,
+    //                 ]);
+    //             });
+
+    //             Cache::forget($cacheKey);
+
+    //             Log::info('[Step3-DigiLocker] Aadhaar verified', [
+    //                 'user_id' => $user->id,
+    //             ]);
+
+    //             return response()->json([
+    //                 'status' => true,
+    //                 'message' => 'Aadhaar verified successfully.',
+    //                 'step' => 3,
+    //                 'next_step' => 4,
+    //                 'aadhaar_verified' => true,
+    //                 'aadhaar_last4' => '****' . $aadhaarLast4,
+    //                 'verified_name' => $verifiedName,
+    //             ]);
+    //         } finally {
+    //             $lock->release();
+    //         }
+    //     } catch (\Throwable $e) {
+    //         Log::error('[Step3-DigiLocker] Verification failed', [
+    //             'exception' => get_class($e),
+    //             'line' => $e->getLine(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Something went wrong during Aadhaar verification. Please try again.',
+    //         ], 500);
+    //     }
+    // }
 
 
     /**
