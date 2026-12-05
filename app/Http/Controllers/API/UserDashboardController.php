@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use App\Sdks\Partner\IgniteClient;
+use Laravel\Sanctum\PersonalAccessToken;
 use App\Sdks\Partner\ResultCode;
 use Illuminate\Support\Facades\Http;
 
@@ -2547,5 +2548,83 @@ class UserDashboardController extends Controller
                 ],
             ]
         ]);
+    }
+
+    public function checkAccount(Request $request)
+    {
+        // Check Customer Cookie
+        $customer = $this->getAuthenticatedUser(
+            $request->cookie('ik_customer_token'),
+            'customer'
+        );
+
+        // Check Distributor Cookie
+        $distributor = $this->getAuthenticatedUser(
+            $request->cookie('ik_distributor_token'),
+            'distributor'
+        );
+
+        return response()->json([
+            'success' => true,
+
+            'customer_login' => $customer !== null,
+            'distributor_login' => $distributor !== null,
+
+            'customer_full_name' => $customer
+                ? $this->getFullName($customer)
+                : null,
+
+            'distributor_full_name' => $distributor
+                ? $this->getFullName($distributor)
+                : null,
+        ]);
+    }
+
+    private function getAuthenticatedUser(
+        ?string $plainToken,
+        string $accountType
+    ) {
+        if (!$plainToken) {
+            return null;
+        }
+
+        $accessToken = PersonalAccessToken::findToken($plainToken);
+
+        if (!$accessToken) {
+            return null;
+        }
+
+        // Check token expiry
+        if (
+            $accessToken->expires_at &&
+            $accessToken->expires_at->isPast()
+        ) {
+            return null;
+        }
+
+        $user = $accessToken->tokenable;
+
+        // Ensure correct account type
+        if (
+            !$user ||
+            !($user instanceof User) ||
+            $user->account_type !== $accountType
+        ) {
+            return null;
+        }
+
+        return $user;
+    }
+
+    private function getFullName($user): string
+    {
+        if (!empty($user->full_name)) {
+            return $user->full_name;
+        }
+
+        return trim(
+            ($user->first_name ?? '') . ' ' .
+                ($user->last_name ?? '')
+        );
     }
 }
