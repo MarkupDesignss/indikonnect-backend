@@ -177,6 +177,13 @@ class GenealogyController extends Controller
         //  ADD THIS LINE — TC label add karo
         $rows = $this->addTcLabels($rows);
 
+        $rows = $this->addTreeExpansionTokens(
+            $rows,
+            $user,
+            $mainBaId,
+            0
+        );
+
         $root = collect($rows)->firstWhere('level', 0);
 
         if ($root) {
@@ -2021,4 +2028,316 @@ class GenealogyController extends Controller
 
         return $result;
     }
+
+    private function addTreeExpansionTokens(
+    array $rows,
+    User $user,
+    string $mainBaId,
+    int $baseLevel = 0
+): array {
+
+    foreach ($rows as &$row) {
+
+        $baId = $row['ba_id'] ?? null;
+
+        $level = (int) ($row['level'] ?? 0);
+
+        $row['global_level'] = $baseLevel + $level;
+
+        $row['display_ba_id'] = $baId
+            ? preg_replace('/(?:-\d{3,})+$/', '', $baId)
+            : null;
+
+        $row['can_expand'] = !empty($baId) && (
+            !empty($row['far_left_id']) ||
+            !empty($row['far_right_id'])
+        );
+
+        $row['expansion_token'] = null;
+
+        if (!$row['can_expand']) {
+            continue;
+        }
+
+        $token = \Illuminate\Support\Str::random(64);
+
+        Cache::put(
+            'genealogy_expand:' . hash('sha256', $token),
+            [
+                'user_id' => $user->id,
+                'main_ba_id' => $mainBaId,
+                'ba_id' => $baId,
+                'member_id' => $row['member_id'] ?? null,
+                'global_level' => $row['global_level'],
+            ],
+            now()->addMinutes(30)
+        );
+
+        $row['expansion_token'] = $token;
+    }
+
+    unset($row);
+
+    return $rows;
+}
+
+public function expandTree(Request $request)
+{
+    try {
+
+        $user = Auth::user();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        if (empty($user->distributor_id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not registered on Ignite yet.',
+            ], 422);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate Request
+        |--------------------------------------------------------------------------
+        */
+
+        $validator = Validator::make($request->all(), [
+            'ba_id' => 'required|string|max:100',
+            'depth' => 'nullable|integer|min:1|max:5',
+            'expansion_token' => 'required|string|size:64',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $mainBaId = $this->normalizeMainBaId(
+            $user->distributor_id
+        );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Preserve Selected Tracking Centre
+        |--------------------------------------------------------------------------
+        */
+
+        $selectedBaId = strtoupper(
+            trim($request->ba_id)
+        );
+
+        $depth = (int) ($request->depth ?? 5);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Verify Expansion Access
+        |--------------------------------------------------------------------------
+        */
+
+        $cacheKey = 'genealogy_expand:' . hash(
+            'sha256',
+            $request->expansion_token
+        );
+
+        $access = Cache::get($cacheKey);
+
+        if (
+            !$access ||
+            (int) ($access['user_id'] ?? 0) !== (int) $user->id ||
+            ($access['main_ba_id'] ?? null) !== $mainBaId ||
+            ($access['ba_id'] ?? null) !== $selectedBaId
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid or expired tree expansion access. Please refresh your tree.',
+            ], 403);
+        }
+
+        $baseLevel = (int) ($access['global_level'] ?? 0);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Fetch Selected Distributor / TC Tree
+        |--------------------------------------------------------------------------
+        */
+
+        $response = $this->ignite->binaryTree(
+            $selectedBaId,
+            $depth
+        );
+
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => $response['msg']
+                    ?? 'Failed to expand binary tree.',
+                'code' => $response['code'] ?? null,
+            ], 422);
+        }
+
+        $rows = $response['data']['rows'] ?? [];
+
+        /*
+        |--------------------------------------------------------------------------
+        | Verify Returned Root
+        |--------------------------------------------------------------------------
+        */
+
+        $root = collect($rows)->firstWhere('level', 0);
+
+        if (
+            !$root ||
+            ($root['ba_id'] ?? null) !== $selectedBaId ||
+            (string) ($root['member_id'] ?? '') !==
+            (string) ($access['member_id'] ?? '')
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid binary subtree response.',
+            ], 502);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Add Names And TC Labels
+        |--------------------------------------------------------------------------
+        */
+
+        $rows = $this->enrichTreeRowsWithNames(
+            $rows,
+            $mainBaId
+        );
+
+        $rows = $this->addTcLabels($rows);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Generate Tokens For Further Expansion
+        |--------------------------------------------------------------------------
+        */
+
+        $rows = $this->addTreeExpansionTokens(
+            $rows,
+            $user,
+            $mainBaId,
+            $baseLevel
+        );
+
+        $root = collect($rows)->firstWhere('level', 0);
+
+        /*
+        |--------------------------------------------------------------------------
+        | CV Details Of Selected Tracking Centre
+        |--------------------------------------------------------------------------
+        */
+
+        $member = $this->fetchMemberDetails(
+            $selectedBaId
+        );
+
+        // Fallback to Ignite binaryTree root data
+        if (empty($member)) {
+            $member = $root;
+        }
+
+        $settledLeft = (float) ($member['cv_left'] ?? 0);
+
+        $settledRight = (float) ($member['cv_right'] ?? 0);
+
+        $floatingLeft = (float) (
+            $member['floating_cv_left'] ?? 0
+        );
+
+        $floatingRight = (float) (
+            $member['floating_cv_right'] ?? 0
+        );
+
+        $leftVolume = $settledLeft + $floatingLeft;
+
+        $rightVolume = $settledRight + $floatingRight;
+
+        /*
+        |--------------------------------------------------------------------------
+        | Final Response
+        |--------------------------------------------------------------------------
+        */
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+
+                'root' => $root,
+
+                'rows' => array_values($rows),
+
+                'selected_ba_id' => $selectedBaId,
+
+                'left_volume' => number_format(
+                    $leftVolume, 4, '.', ''
+                ),
+
+                'right_volume' => number_format(
+                    $rightVolume, 4, '.', ''
+                ),
+
+                'weaker_leg' => $this->getWeakerLeg(
+                    $leftVolume,
+                    $rightVolume
+                ),
+
+                'depth' => $depth,
+
+                'base_level' => $baseLevel,
+
+                'max_global_level' => collect($rows)
+                    ->max('global_level') ?? $baseLevel,
+
+                'total_nodes' => count($rows),
+
+                'cv_settled_left' => number_format(
+                    $settledLeft, 4, '.', ''
+                ),
+
+                'cv_settled_right' => number_format(
+                    $settledRight, 4, '.', ''
+                ),
+
+                'cv_floating_left' => number_format(
+                    $floatingLeft, 4, '.', ''
+                ),
+
+                'cv_floating_right' => number_format(
+                    $floatingRight, 4, '.', ''
+                ),
+            ],
+        ]);
+
+    } catch (\Throwable $e) {
+
+        Log::error('[Ignite][ExpandTree] Failed', [
+            'user_id' => Auth::id(),
+            'ba_id' => $request->ba_id,
+            'error' => $e->getMessage(),
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Unable to expand binary tree right now.',
+        ], 503);
+    }
+}
+
 }
