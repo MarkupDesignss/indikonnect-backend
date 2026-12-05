@@ -688,6 +688,7 @@ Route::middleware('auth:sanctum')->prefix('distributor/beneficiaries')->group(fu
 // ============================
 Route::middleware('auth:sanctum')->prefix('distributor/genealogy')->group(function () {
     Route::get('/tree', [GenealogyController::class, 'tree']);
+    Route::post('/tree/expand', [GenealogyController::class, 'expandTree'])->middleware('throttle:30,1');
     Route::get('/children/{userId}', [GenealogyController::class, 'children']);
     Route::get('/search', [GenealogyController::class, 'search']);
     Route::get('/downline', [GenealogyController::class, 'downlineList']);
