@@ -7444,8 +7444,10 @@ class AuthController extends Controller
                 $response = $this->ignite->validateSponsor($sponsorId);
             }
 
-            if ((string) ($response['code'] ?? '') !==
-                (string) ResultCode::OK->value) {
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
                 return response()->json([
                     'status' => false,
                     'message' => $response['msg']
@@ -7832,7 +7834,8 @@ class AuthController extends Controller
     private function placementNodeId(mixed $value): ?int
     {
         if ((!is_int($value) && !is_string($value)) ||
-            !ctype_digit((string) $value) || (int) $value <= 0) {
+            !ctype_digit((string) $value) || (int) $value <= 0
+        ) {
             return null;
         }
         return (int) $value;
@@ -7859,9 +7862,11 @@ class AuthController extends Controller
             $code = $response['code'] ?? null;
             if ($code === 0) {
                 $data = $response['data'] ?? null;
-                if (!is_array($data) || !$this->placementNodeId($data['member_id'] ?? null) ||
+                if (
+                    !is_array($data) || !$this->placementNodeId($data['member_id'] ?? null) ||
                     !is_string($data['ba_id'] ?? null) ||
-                    $this->placementExactBaId($data['ba_id']) !== $baId) {
+                    $this->placementExactBaId($data['ba_id']) !== $baId
+                ) {
                     $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent member identity.', 503);
                 }
                 return $data;
@@ -7886,7 +7891,9 @@ class AuthController extends Controller
     {
         $ancestors = [];
         $node = $target;
-        for ($hop = 0; $hop < 20; $hop++) {
+        // A deep binary chain may contain multiple tracking centres per account.
+        // Prefer direct ancestry over a broad tree scan, while keeping a safety cap.
+        for ($hop = 0; $hop < 100; $hop++) {
             $id = $this->placementNodeId($node['member_id'] ?? null);
             if (!$id || isset($ancestors[$id])) {
                 return ['state' => null, 'ancestors' => $ancestors];
@@ -7942,9 +7949,11 @@ class AuthController extends Controller
                 $this->placementProblem('preferred_placement_ba_id', 'Ignite could not read the binary network.', 503);
             }
             $rows = $res['data']['rows'] ?? null;
-            if (!is_array($rows) || !$rows || !is_array($rows[0] ?? null) ||
+            if (
+                !is_array($rows) || !$rows || !is_array($rows[0] ?? null) ||
                 $this->placementNodeId($rows[0]['member_id'] ?? null) !== $rootId ||
-                (int) ($rows[0]['level'] ?? -1) !== 0) {
+                (int) ($rows[0]['level'] ?? -1) !== 0
+            ) {
                 $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree root.', 503);
             }
             return $rows;
@@ -7997,8 +8006,10 @@ class AuthController extends Controller
                 }
                 $parent = $this->placementNodeId($row['binary_parent_id'] ?? null);
                 $side = (int) ($row['binary_side'] ?? 0);
-                if (!$parent || !isset($page[$parent]) || !in_array($side, [1, 2], true) ||
-                    (int) $page[$parent]['level'] + 1 !== (int) $row['level'] || isset($children[$parent][$side])) {
+                if (
+                    !$parent || !isset($page[$parent]) || !in_array($side, [1, 2], true) ||
+                    (int) $page[$parent]['level'] + 1 !== (int) $row['level'] || isset($children[$parent][$side])
+                ) {
                     $this->placementProblem('preferred_placement_ba_id', 'Ignite returned inconsistent binary links.', 503);
                 }
                 $children[$parent][$side] = $id;
@@ -8011,8 +8022,10 @@ class AuthController extends Controller
                 $hasUnread = false;
                 foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
                     $key = 'far_' . $direction . '_id';
-                    if (!array_key_exists($key, $row) ||
-                        ($row[$key] !== null && !isset($children[$id][$side]))) {
+                    if (
+                        !array_key_exists($key, $row) ||
+                        ($row[$key] !== null && !isset($children[$id][$side]))
+                    ) {
                         $hasUnread = true;
                     }
                 }
@@ -8042,8 +8055,15 @@ class AuthController extends Controller
             if (isset($memo[$key])) {
                 return $memo[$key];
             }
-            if ($calls >= 48 || microtime(true) - $start >= 18) {
-                $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Ask support to verify this placement.', 409);
+            // Check the budget before starting each upstream call. An in-flight
+            // Ignite request can still run until the SDK's own timeout.
+            if ($calls >= 160 || microtime(true) - $start >= 45) {
+                Log::warning('[Placement] Network search budget exhausted', [
+                    'calls' => $calls,
+                    'elapsed_seconds' => round(microtime(true) - $start, 2),
+                    'next_method' => $method,
+                ]);
+                $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Membership is not confirmed. Contact support to verify this placement.', 409);
             }
             $calls++;
             try {
@@ -8101,7 +8121,11 @@ class AuthController extends Controller
             if ($this->placementNodeId($row['binary_parent_id'] ?? null) !== $targetId) {
                 continue;
             }
-            $tc = match ((int) ($row['binary_side'] ?? 0)) {1 => '002', 2 => '003', default => null};
+            $tc = match ((int) ($row['binary_side'] ?? 0)) {
+                1 => '002',
+                2 => '003',
+                default => null
+            };
             if ($tc === null || !$id) {
                 continue;
             }
@@ -8148,8 +8172,10 @@ class AuthController extends Controller
                     $parentId = $memberId;
                     $parentBa = $member['ba_id'] ?? null;
                 }
-                if (!$parentId || ($tc === '001' && $parentId === $memberId) ||
-                    (is_string($parentBa) && str_ends_with($parentBa, '-001'))) {
+                if (
+                    !$parentId || ($tc === '001' && $parentId === $memberId) ||
+                    (is_string($parentBa) && str_ends_with($parentBa, '-001'))
+                ) {
                     continue;
                 }
                 $sides[] = [
@@ -8179,7 +8205,7 @@ class AuthController extends Controller
         if (!$name) {
             $local = User::whereIn('distributor_id', [$preferredId, $base])->first();
             if ($local && $local->full_name) {
-                $name = implode(' ', array_map(static fn ($part) => mb_substr($part, 0, 1) . '***', preg_split('/\s+/u', trim($local->full_name), -1, PREG_SPLIT_NO_EMPTY)));
+                $name = implode(' ', array_map(static fn($part) => mb_substr($part, 0, 1) . '***', preg_split('/\s+/u', trim($local->full_name), -1, PREG_SPLIT_NO_EMPTY)));
             }
         }
         return [
