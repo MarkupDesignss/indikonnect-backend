@@ -797,129 +797,49 @@ class CheckoutController extends Controller
     // }
 
 
-public function updateCvAllocation(Request $request): JsonResponse
-{
-    $user = $request->user();
+    public function updateCvAllocation(Request $request): JsonResponse
+    {
+        $user = $request->user();
 
-    if (
-        !$user ||
-        $user->account_type !== 'distributor' ||
-        empty($user->distributor_id)
-    ) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Not a distributor.',
-        ], 403);
-    }
-
-    $validated = $request->validate([
-        'allocations' => 'required|array|min:1',
-        'allocations.*' => 'required|array',
-
-        'allocations.*.ba_id' => 'nullable|string|max:100',
-        'allocations.*.extra_tc' => 'nullable|integer|min:0',
-
-        // Allow zero CV for existing tracking centres.
-        'allocations.*.cv' => 'required|numeric|min:0',
-
-        'extra_tcs' => 'present|array',
-        'extra_tcs.*' => 'nullable|array',
-
-        'extra_tcs.*.placement_member_id' =>
-            'nullable|integer|min:1',
-
-        'extra_tcs.*.placement_ba_id' =>
-            'nullable|string|max:100',
-
-        'extra_tcs.*.side' =>
-            'nullable|integer|in:1,2',
-    ]);
-
-    /*
-    |--------------------------------------------------------------------------
-    | Normalize zero CV allocations
-    |--------------------------------------------------------------------------
-    */
-
-    $allocations = [];
-
-    foreach ($validated['allocations'] as $index => $item) {
-
-        $cv = (float) $item['cv'];
-
-        $baId = trim((string) ($item['ba_id'] ?? ''));
-
-        $hasBaId = $baId !== '';
-        $hasExtraTc = isset($item['extra_tc']);
-
-        // Exactly one allocation target is required.
-        if ($hasBaId === $hasExtraTc) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                "allocations.{$index}" => [
-                    'Provide either ba_id or extra_tc, not both.',
-                ],
-            ]);
+        if (!$user || $user->account_type !== 'distributor' || empty($user->distributor_id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Not a distributor.',
+            ], 403);
         }
 
-        // Extra TC must have positive CV.
-        if ($hasExtraTc && $cv < 1) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                "allocations.{$index}.cv" => [
-                    'Extra TC CV must be at least 1.',
-                ],
-            ]);
-        }
-
-        // Skip zero CV for existing tracking centres.
-        if ($hasBaId && $cv === 0.0) {
-            continue;
-        }
-
-        if ($hasBaId) {
-            $item['ba_id'] = $baId;
-        }
-
-        $allocations[] = $item;
-    }
-
-    // Prevent empty allocation from being cached.
-    if (empty($allocations)) {
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'allocations' => [
-                'At least one positive CV allocation is required.',
-            ],
+        $validated = $request->validate([
+            'allocations' => 'required|array|min:1|max:3',
+            'allocations.*' => 'required|array',
+            'allocations.*.ba_id' => 'required|string|max:100',
+            'allocations.*.cv' => 'required|integer|min:0',
+            'allocations.*.extra_tc' => 'prohibited',
+            // Empty array remains accepted for existing frontend clients.
+            'extra_tcs' => 'sometimes|array|max:0',
         ]);
-    }
 
-    /*
-    |--------------------------------------------------------------------------
-    | Existing allocation normalization
-    |--------------------------------------------------------------------------
-    */
-
-    $allocation = $this->checkoutService
-        ->normalizeIgniteAllocation(
-            $allocations,
-            $validated['extra_tcs']
+        $allocation = $this->checkoutService->normalizeIgniteAllocation(
+            $validated['allocations'],
+            $validated['extra_tcs'] ?? [],
+            (string) $user->distributor_id
         );
 
-    /*
-    |--------------------------------------------------------------------------
-    | Save manual allocation
-    |--------------------------------------------------------------------------
-    */
+        if (empty($allocation['allocations'])) {
+            throw ValidationException::withMessages([
+                'allocations' => ['At least one positive CV allocation is required.'],
+            ]);
+        }
 
-    \Illuminate\Support\Facades\Cache::put(
-        "ignite_manual_alloc:{$user->id}",
-        $allocation,
-        now()->addMinutes(30)
-    );
+        \Illuminate\Support\Facades\Cache::put(
+            "ignite_manual_alloc:{$user->id}",
+            $allocation,
+            now()->addMinutes(30)
+        );
 
-    return response()->json([
-        'success' => true,
-        'message' => 'Allocation updated.',
-        'data' => $allocation,
-    ]);
-}
-
+        return response()->json([
+            'success' => true,
+            'message' => 'Allocation updated.',
+            'data' => $allocation,
+        ]);
+    }
 }

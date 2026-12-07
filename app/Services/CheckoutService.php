@@ -10193,15 +10193,19 @@ class CheckoutService
 
         try {
             $planner = app(\App\Services\Ignite\CvAllocationPlanner::class);
-            $plan    = $planner->planFromLines($user, $mainBaId, $lines, now());
+            $plan = $this->restrictPlanToOriginalTcs(
+                $planner->planFromLines($user, $mainBaId, $lines, now())
+            );
 
             // If order exists, SAVE snapshot
-            if ($order && empty($plan['blocking'])) {
+            if ($order && empty($plan['error']) && empty($plan['blocking']) && !empty($plan['validations']['sum_match'])) {
                 $order->update([
                     'ignite_cv_allocations' => [
                         'main_ba_id'  => $plan['main_ba_id'],
                         'total_cv'    => $plan['total_cv'],
-                        'allocations' => $plan['allocations'],
+                        'allocations' => $this->normalizeIgniteAllocation(
+                            $plan['allocations'], [], (string) $user->distributor_id
+                        )['allocations'],
                         'leftover'    => $plan['leftover'],
                         'lines'       => $plan['lines'],
                         'snapshot_at' => now()->toIso8601String(),
@@ -10219,183 +10223,201 @@ class CheckoutService
         }
     }
 
-    public function saveManualCvAllocation(int $orderId, array $allocations, array $extraTcs): void
+
+    /**
+     * Limit a successful planner result to the three original tracking centres.
+     * Keep upstream blocking errors intact; never bypass catalog/SDK validation.
+     */
+    private function restrictPlanToOriginalTcs(array $plan): array
+    {
+        // Keep compatibility keys for checkout clients.
+        $plan['extra_tcs'] = [];
+        $plan['earned_extra_tcs'] = 0;
+        $plan['available_placements'] = [];
+
+        if (isset($plan['summary']) && is_array($plan['summary'])) {
+            $plan['summary']['earned_extra_tcs'] = 0;
+            $plan['summary']['available_placements'] = [];
+        }
+
+        if (!empty($plan['error']) || !empty($plan['blocking'])) {
+            $plan['allocations'] = [];
+            return $plan;
+        }
+
+        $totalCv = $plan['total_cv'] ?? null;
+
+        if (!is_numeric($totalCv) || !is_finite((float) $totalCv)
+            || (float) $totalCv < 0 || floor((float) $totalCv) !== (float) $totalCv) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'allocations' => ['Invalid order CV returned by Ignite planner.'],
+            ]);
+        }
+
+        if ((float) $totalCv === 0.0) {
+            $plan['allocations'] = [];
+            return $plan;
+        }
+
+        if (empty($plan['validations']['sum_match'])) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'allocations' => ['CV allocation validation failed in Ignite planner.'],
+            ]);
+        }
+
+        $nodes = $plan['summary']['nodes'] ?? [];
+        $allowed = $this->originalIgniteTcIds((string) ($plan['main_ba_id'] ?? ''));
+        $amounts = array_fill_keys($allowed, 0.0);
+        $plannedTotal = 0.0;
+
+        foreach (['001', '002', '003'] as $index => $suffix) {
+            if (strtoupper(trim((string) ($nodes[$suffix]['ba_id'] ?? ''))) !== $allowed[$index]) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'allocations' => ['Unable to verify the three original tracking centres.'],
+                ]);
+            }
+        }
+
+        foreach ($plan['allocations'] ?? [] as $row) {
+            $cv = $row['cv'] ?? null;
+
+            if (!is_numeric($cv) || !is_finite((float) $cv) || (float) $cv < 0
+                || floor((float) $cv) !== (float) $cv) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'allocations' => ['Invalid CV returned by Ignite planner.'],
+                ]);
+            }
+
+            $cv = (float) $cv;
+            $plannedTotal += $cv;
+            $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
+
+            if (!isset($row['extra_tc']) && array_key_exists($baId, $amounts)) {
+                $amounts[$baId] += $cv;
+            }
+        }
+
+        if (abs($plannedTotal - (float) $totalCv) > 0.0001) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'allocations' => ['Planner allocations do not match the order CV.'],
+            ]);
+        }
+
+        // Preserve existing original-TC allocations and put the released
+        // Extra TC CV into TC-002 by default. Manual allocation can override.
+        $remainingCv = (float) $totalCv - array_sum($amounts);
+        $amounts[$allowed[1]] += $remainingCv;
+
+        $plan['allocations'] = [];
+        foreach ($amounts as $baId => $cv) {
+            $plan['allocations'][] = [
+                'ba_id' => $baId,
+                'cv' => number_format($cv, 0, '.', ''),
+            ];
+        }
+
+        $plan['leftover'] = '0';
+        $plan['validations']['sum_match'] = true;
+
+        return $plan;
+    }
+
+    /**
+     * Return the original tracking-centre BA IDs for this distributor.
+     */
+    public function originalIgniteTcIds(string $baId): array
+    {
+        $base = preg_replace('/-(001|002|003)$/', '', strtoupper(trim($baId)));
+
+        if ($base === '' || preg_match('/-\d{3,}$/', $base)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'allocations' => ['Invalid main distributor BA ID.'],
+            ]);
+        }
+
+        return [$base . '-001', $base . '-002', $base . '-003'];
+    }
+
+    public function saveManualCvAllocation(int $orderId, array $allocations, array $extraTcs = []): void
     {
         $order = Order::find($orderId);
+
         if ($order && $order->order_type === 'distributor') {
-            $order->update([
-                'ignite_cv_allocations' => [
-                    'main_ba_id'  => $order->user->distributor_id,
-                    'allocations' => $allocations,
-                    'snapshot_at' => now()->toIso8601String(),
-                    'is_manual'   => true,
-                ],
-                'ignite_extra_tcs' => $extraTcs,
+            // Use the same order-total and owner checks as the main checkout.
+            $this->saveValidatedIgniteAllocation($order, [
+                'allocations' => $allocations,
+                'extra_tcs' => $extraTcs,
             ]);
         }
     }
+
     public function normalizeIgniteAllocation(
         array $allocations,
-        array $extraTcs
+        array $extraTcs = [],
+        ?string $ownerBaId = null
     ): array {
-
         $fail = static function (string $message): void {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'allocations' => [$message],
             ]);
         };
 
-        $normalizedAllocations = [];
-        $normalizedExtraTcs = [];
-        $usedTargets = [];
-        $usedSlots = [];
-        $totalCv = 0;
-
-        // ============================================================
-        // 1. NORMALIZE EXTRA TC PLACEMENTS
-        // ============================================================
-
-        foreach (array_values($extraTcs) as $index => $tc) {
-
-            $memberId = $tc['placement_member_id'] ?? null;
-
-            $baId = trim(
-                (string) ($tc['placement_ba_id'] ?? '')
-            );
-
-            $side = filter_var(
-                $tc['side'] ?? null,
-                FILTER_VALIDATE_INT
-            );
-
-            if (!in_array($side, [1, 2], true)) {
-                $fail("Invalid placement side for Extra TC {$index}.");
-            }
-
-            if (!empty($memberId)) {
-
-                $memberId = filter_var(
-                    $memberId,
-                    FILTER_VALIDATE_INT
-                );
-
-                if ($memberId === false || $memberId <= 0) {
-                    $fail("Invalid placement member ID.");
-                }
-
-                // SDK: send only one placement identifier
-                $placement = [
-                    'placement_member_id' => $memberId,
-                    'side' => $side,
-                ];
-
-                $slotKey = "member:{$memberId}:{$side}";
-            } elseif ($baId !== '') {
-
-                $placement = [
-                    'placement_ba_id' => $baId,
-                    'side' => $side,
-                ];
-
-                $slotKey = 'ba:' . strtoupper($baId) . ':' . $side;
-            } else {
-
-                $fail("Placement parent missing for Extra TC {$index}.");
-            }
-
-            if (isset($usedSlots[$slotKey])) {
-                $fail('Duplicate Extra TC placement slot.');
-            }
-
-            $usedSlots[$slotKey] = true;
-
-            $normalizedExtraTcs[] = $placement;
+        if (!empty($extraTcs)) {
+            $fail('Extra TC allocation is disabled.');
         }
 
-        // ============================================================
-        // 2. NORMALIZE CV ALLOCATIONS
-        // ============================================================
+        $allowed = $ownerBaId !== null
+            ? $this->originalIgniteTcIds($ownerBaId)
+            : null;
 
-        foreach ($allocations as $index => $item) {
+        $normalized = [];
+        $seen = [];
+        $totalCv = 0.0;
 
-            $rawCv = $item['cv'] ?? null;
-
-            if (!is_numeric($rawCv)) {
-                $fail("Invalid CV at allocation {$index}.");
+        foreach ($allocations as $index => $row) {
+            if (!is_array($row) || isset($row['extra_tc'])) {
+                $fail('Only TC-001, TC-002 and TC-003 are allowed.');
             }
 
-            $cv = (float) $rawCv;
+            $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
+            $cv = $row['cv'] ?? null;
 
-            if (
-                !is_finite($cv) ||
-                $cv <= 0 ||
-                floor($cv) !== $cv
-            ) {
-                $fail("CV must be a positive whole number.");
+            if (!preg_match('/^.+-(001|002|003)$/', $baId)) {
+                $fail("Invalid tracking centre at allocation {$index}.");
             }
 
-            $baId = trim(
-                (string) ($item['ba_id'] ?? '')
-            );
+            // When no owner was passed, require every row to share one base ID.
+            $allowed ??= $this->originalIgniteTcIds($baId);
 
-            $hasBaId = $baId !== '';
-
-            // Index zero is valid
-            $hasExtraTc = isset($item['extra_tc']);
-
-            if ($hasBaId === $hasExtraTc) {
-                $fail(
-                    "Allocation {$index} must contain either ba_id or extra_tc."
-                );
+            if (!in_array($baId, $allowed, true)) {
+                $fail("Invalid CV allocation target: {$baId}.");
             }
 
-            $cvString = number_format($cv, 0, '.', '');
+            if (isset($seen[$baId])) {
+                $fail("Duplicate allocation target: {$baId}.");
+            }
+            $seen[$baId] = true;
 
-            if ($hasExtraTc) {
-
-                $extraIndex = filter_var(
-                    $item['extra_tc'],
-                    FILTER_VALIDATE_INT
-                );
-
-                if (
-                    $extraIndex === false ||
-                    $extraIndex < 0 ||
-                    !isset($normalizedExtraTcs[$extraIndex])
-                ) {
-                    $fail("Invalid Extra TC allocation index.");
-                }
-
-                $targetKey = "extra_tc:{$extraIndex}";
-
-                $allocation = [
-                    'extra_tc' => $extraIndex,
-                    'cv' => $cvString,
-                ];
-            } else {
-
-                $targetKey = 'ba:' . strtoupper($baId);
-
-                $allocation = [
-                    'ba_id' => $baId,
-                    'cv' => $cvString,
-                ];
+            if (!is_numeric($cv) || !is_finite((float) $cv)
+                || (float) $cv < 0 || floor((float) $cv) !== (float) $cv) {
+                $fail('CV must be a non-negative whole number.');
             }
 
-            if (isset($usedTargets[$targetKey])) {
-                $fail("Duplicate allocation target: {$targetKey}.");
+            $cv = (float) $cv;
+            if ($cv === 0.0) {
+                continue;
             }
 
-            $usedTargets[$targetKey] = true;
-
-            $normalizedAllocations[] = $allocation;
-
+            $normalized[] = [
+                'ba_id' => $baId,
+                'cv' => number_format($cv, 0, '.', ''),
+            ];
             $totalCv += $cv;
         }
 
         return [
-            'allocations' => $normalizedAllocations,
-            'extra_tcs' => $normalizedExtraTcs,
+            'allocations' => $normalized,
+            'extra_tcs' => [],
             'total_cv' => $totalCv,
         ];
     }
@@ -11275,7 +11297,7 @@ class CheckoutService
             \App\Services\Ignite\CvAllocationPlanner::class
         );
 
-        $plan = $planner->plan($order);
+        $plan = $this->restrictPlanToOriginalTcs($planner->plan($order));
 
         if (!isset($plan['total_cv'])) {
             $fail('Unable to calculate order CV.');
@@ -11366,595 +11388,55 @@ class CheckoutService
         }
 
 
-        // ============================================================
-        // 6. NORMALIZE DEFAULT AND MANUAL ALLOCATIONS
-        // ============================================================
+        // Validate the selected allocation against the order and its owner.
+        $ownerBaId = (string) ($order->user->distributor_id ?? '');
+        $allowed = $this->originalIgniteTcIds($ownerBaId);
+        $nodes = $plan['summary']['nodes'] ?? [];
+
+        foreach (['001', '002', '003'] as $index => $suffix) {
+            if (strtoupper(trim((string) ($nodes[$suffix]['ba_id'] ?? ''))) !== $allowed[$index]) {
+                $fail('Unable to verify original tracking centres for this distributor.');
+            }
+        }
 
         $expected = $this->normalizeIgniteAllocation(
-            $plan['allocations'],
-            $plan['extra_tcs'] ?? []
+            $plan['allocations'] ?? [],
+            $plan['extra_tcs'] ?? [],
+            $ownerBaId
         );
 
         $selected = $manualAllocation !== null
             ? $this->normalizeIgniteAllocation(
                 $manualAllocation['allocations'] ?? [],
-                $manualAllocation['extra_tcs'] ?? []
+                $manualAllocation['extra_tcs'] ?? [],
+                $ownerBaId
             )
             : $expected;
 
-        if (
-            abs((float) $selected['total_cv'] - $totalCv) > 0.0001
-        ) {
-
-            $fail(
-                "Allocated CV {$selected['total_cv']} "
-                    . "does not match order CV {$totalCv}."
-            );
+        if (abs((float) $selected['total_cv'] - $totalCv) > 0.0001) {
+            $fail("Allocated CV {$selected['total_cv']} does not match order CV {$totalCv}.");
         }
-
-        Log::info('Ignite allocation comparison', [
-            'order_id' => $order->id,
-            'total_cv' => $totalCv,
-            'expected_allocations' => $expected['allocations'],
-            'selected_allocations' => $selected['allocations'],
-            'expected_extra_tcs' => $expected['extra_tcs'],
-            'selected_extra_tcs' => $selected['extra_tcs'],
-        ]);
-
-
-        // ============================================================
-        // 7. VALIDATE CV ALLOCATION RULES
-        // ============================================================
-
-        $toMap = static function (array $rows): array {
-
-            $map = [];
-
-            foreach ($rows as $row) {
-
-                $key = isset($row['extra_tc'])
-                    ? 'extra_tc:' . $row['extra_tc']
-                    : 'ba:' . strtoupper($row['ba_id']);
-
-                $map[$key] = (float) $row['cv'];
-            }
-
-            return $map;
-        };
-
-        $selectedMap = $toMap($selected['allocations']);
-
-        $expectedMap = $toMap($expected['allocations']);
-
-        $summary = $plan['summary'] ?? [];
-
-        $nodes = $summary['nodes'] ?? [];
-
-        $qualifyCv = (float) ($summary['qualify_cv'] ?? 0);
-
-
-        // ============================================================
-        // 7.1. VALIDATE ORIGINAL TRACKING CENTRES
-        // ============================================================
-
-        if (
-            $qualifyCv <= 0 ||
-            empty($nodes['001']['ba_id']) ||
-            empty($nodes['002']['ba_id']) ||
-            empty($nodes['003']['ba_id'])
-        ) {
-            $fail('Unable to verify Ignite qualification details.');
-        }
-
-        $ba001 = 'ba:' . strtoupper($nodes['001']['ba_id']);
-
-        $ba002 = 'ba:' . strtoupper($nodes['002']['ba_id']);
-
-        $ba003 = 'ba:' . strtoupper($nodes['003']['ba_id']);
-
-        $existing001 = (float) (
-            $nodes['001']['cv_allocated'] ?? 0
-        );
-
-        $existing002 = (float) (
-            $nodes['002']['cv_allocated'] ?? 0
-        );
-
-        $existing003 = (float) (
-            $nodes['003']['cv_allocated'] ?? 0
-        );
-
-        $selected001 = (float) ($selectedMap[$ba001] ?? 0);
-
-        $selected002 = (float) ($selectedMap[$ba002] ?? 0);
-
-        $selected003 = (float) ($selectedMap[$ba003] ?? 0);
-
-        $is001Qualified =
-            !empty($nodes['001']['already_qualified']) ||
-            !empty($nodes['001']['qualified_at']);
-
-
-        // ============================================================
-        // 7.2. TC-001 FIXED QUALIFICATION ALLOCATION
-        // ============================================================
-
-        $required001 = $is001Qualified
-            ? 0.0
-            : min(
-                $totalCv,
-                max(0.0, $qualifyCv - $existing001)
-            );
-
-        // if (abs($selected001 - $required001) > 0.0001) {
-
-        //     $fail(
-        //         "TC-001 must receive exactly {$required001} CV."
-        //     );
-        // }
-
-
-        // ============================================================
-        // 7.3. VALIDATE ALLOWED AND EDITABLE TARGETS
-        // ============================================================
-
-        $allowedTargets = array_unique(
-            array_merge(
-                [$ba001, $ba002, $ba003],
-                array_keys($expectedMap)
-            )
-        );
-
-        foreach ($selectedMap as $target => $cv) {
-
-            if (!in_array($target, $allowedTargets, true)) {
-
-                $fail(
-                    "Invalid CV allocation target: {$target}."
-                );
-            }
-        }
-
-        // Original editable targets.
-
-        $editableTargets = [$ba002, $ba003];
-
-        // NEW: Allow manual CV redistribution between Extra TCs.
-
-        $extraTcTargets = [];
-
-        foreach (array_keys($expectedMap) as $target) {
-
-            if (str_starts_with($target, 'extra_tc:')) {
-
-                $editableTargets[] = $target;
-
-                $extraTcTargets[] = $target;
-            }
-        }
-
-        // Prevent changes to non-editable targets.
-
-        foreach ($allowedTargets as $target) {
-
-            if (in_array($target, $editableTargets, true)) {
-                continue;
-            }
-
-            $selectedCv = (float) (
-                $selectedMap[$target] ?? 0
-            );
-
-            $expectedCv = (float) (
-                $expectedMap[$target] ?? 0
-            );
-
-            // if (abs($selectedCv - $expectedCv) > 0.0001) {
-
-            //     $fail(
-            //         "CV allocation cannot be changed for {$target}."
-            //     );
-            // }
-        }
-
-
-        // ============================================================
-        // 7.4. COMMON CV POOL FOR ORIGINAL AND EXTRA TCS
-        // ============================================================
-
-        // TC-001 remains fixed by Section 7.2.
-        // TC-002, TC-003 and planned Extra TCs share the order CV.
-        // Section 6 validates the total; Section 7.6 validates qualification.
-
-        // ============================================================
-        // 7.5. VALIDATE EXTRA TC CV ALLOCATION
-        // ============================================================
-
-        $selectedExtraCv = 0.0;
-
-        // foreach ($extraTcTargets as $target) {
-        //     $allocatedCv = (float) ($selectedMap[$target] ?? 0);
-
-        //     if ($allocatedCv <= 0) {
-        //         $extraTcIndex = (int) str_replace('extra_tc:', '', $target);
-        //     }
-
-        //     $selectedExtraCv += $allocatedCv;
-        // }
-
-        Log::info('Ignite Extra TC CV redistribution validated', [
-            'order_id' => $order->id,
-            'selected_extra_cv' => $selectedExtraCv,
-            'extra_tc_targets' => $extraTcTargets,
-            'is_manual' => $manualAllocation !== null,
-        ]);
-
-
-        // ============================================================
-        // 7.6. ORIGINAL TCS MUST BE QUALIFIED FIRST
-        // ============================================================
-
-        $hasLaterAllocation = false;
-
-        foreach ($selectedMap as $target => $cv) {
-
-            if (
-                $cv > 0 &&
-                !in_array(
-                    $target,
-                    [$ba001, $ba002, $ba003],
-                    true
-                )
-            ) {
-
-                $hasLaterAllocation = true;
-
-                break;
-            }
-        }
-
-        if (
-            $hasLaterAllocation ||
-            !empty($selected['extra_tcs'])
-        ) {
-
-            if (
-                ($existing002 + $selected002) + 0.0001 < $qualifyCv ||
-                ($existing003 + $selected003) + 0.0001 < $qualifyCv
-            ) {
-
-                $fail(
-                    'TC-002 and TC-003 must hold the required '
-                        . 'qualification CV before allocating CV '
-                        . 'to Extra TCs or later nodes.'
-                );
-            }
-        }
-
-        Log::info('Ignite CV allocation validated', [
-            'order_id' => $order->id,
-            'qualify_cv' => $qualifyCv,
-            'tc001' => [
-                'existing_cv' => $existing001,
-                'allocated_cv' => $selected001,
-                'final_cv' => $existing001 + $selected001,
-            ],
-            'tc002' => [
-                'existing_cv' => $existing002,
-                'allocated_cv' => $selected002,
-                'final_cv' => $existing002 + $selected002,
-            ],
-            'tc003' => [
-                'existing_cv' => $existing003,
-                'allocated_cv' => $selected003,
-                'final_cv' => $existing003 + $selected003,
-            ],
-            'extra_tc_cv' => $selectedExtraCv,
-        ]);
-
-
-        // ============================================================
-        // 8. VALIDATE EXTRA TC ENTITLEMENT AND INDEXES
-        // ============================================================
-
-        $selectedExtraTcCount = count(
-            $selected['extra_tcs']
-        );
-
-        $expectedExtraTcCount = count(
-            $expected['extra_tcs']
-        );
-
-        if ($selectedExtraTcCount !== $expectedExtraTcCount) {
-
-            $fail(
-                "Invalid Extra TC entitlement. "
-                    . "Expected {$expectedExtraTcCount}, "
-                    . "received {$selectedExtraTcCount}."
-            );
-        }
-
-        foreach ($selected['allocations'] as $allocation) {
-
-            if (!isset($allocation['extra_tc'])) {
-                continue;
-            }
-
-            $extraTcIndex = (int) $allocation['extra_tc'];
-
-            if (
-                $extraTcIndex < 0 ||
-                $extraTcIndex >= $selectedExtraTcCount
-            ) {
-
-                $fail('Invalid Extra TC allocation index.');
-            }
-        }
-
-
-        // ============================================================
-        // 9. VALIDATE EXTRA TC PLACEMENT NETWORK
-        // ============================================================
-
-        if (!empty($selected['extra_tcs'])) {
-
-            $ignite = app(
-                \App\Sdks\Partner\IgniteClient::class
-            );
-
-            $mainBaId = $plan['main_ba_id'] ?? null;
-
-            if (empty($mainBaId)) {
-
-                $fail('Main BA ID is missing.');
-            }
-
-            $discovery = $planner->discoverPlacementSlots(
-                $mainBaId,
-                count($selected['extra_tcs']),
-                [],
-                $selected['extra_tcs']
-            );
-
-            $rows = collect($discovery['rows']);
-            $rootMemberId = (int) ($discovery['root_id'] ?? 0);
-
-            if ($rows->isEmpty() || $rootMemberId <= 0) {
-                $fail('Unable to verify the buyer binary network.');
-            }
-
-            $verifiedPlacements = [];
-
-            $usedSlots = [];
-
-
-            // ========================================================
-            // 9.1. VALIDATE EACH EXTRA TC PLACEMENT
-            // ========================================================
-
-            foreach ($selected['extra_tcs'] as $index => $tc) {
-
-                $placementMemberId = (int) (
-                    $tc['placement_member_id'] ?? 0
-                );
-
-                $placementBaId = trim(
-                    (string) ($tc['placement_ba_id'] ?? '')
-                );
-
-                $side = (int) ($tc['side'] ?? 0);
-
-                if (!in_array($side, [1, 2], true)) {
-
-                    $fail(
-                        "Invalid placement side for Extra TC {$index}."
-                    );
-                }
-
-                if (
-                    $placementMemberId <= 0 &&
-                    $placementBaId === ''
-                ) {
-
-                    $fail(
-                        "Placement parent is required "
-                            . "for Extra TC {$index}."
-                    );
-                }
-
-
-                // ====================================================
-                // 9.2. FIND PLACEMENT PARENT
-                // ====================================================
-
-                $parent = $placementMemberId > 0
-
-                    ? $rows->firstWhere(
-                        'member_id',
-                        $placementMemberId
-                    )
-
-                    : $rows->first(
-                        static function ($row) use ($placementBaId) {
-
-                            return strcasecmp(
-                                (string) ($row['ba_id'] ?? ''),
-                                $placementBaId
-                            ) === 0;
-                        }
-                    );
-
-                if (!$parent || empty($parent['member_id'])) {
-
-                    $fail(
-                        'Selected placement parent is outside '
-                            . 'the verified binary network.'
-                    );
-                }
-
-                $parentId = (int) $parent['member_id'];
-
-                $parentBaId = trim(
-                    (string) ($parent['ba_id'] ?? '')
-                );
-
-                if (
-                    $placementBaId !== '' &&
-                    strcasecmp(
-                        $placementBaId,
-                        $parentBaId
-                    ) !== 0
-                ) {
-
-                    $fail(
-                        'Placement member ID and BA ID do not match.'
-                    );
-                }
-
-
-                // ====================================================
-                // 9.3. PREVENT MAIN TC PLACEMENT
-                // ====================================================
-
-                if ($parentId === $rootMemberId) {
-
-                    $fail(
-                        'Main tracking centre cannot be used '
-                            . 'as an Extra TC placement parent.'
-                    );
-                }
-
-
-                // ====================================================
-                // 9.4. PREVENT DUPLICATE PLACEMENT SLOTS
-                // ====================================================
-
-                $slotKey = "{$parentId}:{$side}";
-
-                if (isset($usedSlots[$slotKey])) {
-
-                    $fail(
-                        'Duplicate placement slot. '
-                            . 'Please select a different placement.'
-                    );
-                }
-
-
-                // ====================================================
-                // 9.5. VALIDATE FAR LEFT / FAR RIGHT SLOT
-                // ====================================================
-
-                $slotField = $side === 1
-                    ? 'far_left_id'
-                    : 'far_right_id';
-
-                if (!array_key_exists($slotField, $parent)) {
-
-                    $fail(
-                        'Unable to verify selected placement availability.'
-                    );
-                }
-
-                $farEndId = $parent[$slotField];
-
-                if ($farEndId !== null) {
-
-                    $fail(
-                        'Selected placement slot is occupied. '
-                            . 'Please refresh checkout summary.'
-                    );
-                }
-
-
-                // ====================================================
-                // 9.6. ADDITIONAL OCCUPIED SLOT CHECK
-                // ====================================================
-
-                $occupied = $rows->contains(
-                    static function ($row) use ($parentId, $side) {
-
-                        return
-                            (int) ($row['binary_parent_id'] ?? 0)
-                            === $parentId
-                            &&
-                            (int) ($row['binary_side'] ?? 0)
-                            === $side;
-                    }
-                );
-
-                if ($occupied) {
-
-                    $fail(
-                        'Selected placement slot is occupied. '
-                            . 'Please refresh checkout summary.'
-                    );
-                }
-
-
-                // ====================================================
-                // 9.7. NORMALIZE VERIFIED PLACEMENT
-                // ====================================================
-
-                $usedSlots[$slotKey] = true;
-
-                // Ignite requires exactly one parent identifier.
-
-                $verifiedPlacements[] = [
-                    'placement_member_id' => $parentId,
-                    'side' => $side,
-                ];
-
-                Log::info('Ignite placement slot verified', [
-                    'order_id' => $order->id,
-                    'extra_tc_index' => $index,
-                    'placement_member_id' => $parentId,
-                    'placement_ba_id' => $parentBaId,
-                    'parent_level' => $parent['level'] ?? null,
-                    'side' => $side,
-                    'slot_field' => $slotField,
-                    'slot_available' => true,
-                    'allocated_cv' => $selectedMap['extra_tc:' . $index] ?? 0,
-                ]);
-            }
-
-            $selected['extra_tcs'] = $verifiedPlacements;
-        }
-
-
-        // ============================================================
-        // 10. SAVE FINAL VALIDATED ALLOCATION SNAPSHOT
-        // ============================================================
 
         $order->update([
-
             'ignite_cv_allocations' => [
-
                 'main_ba_id' => $plan['main_ba_id'],
-
                 'total_cv' => $totalCv,
-
                 'allocations' => $selected['allocations'],
-
                 'lines' => $plan['lines'],
-
                 'leftover' => '0',
-
                 'snapshot_at' => now()->toIso8601String(),
-
                 'is_manual' => $manualAllocation !== null,
             ],
-
-            'ignite_extra_tcs' => $selected['extra_tcs'],
+            'ignite_extra_tcs' => [],
         ]);
 
-        Log::info('Ignite CV allocation snapshot saved', [
+        Log::info('Ignite original TC allocation snapshot saved', [
             'order_id' => $order->id,
             'user_id' => $order->user_id,
             'main_ba_id' => $plan['main_ba_id'],
             'total_cv' => $totalCv,
             'allocations' => $selected['allocations'],
-            'extra_tcs' => $selected['extra_tcs'],
-            'extra_tc_count' => count($selected['extra_tcs']),
+            'extra_tc_count' => 0,
             'is_manual' => $manualAllocation !== null,
         ]);
     }
