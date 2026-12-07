@@ -4873,7 +4873,877 @@ class CheckoutService
     //     });
     // }
 
-        public function placeOrder(int $userId, array $data): array
+        // public function placeOrder(int $userId, array $data): array
+        // {
+        //     $address = Address::findOrFail($data['address_id']);
+        //     $user = User::findOrFail($userId);
+
+        //     $summary = $data['summary_data'] ?? [];
+        //     $checkoutType = $data['checkout_type'] ?? 'cart';
+
+        //     // NEW: decide distributor price visibility
+        //     $showDistributorPrice = (bool) $this->shouldShowDistributorPrice($user->id);
+
+        //     // Effective pricing flag — used everywhere below (replaces $user->isDistributor())
+        //     $useDistributorPrice = $user->isDistributor() && $showDistributorPrice;
+
+        //     $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
+        //     $deliveryState = strtolower((string) $address->state);
+
+        //     $cartItems = [];
+        //     $isBuyNow = $checkoutType === 'buy_now';
+
+        //     /** @var StockGuardService $stockGuard */
+        //     $stockGuard = app(StockGuardService::class);
+
+        //     // ============================================================
+        //     // FETCH CART / BUY NOW ITEMS
+        //     // ============================================================
+
+        //     if ($isBuyNow) {
+        //         if (empty($summary['items'])) {
+        //             throw new Exception('No items found for Buy Now');
+        //         }
+
+        //         foreach ($summary['items'] as $itemData) {
+        //             $product = Product::with('taxCategory')->find($itemData['product_id']);
+
+        //             if (!$product) {
+        //                 throw new Exception("Product not found: {$itemData['product_id']}");
+        //             }
+
+        //             $variant = null;
+
+        //             if (!empty($itemData['variant_id'])) {
+        //                 $variant = ProductVariant::find($itemData['variant_id']);
+
+        //                 if (!$variant) {
+        //                     throw new Exception("Variant not found: {$itemData['variant_id']}");
+        //                 }
+        //             }
+
+        //             $stockGuard->assertCanAdd(
+        //                 $product,
+        //                 (int) $itemData['quantity'],
+        //                 0
+        //             );
+
+        //             $cartItems[] = (object) [
+        //                 'product_id' => $product->id,
+        //                 'product'    => $product,
+        //                 'variant_id' => $variant?->id,
+        //                 'variant'    => $variant,
+        //                 'quantity'   => (int) $itemData['quantity'],
+        //                 'unit_price' => (float) ($itemData['unit_price'] ?? 0),
+        //             ];
+        //         }
+        //     } else {
+        //         $cart = Cart::with([
+        //             'items.product.taxCategory',
+        //             'items.variant'
+        //         ])->where('user_id', $userId)->firstOrFail();
+
+        //         if ($cart->items->isEmpty()) {
+        //             throw new Exception('Cart is empty');
+        //         }
+
+        //         $cartItems = $cart->items;
+
+        //         foreach ($cartItems as $item) {
+        //             $stockGuard->assertCanAdd(
+        //                 $item->product,
+        //                 (int) $item->quantity,
+        //                 0
+        //             );
+        //         }
+        //     }
+
+        //     // ============================================================
+        //     // COIN REDEMPTION
+        //     // ============================================================
+
+        //     $coinRedemption = null;
+        //     $coinsUsed = 0;
+        //     $coinRedeemedAmount = 0;
+
+        //     if (isset($data['redemption_id'])) {
+        //         $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
+        //             ->where('user_id', $userId)
+        //             ->where('status', 'pending_payment')
+        //             ->first();
+
+        //         if (!$coinRedemption) {
+        //             throw new Exception('Invalid or expired coin redemption');
+        //         }
+
+        //         $coinsUsed = (int) ($coinRedemption->coins_used ?? 0);
+        //         $coinRedeemedAmount = (float) ($coinRedemption->amount_redeemed ?? 0);
+        //     }
+
+        //     $couponDiscount = (float) ($summary['coupon_discount'] ?? 0);
+        //     $couponCode = $summary['coupon_code'] ?? null;
+
+        //     return DB::transaction(function () use (
+        //         $user,
+        //         $useDistributorPrice,
+        //         $address,
+        //         $coinRedemption,
+        //         $coinsUsed,
+        //         $coinRedeemedAmount,
+        //         $data,
+        //         $summary,
+        //         $cartItems,
+        //         $isBuyNow,
+        //         $supplierState,
+        //         $deliveryState,
+        //         $couponDiscount,
+        //         $couponCode,
+        //         $showDistributorPrice
+        //     ) {
+
+        //         // ============================================================
+        //         // PASS 1: RESOLVE COMBO CHILDREN AND CALCULATE PRICES
+        //         // ============================================================
+
+        //         $itemsWithPrices = [];
+        //         $totalSubtotal = 0.0;
+
+        //         foreach ($cartItems as $item) {
+        //             $sourceProduct = $item->product;
+        //             $isCombo = $this->isComboProduct($sourceProduct);
+        //             $lineProducts = [];
+
+        //             if ($isCombo) {
+        //                 $childIds = collect(
+        //                     Product::normalizeComboGroups($sourceProduct->parent_combo_id)
+        //                 )
+        //                     ->flatten()
+        //                     ->map(fn($v) => (int) $v)
+        //                     ->unique()
+        //                     ->values()
+        //                     ->all();
+
+        //                 if (!empty($childIds)) {
+        //                     $children = Product::with('taxCategory')
+        //                         ->whereIn('id', $childIds)
+        //                         ->get()
+        //                         ->keyBy('id');
+
+        //                     foreach ($childIds as $childId) {
+        //                         $child = $children->get($childId);
+
+        //                         if ($child) {
+        //                             $lineProducts[] = $child;
+        //                         }
+        //                     }
+        //                 }
+
+        //                 if (empty($lineProducts)) {
+        //                     $lineProducts[] = $sourceProduct;
+        //                     $isCombo = false;
+        //                 }
+        //             } else {
+        //                 $lineProducts[] = $sourceProduct;
+        //             }
+
+        //             foreach ($lineProducts as $index => $lineProduct) {
+
+        //                 $hasVariant = !$isCombo
+        //                     && isset($item->variant)
+        //                     && $item->variant !== null;
+
+        //                 // CHANGED: uses the same effective pricing flag as calculateSummary()
+        //                 if ($hasVariant) {
+        //                     $baseUnitPrice = $useDistributorPrice
+        //                         ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+        //                         : $item->variant->retail_price;
+        //                 } else {
+        //                     $baseUnitPrice = $useDistributorPrice
+        //                         ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
+        //                         : $lineProduct->retail_price;
+        //                 }
+
+        //                 $baseUnitPrice = (float) $baseUnitPrice;
+
+        //                 $comboDiscount = 0.0;
+
+        //                 if ($isCombo) {
+        //                     $comboDiscount = $useDistributorPrice
+        //                         ? (float) ($lineProduct->distributor_combo_discount ?? 0)
+        //                         : (float) ($lineProduct->retail_combo_discount ?? 0);
+        //                 }
+
+        //                 $comboDiscount = max(
+        //                     0,
+        //                     min($baseUnitPrice, $comboDiscount)
+        //                 );
+
+        //                 $unitPrice = round($baseUnitPrice - $comboDiscount, 2);
+        //                 $qty = (int) $item->quantity;
+
+        //                 $lineTotal = round($unitPrice * $qty, 2);
+
+        //                 $totalSubtotal += $lineTotal;
+
+        //                 $productShippingCharge = (float) ($lineProduct->shipping_charge ?? 0);
+
+        //                 $productServiceCharge = (float) (
+        //                     $lineProduct->service_charge ?? 0
+        //                 );
+
+        //                 $lineShippingCharge = round(
+        //                     $productShippingCharge * $qty,
+        //                     2
+        //                 );
+
+        //                 $lineServiceCharge = round(
+        //                     $productServiceCharge * $qty,
+        //                     2
+        //                 );
+
+        //                 $lineTotalWithCharges = round(
+        //                     $lineTotal
+        //                         + $lineShippingCharge
+        //                         + $lineServiceCharge,
+        //                     2
+        //                 );
+
+        //                 $itemsWithPrices[] = [
+        //                     'product_id' => $lineProduct->id,
+        //                     'product' => $lineProduct,
+
+        //                     'variant_id' => $hasVariant ? $item->variant_id : null,
+        //                     'variant' => $hasVariant ? $item->variant : null,
+
+        //                     'quantity' => $qty,
+
+        //                     'base_unit_price' => $baseUnitPrice,
+        //                     'unit_price' => $unitPrice,
+
+        //                     'combo_discount' => $comboDiscount,
+        //                     'total_combo_discount' => round(
+        //                         $comboDiscount * $qty,
+        //                         2
+        //                     ),
+
+        //                     'line_total' => $lineTotal,
+
+        //                     'line_total_with_charges' => $lineTotalWithCharges,
+
+        //                     'is_combo_child' => $isCombo,
+        //                     'source_id' => $sourceProduct->id,
+        //                     'source_product' => $sourceProduct,
+        //                     'is_first_child' => $index === 0,
+
+        //                     'product_shipping_charge' => $productShippingCharge,
+        //                     'line_shipping_charge' => $lineShippingCharge,
+
+        //                     'product_service_charge' => $productServiceCharge,
+        //                     'line_service_charge' => $lineServiceCharge,
+        //                 ];
+        //             }
+        //         }
+
+        //         $totalSubtotal = round($totalSubtotal, 2);
+
+        //         // ============================================================
+        //         // PASS 2: COUPON + TAX + SHIPPING + SERVICE
+        //         // ============================================================
+
+        //         $itemsWithTaxSplit = [];
+
+        //         $totals = [
+        //             'subtotal' => 0.0,
+        //             'combo_discount' => 0.0,
+        //             'coupon_discount' => 0.0,
+        //             'tax' => 0.0,
+        //             'cgst' => 0.0,
+        //             'sgst' => 0.0,
+        //             'igst' => 0.0,
+        //             'shipping' => 0.0,
+        //             'service_charge' => 0.0,
+        //         ];
+
+        //         foreach ($itemsWithPrices as $row) {
+
+        //             $product = $row['product'];
+        //             $unitPrice = (float) $row['unit_price'];
+        //             $lineTotal = (float) $row['line_total'];
+        //             $quantity = (int) $row['quantity'];
+
+        //             $proportion = $totalSubtotal > 0
+        //                 ? $lineTotal / $totalSubtotal
+        //                 : 0;
+
+        //             $itemDiscount = round(
+        //                 $couponDiscount * $proportion,
+        //                 2
+        //             );
+
+        //             $discountedLineTotal = round(
+        //                 $lineTotal - $itemDiscount,
+        //                 2
+        //             );
+
+        //             $taxCategoryName = $product->taxCategory?->name ?? 'Default';
+        //             $taxCategoryRate = $product->taxCategory?->rate;
+
+        //             if (
+        //                 $taxCategoryRate === null
+        //                 && $this->isComboProduct($product)
+        //             ) {
+        //                 $taxCategoryRate = $this->resolveComboTaxRate($product);
+        //             }
+
+        //             $taxCategoryRate = (float) ($taxCategoryRate ?? 0);
+
+        //             $taxRate = 0;
+        //             $taxAmount = 0.0;
+
+        //             $recordTaxRate = $taxCategoryRate;
+
+        //             $recordTaxAmount = round(
+        //                 ($discountedLineTotal * $recordTaxRate) / 100,
+        //                 2
+        //             );
+
+        //             $supplierStateNorm = strtolower(trim((string) $supplierState));
+        //             $deliveryStateNorm = strtolower(trim((string) $deliveryState));
+
+        //             $isIntraState = $deliveryStateNorm === $supplierStateNorm;
+
+        //             $cgstRate = $sgstRate = $igstRate = 0.0;
+        //             $cgstAmount = $sgstAmount = $igstAmount = 0.0;
+
+        //             if ($isIntraState) {
+        //                 $cgstRate = $recordTaxRate / 2;
+        //                 $sgstRate = $recordTaxRate / 2;
+
+        //                 $cgstAmount = $recordTaxAmount / 2;
+        //                 $sgstAmount = $recordTaxAmount / 2;
+        //             } else {
+        //                 $igstRate = $recordTaxRate;
+        //                 $igstAmount = $recordTaxAmount;
+        //             }
+
+        //             $productShippingCharge = (float) $row['product_shipping_charge'];
+        //             $lineShippingCharge = (float) $row['line_shipping_charge'];
+
+        //             $productServiceCharge = (float) $row['product_service_charge'];
+        //             $lineServiceCharge = (float) $row['line_service_charge'];
+
+        //             $finalLineTotal = round(
+        //                 $discountedLineTotal
+        //                     + $taxAmount
+        //                     + $lineShippingCharge
+        //                     + $lineServiceCharge,
+        //                 2
+        //             );
+
+        //             $totals['subtotal'] += $lineTotal;
+        //             $totals['combo_discount'] += (float) $row['total_combo_discount'];
+        //             $totals['coupon_discount'] += $itemDiscount;
+
+        //             $totals['tax'] += $taxAmount;
+
+        //             $totals['cgst'] += $cgstAmount;
+        //             $totals['sgst'] += $sgstAmount;
+        //             $totals['igst'] += $igstAmount;
+
+        //             $totals['shipping'] += $lineShippingCharge;
+        //             $totals['service_charge'] += $lineServiceCharge;
+
+        //             $itemsWithTaxSplit[] = [
+        //                 'product_id' => $row['product_id'],
+        //                 'product' => $product,
+
+        //                 'variant_id' => $row['variant_id'],
+        //                 'variant' => $row['variant'],
+
+        //                 'quantity' => $quantity,
+
+        //                 'base_unit_price' => (float) $row['base_unit_price'],
+        //                 'unit_price' => $unitPrice,
+
+        //                 'combo_discount' => (float) $row['combo_discount'],
+        //                 'total_combo_discount' => (float) $row['total_combo_discount'],
+
+        //                 'line_total' => $lineTotal,
+        //                 'discounted_line_total' => $discountedLineTotal,
+        //                 'item_discount' => $itemDiscount,
+
+        //                 'tax_category' => $taxCategoryName,
+        //                 'tax_category_rate' => $taxCategoryRate,
+
+        //                 'tax_rate' => $taxRate,
+
+        //                 'cgst_rate' => $cgstRate,
+        //                 'sgst_rate' => $sgstRate,
+        //                 'igst_rate' => $igstRate,
+
+        //                 'cgst_amount' => $cgstAmount,
+        //                 'sgst_amount' => $sgstAmount,
+        //                 'igst_amount' => $igstAmount,
+
+        //                 'tax_amount' => $taxAmount,
+        //                 'record_tax_amount' => $recordTaxAmount,
+
+        //                 'final_line_total' => $finalLineTotal,
+
+        //                 'product_shipping_charge' => $productShippingCharge,
+        //                 'line_shipping_charge' => $lineShippingCharge,
+
+        //                 'product_service_charge' => $productServiceCharge,
+        //                 'line_service_charge' => $lineServiceCharge,
+
+        //                 'variant_sku' => $row['variant']?->sku,
+        //                 'variant_attributes' => $row['variant']?->attributes,
+
+        //                 'is_combo_child' => $row['is_combo_child'],
+        //                 'source_id' => $row['source_id'],
+        //             ];
+        //         }
+
+        //         foreach ($totals as $key => $value) {
+        //             $totals[$key] = round((float) $value, 2);
+        //         }
+
+        //         // ============================================================
+        //         // GRAND TOTAL
+        //         // ============================================================
+
+        //         $grandTotal = round(
+        //             $totals['subtotal']
+        //                 - $totals['coupon_discount']
+        //                 + $totals['tax']
+        //                 + $totals['shipping']
+        //                 + $totals['service_charge']
+        //                 - $coinRedeemedAmount,
+        //             2
+        //         );
+
+        //         // ============================================================
+        //         // TAX BREAKDOWN
+        //         // ============================================================
+
+        //         $taxBreakdown = [
+        //             'items' => array_map(function ($row) {
+
+        //                 return [
+        //                     'product_id' => $row['product_id'],
+        //                     'product_name' => $row['product']->name,
+        //                     'product_code' => $row['product']->product_code ?? null,
+
+        //                     'variant_id' => $row['variant_id'],
+        //                     'variant_sku' => $row['variant_sku'],
+        //                     'variant_attributes' => $row['variant_attributes'],
+
+        //                     'quantity' => $row['quantity'],
+        //                     'unit_price' => $row['unit_price'],
+
+        //                     'combo_discount_per_unit' => round(
+        //                         (float) $row['combo_discount'],
+        //                         2
+        //                     ),
+
+        //                     'total_combo_discount' => round(
+        //                         (float) $row['total_combo_discount'],
+        //                         2
+        //                     ),
+
+        //                     'line_total_before_discount' => round(
+        //                         (float) $row['line_total'],
+        //                         2
+        //                     ),
+
+        //                     'line_total_after_discount' => round(
+        //                         (float) $row['discounted_line_total'],
+        //                         2
+        //                     ),
+
+        //                     'tax_category' => $row['tax_category'],
+        //                     'tax_rate' => $row['tax_category_rate'],
+
+        //                     'cgst_rate' => round((float) $row['cgst_rate'], 2),
+        //                     'sgst_rate' => round((float) $row['sgst_rate'], 2),
+        //                     'igst_rate' => round((float) $row['igst_rate'], 2),
+
+        //                     'cgst_amount' => round((float) $row['cgst_amount'], 2),
+        //                     'sgst_amount' => round((float) $row['sgst_amount'], 2),
+        //                     'igst_amount' => round((float) $row['igst_amount'], 2),
+
+        //                     'tax_amount' => round(
+        //                         (float) $row['record_tax_amount'],
+        //                         2
+        //                     ),
+
+        //                     'line_total_after_tax' => round(
+        //                         (float) $row['discounted_line_total']
+        //                             + (float) $row['tax_amount'],
+        //                         2
+        //                     ),
+
+        //                     'shipping_charge_per_unit' => round(
+        //                         (float) $row['product_shipping_charge'],
+        //                         2
+        //                     ),
+
+        //                     'shipping_charge' => round(
+        //                         (float) $row['line_shipping_charge'],
+        //                         2
+        //                     ),
+
+        //                     'service_charge_per_unit' => round(
+        //                         (float) $row['product_service_charge'],
+        //                         2
+        //                     ),
+
+        //                     'total_service_charge' => round(
+        //                         (float) $row['line_service_charge'],
+        //                         2
+        //                     ),
+
+        //                     'line_total_including_charges' => round(
+        //                         (float) $row['final_line_total'],
+        //                         2
+        //                     ),
+
+        //                     'is_combo_child' => $row['is_combo_child'],
+        //                 ];
+        //             }, $itemsWithTaxSplit),
+
+        //             'summary' => [
+        //                 'subtotal' => round($totals['subtotal'], 2),
+
+        //                 'combo_discount' => round(
+        //                     $totals['combo_discount'],
+        //                     2
+        //                 ),
+
+        //                 'coupon_discount' => round(
+        //                     $totals['coupon_discount'],
+        //                     2
+        //                 ),
+
+        //                 'subtotal_after_discount' => round(
+        //                     $totals['subtotal'] - $totals['coupon_discount'],
+        //                     2
+        //                 ),
+
+        //                 'total_tax' => round(
+        //                     $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+        //                     2
+        //                 ),
+
+        //                 'total_cgst' => round($totals['cgst'], 2),
+        //                 'total_sgst' => round($totals['sgst'], 2),
+        //                 'total_igst' => round($totals['igst'], 2),
+
+        //                 'shipping_charge' => round($totals['shipping'], 2),
+
+        //                 'service_charge' => round(
+        //                     $totals['service_charge'],
+        //                     2
+        //                 ),
+
+        //                 'coin_redeemed' => $coinsUsed,
+
+        //                 'coin_redeemed_amount' => round(
+        //                     $coinRedeemedAmount,
+        //                     2
+        //                 ),
+
+        //                 'grand_total' => $grandTotal,
+        //             ],
+
+        //             'tax_by_category' => $this->calculateTaxByCategory(
+        //                 array_map(fn($r) => [
+        //                     'product_name' => $r['product']->name,
+        //                     'tax_category' => $r['tax_category'],
+        //                     'tax_rate' => $r['tax_category_rate'],
+        //                     'line_total_after_discount' => $r['discounted_line_total'],
+        //                     'tax_amount' => $r['record_tax_amount'],
+        //                     'cgst_amount' => $r['cgst_amount'],
+        //                     'sgst_amount' => $r['sgst_amount'],
+        //                     'igst_amount' => $r['igst_amount'],
+        //                 ], $itemsWithTaxSplit)
+        //             ),
+
+        //             'delivery_state' => $deliveryState,
+        //             'supplier_state' => $supplierState,
+        //         ];
+
+        //         // ============================================================
+        //         // CREATE ORDER
+        //         // ============================================================
+
+        //         $order = Order::create([
+        //             'order_reference' => 'ORD' . strtoupper(uniqid()),
+
+        //             'user_id' => $user->id,
+
+        //             'billing_address_id' => $data['address_id'],
+        //             'delivery_address_id' => $data['address_id'],
+
+        //             'order_type' => $useDistributorPrice ? 'distributor' : 'retail',
+
+        //             'subtotal' => round($totals['subtotal'], 2),
+
+        //             'total_gst' => round(
+        //                 $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+        //                 2
+        //             ),
+
+        //             'total_cgst' => round($totals['cgst'], 2),
+        //             'total_sgst' => round($totals['sgst'], 2),
+        //             'total_igst' => round($totals['igst'], 2),
+
+        //             'shipping_charge' => round($totals['shipping'], 2),
+
+        //             'shipping_method_id' => null,
+
+        //             'coupon_code' => $couponCode,
+
+        //             'coupon_discount' => round(
+        //                 $totals['coupon_discount'],
+        //                 2
+        //             ),
+
+        //             'coin_redeemed' => $coinsUsed,
+
+        //             'coin_redeemed_amount' => round(
+        //                 $coinRedeemedAmount,
+        //                 2
+        //             ),
+
+        //             'total_payable' => $grandTotal,
+
+        //             'amount_paid' => 0,
+
+        //             'status' => 'pending',
+
+        //             'tax_breakdown' => json_encode($taxBreakdown),
+        //             'summary_data' => json_encode($summary),
+
+        //             'payment_gateway' => $data['payment_gateway'] ?? null,
+
+        //             'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+        //         ]);
+
+        //         // ============================================================
+        //         // CREATE ORDER LINES
+        //         // ============================================================
+
+        //         foreach ($itemsWithTaxSplit as $row) {
+
+        //             OrderLine::create([
+        //                 'order_id' => $order->id,
+
+        //                 'item_reference_id' => $this->generateItemReference(),
+
+        //                 'product_id' => $row['product_id'],
+        //                 'variant_id' => $row['variant_id'],
+
+        //                 'quantity' => (int) $row['quantity'],
+
+        //                 'unit_price' => round(
+        //                     (float) $row['unit_price'],
+        //                     2
+        //                 ),
+
+        //                 'shipping_charge' => round(
+        //                     (float) $row['product_shipping_charge'],
+        //                     2
+        //                 ),
+
+        //                 'gst_rate' => round(
+        //                     (float) $row['tax_category_rate'],
+        //                     2
+        //                 ),
+
+        //                 'cgst_rate' => round((float) $row['cgst_rate'], 2),
+        //                 'sgst_rate' => round((float) $row['sgst_rate'], 2),
+        //                 'igst_rate' => round((float) $row['igst_rate'], 2),
+
+        //                 'gst_amount' => round(
+        //                     (float) $row['record_tax_amount'],
+        //                     2
+        //                 ),
+
+        //                 'cgst_amount' => round((float) $row['cgst_amount'], 2),
+        //                 'sgst_amount' => round((float) $row['sgst_amount'], 2),
+        //                 'igst_amount' => round((float) $row['igst_amount'], 2),
+
+        //                 'line_total' => round(
+        //                     (float) $row['final_line_total'],
+        //                     2
+        //                 ),
+
+        //                 'commissionable_volume' => (float) (
+        //                     $row['product']->commissionable_volume ?? 0
+        //                 ),
+        //             ]);
+        //         }
+
+        //         // ============================================================
+        //         // IGNITE CV ALLOCATION
+        //         // ============================================================
+
+        //         if ($order->order_type === 'distributor') {
+
+        //             $cacheKey = "ignite_manual_alloc:{$order->user_id}";
+
+        //             $manualAllocation = Cache::get($cacheKey);
+
+        //             $this->saveValidatedIgniteAllocation(
+        //                 $order,
+        //                 $manualAllocation
+        //             );
+
+        //             DB::afterCommit(function () use ($cacheKey) {
+        //                 Cache::forget($cacheKey);
+        //             });
+        //         }
+
+        //         // ============================================================
+        //         // RESERVE INVENTORY
+        //         // ============================================================
+
+        //         /** @var InventoryReservationService $reservationService */
+        //         $reservationService = app(InventoryReservationService::class);
+
+        //         $reservationItems = [];
+
+        //         foreach ($order->lines()->get() as $line) {
+
+        //             $reservationItems[] = [
+        //                 'product_id' => $line->product_id,
+        //                 'variant_id' => $line->variant_id,
+        //                 'quantity' => (int) $line->quantity,
+        //                 'item_reference_id' => $line->item_reference_id,
+        //             ];
+        //         }
+
+        //         $reservation = $reservationService->reserve(
+        //             $order->id,
+        //             $reservationItems,
+        //             1
+        //         );
+
+        //         $order->update([
+        //             'reservation_token' => $reservation['token'],
+        //             'reservation_expires_at' => $reservation['expires_at'],
+        //         ]);
+
+        //         // ============================================================
+        //         // UPDATE COIN REDEMPTION
+        //         // ============================================================
+
+        //         if ($coinRedemption) {
+        //             $coinRedemption->update([
+        //                 'order_id' => $order->id
+        //             ]);
+        //         }
+
+        //         // ============================================================
+        //         // PAYMENT GATEWAY
+        //         // ============================================================
+
+        //         $gateway = $data['payment_gateway'] ?? null;
+
+        //         $gatewayPayload = [];
+
+        //         if ($gateway === 'razorpay') {
+
+        //             $razorpayService = app(
+        //                 \App\Services\PaymentGateway\RazorpayService::class
+        //             );
+
+        //             $razorpayOrder = $razorpayService->createOrder($order);
+
+        //             $gatewayPayload = [
+        //                 'razorpay_order_id' => $razorpayOrder['id'],
+        //                 'razorpay_key' => config('services.razorpay.key_id'),
+        //             ];
+        //         } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
+
+        //             $gatewayPayload = [
+        //                 'payment_status' => 'pending',
+        //                 'hdfc_gateway_key' => $gateway,
+        //                 'payment_initiation_required' => true,
+        //             ];
+        //         } elseif ($gateway === 'axispg') {
+
+        //             $axispg = new \App\Services\PaymentGateway\AxisPgService(
+        //                 config('services.axispg')
+        //             );
+
+        //             $checkoutData = $axispg->createCheckoutPayload($order);
+
+        //             $gatewayPayload = [
+        //                 'payment_status' => 'pending',
+        //                 'axispg_gateway_key' => 'axispg',
+        //                 'payment_initiation_required' => true,
+        //                 'axispg_checkout' => $checkoutData,
+        //             ];
+        //         } else {
+        //             throw new \Exception(
+        //                 'Unsupported payment gateway: ' . $gateway
+        //             );
+        //         }
+
+        //         // ============================================================
+        //         // RESPONSE
+        //         // ============================================================
+
+        //         return array_merge([
+
+        //             'order_id' => $order->id,
+
+        //             'order_reference' => $order->order_reference,
+
+        //             'total_items' => count($itemsWithTaxSplit),
+
+        //             'subtotal' => round($totals['subtotal'], 2),
+
+        //             'shipping_charge' => round(
+        //                 $totals['shipping'],
+        //                 2
+        //             ),
+
+        //             'service_charge' => round(
+        //                 $totals['service_charge'],
+        //                 2
+        //             ),
+
+        //             'total_amount' => $grandTotal,
+
+        //             'status' => 'pending',
+
+        //             'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+
+        //             'gateway' => $gateway,
+
+        //             'reservation_expires_at' => $reservation['expires_at']
+        //                 ->toIso8601String(),
+
+        //             'tax_split' => [
+        //                 'delivery_state' => $deliveryState,
+        //                 'supplier_state' => $supplierState,
+
+        //                 'total_cgst' => round($totals['cgst'], 2),
+        //                 'total_sgst' => round($totals['sgst'], 2),
+        //                 'total_igst' => round($totals['igst'], 2),
+        //             ],
+
+        //             // NEW: expose for transparency
+        //             'show_distributor_price' => $showDistributorPrice,
+        //             'use_distributor_price'  => $useDistributorPrice,
+
+        //         ], $gatewayPayload);
+        //     });
+        // }
+            public function placeOrder(int $userId, array $data): array
         {
             $address = Address::findOrFail($data['address_id']);
             $user = User::findOrFail($userId);
@@ -5485,7 +6355,8 @@ class CheckoutService
                     'billing_address_id' => $data['address_id'],
                     'delivery_address_id' => $data['address_id'],
 
-                    'order_type' => $useDistributorPrice ? 'distributor' : 'retail',
+                    // Order classification follows account type, not price eligibility.
+                    'order_type' => $user->isDistributor() ? 'distributor' : 'retail',
 
                     'subtotal' => round($totals['subtotal'], 2),
 
@@ -5743,6 +6614,7 @@ class CheckoutService
                 ], $gatewayPayload);
             });
         }
+
 
     // protected function shouldShowDistributorPrice(?int $userId): bool
     // {
