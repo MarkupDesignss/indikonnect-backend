@@ -6733,9 +6733,265 @@ class ProductController extends Controller
     /**
      * Get product sections (new arrivals, best sellers, best offers) with variants
      */
+    // public function getProductSections(Request $request)
+    // {
+    //     //  FIX: Use Auth user's account_type instead of request query
+    //     $userId = $request->query('user_id');
+
+    //     $user = $userId ? User::find($userId) : null;
+
+    //     $userType = ($user && $user->account_type === 'distributor')
+    //         ? 'distributor'
+    //         : 'customer';
+
+    //     // 1. NEW ARRIVALS - Products created within last 30 days
+    //     $newArrivals = Product::with([
+    //         'category',
+    //         'subcategory',
+    //         'brand',
+    //         'taxCategory',
+    //         'images',
+    //         'variants.images'
+    //     ])
+    //         ->where('is_published', true)
+    //         ->where('created_at', '>=', now()->subDays(30))
+    //         ->orderBy('created_at', 'desc')
+    //         ->limit(10)
+    //         ->get();
+
+    //     // 2. BEST SELLERS
+    //     $bestSellerIds = DB::table('products')
+    //         ->where('is_best_seller', 1)
+    //         ->where('is_published', 1)
+    //         ->orderBy('id', 'DESC')
+    //         ->limit(25)
+    //         ->pluck('id')
+    //         ->toArray();
+
+    //     $bestSellers = Product::with([
+    //         'category',
+    //         'subcategory',
+    //         'brand',
+    //         'taxCategory',
+    //         'images',
+    //         'variants.images'
+    //     ])
+    //         ->whereIn('id', $bestSellerIds)
+    //         ->where('is_published', true)
+    //         ->get();
+
+    //     // If no best sellers found, get default products
+    //     if ($bestSellers->isEmpty()) {
+    //         $bestSellers = Product::with([
+    //             'category',
+    //             'subcategory',
+    //             'brand',
+    //             'taxCategory',
+    //             'images',
+    //             'variants.images'
+    //         ])
+    //             ->where('is_published', true)
+    //             ->limit(8)
+    //             ->get();
+    //     }
+
+    //     // 3. BEST OFFERS
+    //     $bestOffers = Product::with([
+    //         'category',
+    //         'subcategory',
+    //         'brand',
+    //         'taxCategory',
+    //         'images',
+    //         'variants.images'
+    //     ])
+    //         ->where('is_published', true)
+    //         ->where(function ($query) use ($userType) {
+    //             if ($userType === 'distributor') {
+    //                 $query->whereNotNull('distributor_discount_value')
+    //                     ->where('distributor_discount_value', '>=', 0);
+    //             } else {
+    //                 $query->whereNotNull('retail_discount_value')
+    //                     ->where('retail_discount_value', '>=', 0);
+    //             }
+    //         })
+    //         ->orderBy('created_at', 'desc')
+    //         ->limit(10)
+    //         ->get();
+
+    //     // ============================================================
+    //     // COMBO CHILDREN
+    //     // ============================================================
+    //     $allProductsForCombo = collect()
+    //         ->merge($newArrivals)
+    //         ->merge($bestSellers)
+    //         ->merge($bestOffers)
+    //         ->unique('id')
+    //         ->values();
+
+    //     $comboChildren = $this->buildComboChildrenMap($allProductsForCombo);
+
+    //     // Wishlist
+    //     $userId = $request->query('user_id') ?? ($user ? $user->id : null);
+    //     $wishlistIds = [];
+    //     if ($userId) {
+    //         $wishlistIds = DB::table('wishlists')
+    //             ->where('user_id', $userId)
+    //             ->pluck('product_id')
+    //             ->toArray();
+    //     }
+
+    //     // Format function for products
+    //     $formatProducts = function ($products, $wishlistIds, $sectionType, $comboChildren) use ($userType) {
+    //         return $products->map(function ($product) use ($wishlistIds, $sectionType, $userType, $comboChildren) {
+
+    //             $isWishlisted = in_array($product->id, $wishlistIds);
+
+    //             //  FIX: Resolve shipping charge properly
+    //             $shipping = (float) ($product->shipping_charge ?? 0);
+
+    //             //  FIX: Trust the DB prices directly (no double-discounting)
+    //             if ($userType === 'distributor') {
+    //                 // $originalPrice = (float) ($product->distributor_mrp ?? $product->retail_mrp ?? 0);
+    //                 // $basePrice = (float) ($product->distributor_price ?? $product->retail_price ?? 0);
+    //                 $originalPrice = (float) ($product->retail_price ?? $product->retail_price ?? 0);
+    //                 $basePrice = (float) ($product->distributor_price ?? $product->distributor_price ?? 0);
+    //             } else {
+    //                 $originalPrice = (float) ($product->retail_mrp ?? 0);
+    //                 $basePrice = (float) ($product->retail_price ?? 0);
+    //             }
+
+    //             // Current price includes shipping
+    //             $currentPrice = $basePrice;
+    //             // $currentPrice = $basePrice + $shipping;
+
+    //             //  FIX: Discounted price matches current price (since retail_price is already discounted in DB).
+    //             $discountedPrice = $currentPrice;
+
+    //             //  FIX: Calculate discount % based on MRP vs Base Price (not shipping-inflated price)
+    //             $discountPercentage = 0;
+    //             if ($originalPrice > $basePrice && $originalPrice > 0) {
+    //                 $discountPercentage = round((($originalPrice - $basePrice) / $originalPrice) * 100);
+    //             }
+
+    //             $hasDiscount = $originalPrice > $basePrice;
+
+    //             // Reviews
+    //             $averageRating = ProductReview::where('product_id', $product->id)
+    //                 ->where('status', 'approved')
+    //                 ->avg('rating');
+
+    //             $totalReviews = ProductReview::where('product_id', $product->id)
+    //                 ->where('status', 'approved')
+    //                 ->count();
+
+    //             // Order count
+    //             $orderCount = DB::table('order_lines')
+    //                 ->where('product_id', $product->id)
+    //                 ->count();
+
+    //             $variantsSummary = $this->getVariantsSummary($product->variants);
+
+    //             $primaryImage = $product->images->where('is_primary', true)->first()
+    //                 ?? $product->images->first();
+
+    //             return [
+    //                 'id' => $product->id,
+    //                 'name' => $product->name,
+    //                 'slug' => $product->slug,
+    //                 'description' => $product->description,
+    //                 'product_code' => $product->product_code,
+
+    //                 'brand_id' => $product->brand_id,
+    //                 'allowed_purchsed' => $product->allowed_purchsed,
+    //                 'brand' => $product->brand ? [
+    //                     'id' => $product->brand->id,
+    //                     'name' => $product->brand->title,
+    //                     'slug' => $product->brand->slug,
+    //                 ] : null,
+
+    //                 'category' => $product->category ? [
+    //                     'id' => $product->category->id,
+    //                     'name' => $product->category->title,
+    //                     'slug' => $product->category->slug,
+    //                 ] : null,
+
+    //                 'subcategory_id' => $product->subcategory_id,
+    //                 'subcategory' => $product->subcategory ? [
+    //                     'id' => $product->subcategory->id,
+    //                     'category_id' => $product->subcategory->category_id,
+    //                     'name' => $product->subcategory->name,
+    //                     'slug' => $product->subcategory->slug,
+    //                 ] : null,
+
+    //                 //  Prices
+    //                 'original_price' => $originalPrice,
+    //                 'current_price' => $currentPrice,
+    //                 'discounted_price' => $discountedPrice,
+    //                 'discount_percentage' => $discountPercentage,
+    //                 'has_discount' => $hasDiscount,
+
+    //                 'stock_quantity' => (int) $product->stock_quantity,
+    //                 'stock_status' => $this->getProductStatus($product),
+    //                 'is_published' => (bool) $product->is_published,
+    //                 'is_trending' => (bool) $product->is_trending,
+    //                 'is_wishlisted' => $isWishlisted,
+
+    //                 'is_new_arrival' => $sectionType === 'new_arrivals',
+    //                 'is_best_seller' => $sectionType === 'best_sellers',
+    //                 'is_best_offer' => $sectionType === 'best_offers',
+
+    //                 'order_count' => $orderCount,
+    //                 'variants_summary' => $variantsSummary,
+
+    //                 'reviews_summary' => [
+    //                     'average_rating' => round((float) $averageRating, 1),
+    //                     'total_reviews' => (int) $totalReviews,
+    //                 ],
+
+    //                 'primary_image_url' => $primaryImage
+    //                     ? asset('storage/' . $primaryImage->image)
+    //                     : null,
+
+    //                 'product_type' => $this->isComboProduct($product) ? 'combo' : 'single',
+    //                 'combo_products' => $this->isComboProduct($product)
+    //                     ? ($comboChildren[$product->id] ?? [])
+    //                     : [],
+    //             ];
+    //         })->values()->toArray();
+    //     };
+
+    //     $newArrivalsFormatted = $formatProducts($newArrivals, $wishlistIds, 'new_arrivals', $comboChildren);
+    //     $bestSellersFormatted = $formatProducts($bestSellers, $wishlistIds, 'best_sellers', $comboChildren);
+    //     $bestOffersFormatted  = $formatProducts($bestOffers,  $wishlistIds, 'best_offers',  $comboChildren);
+
+    //     return response()->json([
+    //         'status' => 'success',
+    //         'message' => 'Products sections retrieved successfully',
+    //         'user_type' => $userType, // This will now reliably reflect the logged-in user's role
+    //         'data' => [
+    //             'new_arrivals' => [
+    //                 'title' => 'New Arrivals',
+    //                 'count' => count($newArrivalsFormatted),
+    //                 'products' => $newArrivalsFormatted,
+    //             ],
+    //             'best_sellers' => [
+    //                 'title' => 'Best Sellers',
+    //                 'count' => count($bestSellersFormatted),
+    //                 'products' => $bestSellersFormatted,
+    //             ],
+    //             'best_offers' => [
+    //                 'title' => 'Best Offers',
+    //                 'count' => count($bestOffersFormatted),
+    //                 'products' => $bestOffersFormatted,
+    //             ],
+    //         ],
+    //     ]);
+    // }
+
+
     public function getProductSections(Request $request)
     {
-        //  FIX: Use Auth user's account_type instead of request query
+        // FIX: Use Auth user's account_type instead of request query
         $userId = $request->query('user_id');
 
         $user = $userId ? User::find($userId) : null;
@@ -6743,6 +6999,12 @@ class ProductController extends Controller
         $userType = ($user && $user->account_type === 'distributor')
             ? 'distributor'
             : 'customer';
+
+        // NEW: Check if distributor price should be shown
+        $showDistributorPrice = $this->shouldShowDistributorPrice($user?->id ?? null);
+
+        // Effective distributor status (True sirf tab jab distributor ho AUR condition true ho)
+        $useDistributorPrice = ($userType === 'distributor' && $showDistributorPrice);
 
         // 1. NEW ARRIVALS - Products created within last 30 days
         $newArrivals = Product::with([
@@ -6805,8 +7067,8 @@ class ProductController extends Controller
             'variants.images'
         ])
             ->where('is_published', true)
-            ->where(function ($query) use ($userType) {
-                if ($userType === 'distributor') {
+            ->where(function ($query) use ($useDistributorPrice) {
+                if ($useDistributorPrice) {
                     $query->whereNotNull('distributor_discount_value')
                         ->where('distributor_discount_value', '>=', 0);
                 } else {
@@ -6841,20 +7103,19 @@ class ProductController extends Controller
         }
 
         // Format function for products
-        $formatProducts = function ($products, $wishlistIds, $sectionType, $comboChildren) use ($userType) {
-            return $products->map(function ($product) use ($wishlistIds, $sectionType, $userType, $comboChildren) {
+        $formatProducts = function ($products, $wishlistIds, $sectionType, $comboChildren) use ($useDistributorPrice, $showDistributorPrice) {
+            return $products->map(function ($product) use ($wishlistIds, $sectionType, $useDistributorPrice, $showDistributorPrice, $comboChildren) {
 
                 $isWishlisted = in_array($product->id, $wishlistIds);
 
-                //  FIX: Resolve shipping charge properly
+                // FIX: Resolve shipping charge properly
                 $shipping = (float) ($product->shipping_charge ?? 0);
 
-                //  FIX: Trust the DB prices directly (no double-discounting)
-                if ($userType === 'distributor') {
-                    // $originalPrice = (float) ($product->distributor_mrp ?? $product->retail_mrp ?? 0);
-                    // $basePrice = (float) ($product->distributor_price ?? $product->retail_price ?? 0);
-                    $originalPrice = (float) ($product->retail_price ?? $product->retail_price ?? 0);
-                    $basePrice = (float) ($product->distributor_price ?? $product->distributor_price ?? 0);
+                // FIX: Trust the DB prices directly (no double-discounting)
+                // Yahan $useDistributorPrice use kiya hai instead of $userType === 'distributor'
+                if ($useDistributorPrice) {
+                    $originalPrice = (float) ($product->distributor_mrp ?? $product->retail_price ?? 0);
+                    $basePrice = (float) ($product->distributor_price ?? $product->retail_price ?? 0);
                 } else {
                     $originalPrice = (float) ($product->retail_mrp ?? 0);
                     $basePrice = (float) ($product->retail_price ?? 0);
@@ -6864,10 +7125,10 @@ class ProductController extends Controller
                 $currentPrice = $basePrice;
                 // $currentPrice = $basePrice + $shipping;
 
-                //  FIX: Discounted price matches current price (since retail_price is already discounted in DB).
+                // FIX: Discounted price matches current price (since retail_price is already discounted in DB).
                 $discountedPrice = $currentPrice;
 
-                //  FIX: Calculate discount % based on MRP vs Base Price (not shipping-inflated price)
+                // FIX: Calculate discount % based on MRP vs Base Price (not shipping-inflated price)
                 $discountPercentage = 0;
                 if ($originalPrice > $basePrice && $originalPrice > 0) {
                     $discountPercentage = round((($originalPrice - $basePrice) / $originalPrice) * 100);
@@ -6923,7 +7184,7 @@ class ProductController extends Controller
                         'slug' => $product->subcategory->slug,
                     ] : null,
 
-                    //  Prices
+                    // Prices (Used $useDistributorPrice based logic above)
                     'original_price' => $originalPrice,
                     'current_price' => $currentPrice,
                     'discounted_price' => $discountedPrice,
@@ -6967,7 +7228,8 @@ class ProductController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'Products sections retrieved successfully',
-            'user_type' => $userType, // This will now reliably reflect the logged-in user's role
+            'user_type' => $userType, // Distributor h ya customer
+            'show_distributor_price' => $showDistributorPrice, // Frontend ke liye meta flag
             'data' => [
                 'new_arrivals' => [
                     'title' => 'New Arrivals',
