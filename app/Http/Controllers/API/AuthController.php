@@ -6563,225 +6563,630 @@ class AuthController extends Controller
     //     }
     // }
 
-        public function profile()
-    {
-        try {
+    //     public function profile()
+    // {
+    //     try {
 
-            //$user = Auth::user();
-            $user = auth('sanctum')->user();
+    //         //$user = Auth::user();
+    //         $user = auth('sanctum')->user();
 
-            if (!$user) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Unauthorized',
-                ], 401);
-            }
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Unauthorized',
+    //             ], 401);
+    //         }
 
-            // NEW: decide whether to show distributor price
-            $showDistributorPrice = $this->shouldShowDistributorPrice($user->id);
+    //         // NEW: decide whether to show distributor price
+    //         $showDistributorPrice = $this->shouldShowDistributorPrice($user->id);
 
-            // Load user relationships
-            $user->load([
-                'roles',
-                'latestCorrectionRequest',
-            ]);
+    //         // Load user relationships
+    //         $user->load([
+    //             'roles',
+    //             'latestCorrectionRequest',
+    //         ]);
 
-            // ─────────────────────────────────────────────
-            // Latest pending PHONE request
-            // ─────────────────────────────────────────────
-            $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
-                ->where('type', 'phone_request')
-                ->where('status', 'pending')
-                ->latest('id')
-                ->first();
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending PHONE request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'phone_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
 
-            // ─────────────────────────────────────────────
-            // Latest pending EMAIL request
-            // ─────────────────────────────────────────────
-            $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
-                ->where('type', 'email_request')
-                ->where('status', 'pending')
-                ->latest('id')
-                ->first();
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending EMAIL request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'email_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
 
-            // Get user beneficiaries
-            $beneficiaries = Beneficiary::where('user_id', $user->id)
-                ->select('id', 'user_id', 'full_name', 'relationship', 'age')
-                ->orderBy('created_at', 'desc')
-                ->get();
+    //         // Get user beneficiaries
+    //         $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //             ->orderBy('created_at', 'desc')
+    //             ->get();
 
-            // Auto-heal legacy email request (reason me email pada ho)
-            if (
-                $latestPendingEmailRequest &&
-                empty($latestPendingEmailRequest->new_email) &&
-                !empty($latestPendingEmailRequest->reason) &&
-                filter_var($latestPendingEmailRequest->reason, FILTER_VALIDATE_EMAIL)
-            ) {
-                $latestPendingEmailRequest->new_email = $latestPendingEmailRequest->reason;
-                $latestPendingEmailRequest->reason    = 'Email change requested by user';
-            }
+    //         // Auto-heal legacy email request (reason me email pada ho)
+    //         if (
+    //             $latestPendingEmailRequest &&
+    //             empty($latestPendingEmailRequest->new_email) &&
+    //             !empty($latestPendingEmailRequest->reason) &&
+    //             filter_var($latestPendingEmailRequest->reason, FILTER_VALIDATE_EMAIL)
+    //         ) {
+    //             $latestPendingEmailRequest->new_email = $latestPendingEmailRequest->reason;
+    //             $latestPendingEmailRequest->reason    = 'Email change requested by user';
+    //         }
 
-            // Format DOB
-            if ($user->date_of_birth) {
-                $user->date_of_birth = Carbon::parse($user->date_of_birth)
-                    ->format('Y-m-d');
-            }
+    //         // Format DOB
+    //         if ($user->date_of_birth) {
+    //             $user->date_of_birth = Carbon::parse($user->date_of_birth)
+    //                 ->format('Y-m-d');
+    //         }
 
-            $hasPurchasedMandatoryProduct = DB::table('order_lines')
-                ->join('orders', 'orders.id', '=', 'order_lines.order_id')
-                ->where('orders.user_id', $user->id)
-                ->where('order_lines.product_id', 32)
-                ->whereIn('orders.status', [
-                    'confirmed',
-                    'dispatched',
-                    'partial_dispatched',
-                    'shipped',
-                    'partial_shipped',
-                    'partial_delivered',
-                    'delivered',
-                ])
-                ->whereNull('orders.deleted_at')
-                ->exists();
+    //         $hasPurchasedMandatoryProduct = DB::table('order_lines')
+    //             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //             ->where('orders.user_id', $user->id)
+    //             ->where('order_lines.product_id', 32)
+    //             ->whereIn('orders.status', [
+    //                 'confirmed',
+    //                 'dispatched',
+    //                 'partial_dispatched',
+    //                 'shipped',
+    //                 'partial_shipped',
+    //                 'partial_delivered',
+    //                 'delivered',
+    //             ])
+    //             ->whereNull('orders.deleted_at')
+    //             ->exists();
 
-            $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
-                ->whereHas('items', function ($query) {
-                    $query->where('product_id', 32);
-                })
-                ->exists();
+    //         $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+    //             ->whereHas('items', function ($query) {
+    //                 $query->where('product_id', 32);
+    //             })
+    //             ->exists();
 
-            $canBuy = (
-                $hasPurchasedMandatoryProduct ||
-                $hasMandatoryProductInCart
-            ) ? 1 : 0;
+    //         $canBuy = (
+    //             $hasPurchasedMandatoryProduct ||
+    //             $hasMandatoryProductInCart
+    //         ) ? 1 : 0;
 
-            // Get rejection duration from settings
-            $rejectionDays = $this->getCorrectionRejectionDays();
+    //         // Get rejection duration from settings
+    //         $rejectionDays = $this->getCorrectionRejectionDays();
 
-            $nextAllowedAt = null;
-            $canResubmit = true;
+    //         $nextAllowedAt = null;
+    //         $canResubmit = true;
 
-            $latestCorrection = $user->latestCorrectionRequest;
+    //         $latestCorrection = $user->latestCorrectionRequest;
 
-            if (
-                $latestCorrection &&
-                $latestCorrection->status === 'rejected' &&
-                $latestCorrection->rejected_at
-            ) {
-                $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
-                    ->addDays($rejectionDays);
+    //         if (
+    //             $latestCorrection &&
+    //             $latestCorrection->status === 'rejected' &&
+    //             $latestCorrection->rejected_at
+    //         ) {
+    //             $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+    //                 ->addDays($rejectionDays);
 
-                $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
-            }
+    //             $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+    //         }
 
-            // Load distributor profile if distributor
-            if ($user->account_type === 'distributor') {
-                $user->load('distributorProfile');
+    //         // Load distributor profile if distributor
+    //         if ($user->account_type === 'distributor') {
+    //             $user->load('distributorProfile');
 
-                if (!empty($user->distributor_id)) {
-                    $user->distributor_id = preg_replace('/-\d+$/', '', $user->distributor_id);
-                }
-            }
+    //             if (!empty($user->distributor_id)) {
+    //                 $user->distributor_id = preg_replace('/-\d+$/', '', $user->distributor_id);
+    //             }
+    //         }
 
-            // Profile picture full URL
-            if (!empty($user->profile_picture)) {
-                $user->profile_picture = asset(
-                    'storage/profile_pictures/' . basename($user->profile_picture)
-                );
-            }
+    //         // Profile picture full URL
+    //         if (!empty($user->profile_picture)) {
+    //             $user->profile_picture = asset(
+    //                 'storage/profile_pictures/' . basename($user->profile_picture)
+    //             );
+    //         }
 
-            // Extra distributor link
-            $extra = [];
+    //         // Extra distributor link
+    //         $extra = [];
 
-            if ($user->account_type === 'distributor') {
+    //         if ($user->account_type === 'distributor') {
 
-                // Base URL from env (fallback to old hardcoded value if env missing)
-                $distributorFrontendUrl = rtrim(
-                    config('app.distributor_frontend_url', env(
-                        'DISTRIBUTOR_FRONTEND_URL',
-                        ''
-                    )),
-                    '/'
-                );
+    //             // Base URL from env (fallback to old hardcoded value if env missing)
+    //             $distributorFrontendUrl = rtrim(
+    //                 config('app.distributor_frontend_url', env(
+    //                     'DISTRIBUTOR_FRONTEND_URL',
+    //                     ''
+    //                 )),
+    //                 '/'
+    //             );
 
-                $extra['distributor_link'] = $distributorFrontendUrl
-                    . '/'
-                    . $user->distributor_id;
-            }
+    //             $extra['distributor_link'] = $distributorFrontendUrl
+    //                 . '/'
+    //                 . $user->distributor_id;
+    //         }
 
-            $buybackActivateRaw = DB::table('settings')
-                ->where('key', 'buyback_activate')
-                ->value('value');
-            $buybackActivate = filter_var($buybackActivateRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
-            $buybackActivate = $buybackActivate ?? false;
+    //         $buybackActivateRaw = DB::table('settings')
+    //             ->where('key', 'buyback_activate')
+    //             ->value('value');
+    //         $buybackActivate = filter_var($buybackActivateRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    //         $buybackActivate = $buybackActivate ?? false;
 
-            // ─────────────────────────────────────────────
-            //  user ko array me convert karo aur
-            // latest_correction_request ko OVERRIDE karo
-            // (dono pending requests yahi key me bhejo)
-            // ─────────────────────────────────────────────
-            $userArray = $user->toArray();
+    //         // ─────────────────────────────────────────────
+    //         //  user ko array me convert karo aur
+    //         // latest_correction_request ko OVERRIDE karo
+    //         // (dono pending requests yahi key me bhejo)
+    //         // ─────────────────────────────────────────────
+    //         $userArray = $user->toArray();
 
-            $userArray['latest_correction_request'] = [
-                'phone' => $latestPendingPhoneRequest,
-                'email' => $latestPendingEmailRequest,
-            ];
+    //         $userArray['latest_correction_request'] = [
+    //             'phone' => $latestPendingPhoneRequest,
+    //             'email' => $latestPendingEmailRequest,
+    //         ];
 
-            return response()->json([
-                'status'  => true,
-                'message' => 'Profile fetched successfully',
-                'user'    => $userArray,
-                'extra'   => $extra,
-                'can_buy' => $canBuy,
-                'beneficiaries' => $beneficiaries,
-                // Correction rejection information
-                'buyback_activate'          => $buybackActivate,
-                'correction_rejection_days' => $rejectionDays,
-                'next_allowed_at'           => $nextAllowedAt
-                    ? $nextAllowedAt->format('Y-m-d H:i:s')
-                    : null,
-                'can_resubmit_correction'   => $canResubmit,
+    //         return response()->json([
+    //             'status'  => true,
+    //             'message' => 'Profile fetched successfully',
+    //             'user'    => $userArray,
+    //             'extra'   => $extra,
+    //             'can_buy' => $canBuy,
+    //             'beneficiaries' => $beneficiaries,
+    //             // Correction rejection information
+    //             'buyback_activate'          => $buybackActivate,
+    //             'correction_rejection_days' => $rejectionDays,
+    //             'next_allowed_at'           => $nextAllowedAt
+    //                 ? $nextAllowedAt->format('Y-m-d H:i:s')
+    //                 : null,
+    //             'can_resubmit_correction'   => $canResubmit,
 
-                // NEW
-                'show_distributor_price'    => $showDistributorPrice,
+    //             // NEW
+    //             'show_distributor_price'    => $showDistributorPrice,
 
-            ], 200);
-        } catch (\Exception $e) {
+    //         ], 200);
+    //     } catch (\Exception $e) {
 
-            Log::error('Profile API failed.', [
-                'user_id' => Auth::id(),
-                'error'   => $e->getMessage(),
-            ]);
+    //         Log::error('Profile API failed.', [
+    //             'user_id' => Auth::id(),
+    //             'error'   => $e->getMessage(),
+    //         ]);
 
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+
+    public function profile()
+{
+    try {
+
+        $user = auth('sanctum')->user();
+
+        if (!$user) {
             return response()->json([
                 'status'  => false,
-                'message' => $e->getMessage(),
-            ], 500);
+                'message' => 'Unauthorized',
+            ], 401);
         }
+
+        // Distributor pricing and Ignite membership details
+        $pricingDetails = $this->getDistributorPricingDetails($user);
+
+        $showDistributorPrice = $pricingDetails['show_distributor_price'];
+        $qualifiedAt = $pricingDetails['qualified_at'];
+        $membershipStatus = $pricingDetails['membership_status'];
+
+        // Load user relationships
+        $user->load([
+            'roles',
+            'latestCorrectionRequest',
+        ]);
+
+        // Latest pending PHONE request
+        $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+            ->where('type', 'phone_request')
+            ->where('status', 'pending')
+            ->latest('id')
+            ->first();
+
+        // Latest pending EMAIL request
+        $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+            ->where('type', 'email_request')
+            ->where('status', 'pending')
+            ->latest('id')
+            ->first();
+
+        // Get user beneficiaries
+        $beneficiaries = Beneficiary::where('user_id', $user->id)
+            ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+            ->orderBy('created_at', 'desc')
+            ->get();
+
+        // Auto-heal legacy email request
+        if (
+            $latestPendingEmailRequest &&
+            empty($latestPendingEmailRequest->new_email) &&
+            !empty($latestPendingEmailRequest->reason) &&
+            filter_var(
+                $latestPendingEmailRequest->reason,
+                FILTER_VALIDATE_EMAIL
+            )
+        ) {
+            $latestPendingEmailRequest->new_email =
+                $latestPendingEmailRequest->reason;
+
+            $latestPendingEmailRequest->reason =
+                'Email change requested by user';
+        }
+
+        // Format DOB
+        if ($user->date_of_birth) {
+            $user->date_of_birth = Carbon::parse($user->date_of_birth)
+                ->format('Y-m-d');
+        }
+
+        // Check mandatory product purchase
+        $hasPurchasedMandatoryProduct = DB::table('order_lines')
+            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+            ->where('orders.user_id', $user->id)
+            ->where('order_lines.product_id', 32)
+            ->whereIn('orders.status', [
+                'confirmed',
+                'dispatched',
+                'partial_dispatched',
+                'shipped',
+                'partial_shipped',
+                'partial_delivered',
+                'delivered',
+            ])
+            ->whereNull('orders.deleted_at')
+            ->exists();
+
+        // Check mandatory product in cart
+        $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+            ->whereHas('items', function ($query) {
+                $query->where('product_id', 32);
+            })
+            ->exists();
+
+        $canBuy = (
+            $hasPurchasedMandatoryProduct ||
+            $hasMandatoryProductInCart
+        ) ? 1 : 0;
+
+        // Get rejection duration from settings
+        $rejectionDays = $this->getCorrectionRejectionDays();
+
+        $nextAllowedAt = null;
+        $canResubmit = true;
+
+        $latestCorrection = $user->latestCorrectionRequest;
+
+        if (
+            $latestCorrection &&
+            $latestCorrection->status === 'rejected' &&
+            $latestCorrection->rejected_at
+        ) {
+            $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+                ->addDays($rejectionDays);
+
+            $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+        }
+
+        // Load distributor profile if distributor
+        if ($user->account_type === 'distributor') {
+
+            $user->load('distributorProfile');
+
+            if (!empty($user->distributor_id)) {
+                $user->distributor_id = preg_replace(
+                    '/-\d+$/',
+                    '',
+                    $user->distributor_id
+                );
+            }
+        }
+
+        // Profile picture full URL
+        if (!empty($user->profile_picture)) {
+            $user->profile_picture = asset(
+                'storage/profile_pictures/' .
+                basename($user->profile_picture)
+            );
+        }
+
+        // Extra distributor link
+        $extra = [];
+
+        if ($user->account_type === 'distributor') {
+
+            $distributorFrontendUrl = rtrim(
+                config(
+                    'app.distributor_frontend_url',
+                    env('DISTRIBUTOR_FRONTEND_URL', '')
+                ),
+                '/'
+            );
+
+            $extra['distributor_link'] = $distributorFrontendUrl
+                . '/'
+                . $user->distributor_id;
+        }
+
+        // Buyback activation setting
+        $buybackActivateRaw = DB::table('settings')
+            ->where('key', 'buyback_activate')
+            ->value('value');
+
+        $buybackActivate = filter_var(
+            $buybackActivateRaw,
+            FILTER_VALIDATE_BOOLEAN,
+            FILTER_NULL_ON_FAILURE
+        );
+
+        $buybackActivate = $buybackActivate ?? false;
+
+        // Convert user into array
+        $userArray = $user->toArray();
+
+        // Override latest correction requests
+        $userArray['latest_correction_request'] = [
+            'phone' => $latestPendingPhoneRequest,
+            'email' => $latestPendingEmailRequest,
+        ];
+
+        return response()->json([
+            'status'        => true,
+            'message'       => 'Profile fetched successfully',
+            'user'          => $userArray,
+            'extra'         => $extra,
+            'can_buy'       => $canBuy,
+            'beneficiaries' => $beneficiaries,
+
+            // Correction rejection information
+            'buyback_activate'          => $buybackActivate,
+            'correction_rejection_days' => $rejectionDays,
+
+            'next_allowed_at' => $nextAllowedAt
+                ? $nextAllowedAt->format('Y-m-d H:i:s')
+                : null,
+
+            'can_resubmit_correction' => $canResubmit,
+
+            // Distributor pricing
+            'show_distributor_price' => (bool) $showDistributorPrice,
+
+            // Ignite membership information
+            'qualified_at'      => $qualifiedAt,
+            'membership_status' => $membershipStatus,
+
+        ], 200);
+
+    } catch (\Exception $e) {
+
+        Log::error('Profile API failed.', [
+            'user_id' => auth('sanctum')->id(),
+            'error'   => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'status'  => false,
+            'message' => 'Unable to fetch profile.',
+        ], 500);
     }
+}
+
     /**
      * show_distributor_price = true ONLY if user has at least one order where:
      *   - order.status NOT IN ('pending', 'payment_failed', 'cancelled', 'refunded')
      *   - AND that order line's product has commission_value NOT IN (0, null, "", "0", "0.00")
      */
-    protected function shouldShowDistributorPrice(?int $userId): bool
-    {
-        if (!$userId) {
-            return false;
+    // protected function shouldShowDistributorPrice(?int $userId): bool
+    // {
+    //     if (!$userId) {
+    //         return false;
+    //     }
+
+    //     return \DB::table('order_lines')
+    //         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //         ->join('products', 'products.id', '=', 'order_lines.product_id')
+    //         ->where('orders.user_id', $userId)
+    //         ->whereNull('orders.deleted_at')
+    //         ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+    //         ->whereNotNull('products.commission_value')
+    //         ->where('products.commission_value', '!=', '')
+    //         ->where('products.commission_value', '!=', 0)
+    //         ->where('products.commission_value', '!=', '0')
+    //         ->where('products.commission_value', '!=', '0.00')
+    //         ->exists();
+    // }
+
+    /**
+ * Check whether distributor price should be displayed.
+ */
+protected function shouldShowDistributorPrice(?int $userId): bool
+{
+    if (!$userId) {
+        return false;
+    }
+
+    $user = User::find($userId);
+
+    if (!$user) {
+        return false;
+    }
+
+    $pricingDetails = $this->getDistributorPricingDetails($user);
+
+    return (bool) $pricingDetails['show_distributor_price'];
+}
+
+/**
+ * Get BA pricing eligibility and Ignite membership details.
+ */
+protected function getDistributorPricingDetails(User $user): array
+{
+    $result = [
+        'show_distributor_price' => false,
+        'qualified_at'           => null,
+        'membership_status'      => null,
+    ];
+
+    // Only registered distributors are eligible
+    if (
+        $user->account_type !== 'distributor' ||
+        (int) $user->is_registered !== 1 ||
+        empty($user->distributor_id)
+    ) {
+        return $result;
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | STEP 1: Check first successful commissionable product purchase
+    |--------------------------------------------------------------------------
+    */
+
+    $hasPurchasedProduct = DB::table('order_lines')
+        ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+        ->join('products', 'products.id', '=', 'order_lines.product_id')
+        ->where('orders.user_id', $user->id)
+        ->whereNull('orders.deleted_at')
+        ->whereIn('orders.status', [
+            'confirmed',
+            'dispatched',
+            'partial_dispatched',
+            'shipped',
+            'partial_shipped',
+            'partial_delivered',
+            'delivered',
+        ])
+        ->whereNotNull('products.commission_value')
+        ->where('products.commission_value', '>', 0)
+        ->exists();
+
+    $result['show_distributor_price'] = $hasPurchasedProduct;
+
+    /*
+    |--------------------------------------------------------------------------
+    | STEP 2: Fetch Ignite membership details
+    |--------------------------------------------------------------------------
+    */
+
+    try {
+
+        // Normalize BA ID to TC-001
+        $baId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($user->distributor_id))
+        ) . '-001';
+
+        $cacheKey = 'ignite_ba_pricing_details:' . $baId;
+
+        // Check cached membership details
+        $member = Cache::get($cacheKey);
+
+        if (!is_array($member)) {
+
+            // Use existing Ignite helper function
+            $response = $this->getPlacementMemberDetails($baId);
+
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value ||
+                empty($response['data']['member_id'])
+            ) {
+                Log::warning('[Ignite] BA membership details failed', [
+                    'user_id' => $user->id,
+                    'ba_id'   => $baId,
+                    'code'    => $response['code'] ?? null,
+                    'message' => $response['msg']
+                        ?? $response['message']
+                        ?? null,
+                ]);
+
+                return $result;
+            }
+
+            $data = $response['data'] ?? [];
+
+            $member = [
+                'qualified_at' => $data['qualified_at'] ?? null,
+
+                'membership_status' => $data['membership_status'] ?? null,
+            ];
+
+            // Cache Ignite membership details for 5 minutes
+            Cache::put(
+                $cacheKey,
+                $member,
+                now()->addMinutes(5)
+            );
         }
 
-        return \DB::table('order_lines')
-            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
-            ->join('products', 'products.id', '=', 'order_lines.product_id')
-            ->where('orders.user_id', $userId)
-            ->whereNull('orders.deleted_at')
-            ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
-            ->whereNotNull('products.commission_value')
-            ->where('products.commission_value', '!=', '')
-            ->where('products.commission_value', '!=', 0)
-            ->where('products.commission_value', '!=', '0')
-            ->where('products.commission_value', '!=', '0.00')
-            ->exists();
+        /*
+        |--------------------------------------------------------------------------
+        | STEP 3: Set membership information
+        |--------------------------------------------------------------------------
+        */
+
+        $result['qualified_at'] = $member['qualified_at'] ?? null;
+
+        $result['membership_status'] = $member['membership_status'] ?? null;
+
+        // Check whether BA is qualified
+        $isQualified = !empty($result['qualified_at']);
+
+        // Check whether BA is activated
+        $isActivated = strtolower(
+            trim((string) $result['membership_status'])
+        ) === 'active';
+
+        /*
+        |--------------------------------------------------------------------------
+        | STEP 4: Final distributor price eligibility
+        |--------------------------------------------------------------------------
+        |
+        | BA Price = true when:
+        |
+        | 1. First eligible product purchased
+        | OR
+        | 2. BA is Qualified AND Activated
+        |
+        */
+
+        $result['show_distributor_price'] = (
+            $hasPurchasedProduct ||
+            ($isQualified && $isActivated)
+        );
+
+        Log::info('[Ignite] BA pricing details', [
+            'user_id'                => $user->id,
+            'ba_id'                  => $baId,
+            'has_purchased_product'  => $hasPurchasedProduct,
+            'qualified_at'           => $result['qualified_at'],
+            'membership_status'      => $result['membership_status'],
+            'is_qualified'           => $isQualified,
+            'is_activated'           => $isActivated,
+            'show_distributor_price' => $result['show_distributor_price'],
+        ]);
+
+    } catch (\Throwable $e) {
+
+        Log::error('[Ignite] BA pricing details error', [
+            'user_id' => $user->id,
+            'error'   => $e->getMessage(),
+        ]);
+
+        // Retain local purchase eligibility if Ignite fails
     }
+
+    return $result;
+}
 
 
     /**
