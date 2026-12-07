@@ -6383,7 +6383,187 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
-    public function profile()
+    // public function profile()
+    // {
+    //     try {
+
+    //         //$user = Auth::user();
+    //         $user = auth('sanctum')->user();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Unauthorized',
+    //             ], 401);
+    //         }
+
+    //         // Load user relationships
+    //         $user->load([
+    //             'roles',
+    //             'latestCorrectionRequest',
+    //         ]);
+
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending PHONE request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'phone_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending EMAIL request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'email_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // Get user beneficiaries
+    //         $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //             ->orderBy('created_at', 'desc')
+    //             ->get();
+
+    //         // Auto-heal legacy email request (reason me email pada ho)
+    //         if (
+    //             $latestPendingEmailRequest &&
+    //             empty($latestPendingEmailRequest->new_email) &&
+    //             !empty($latestPendingEmailRequest->reason) &&
+    //             filter_var($latestPendingEmailRequest->reason, FILTER_VALIDATE_EMAIL)
+    //         ) {
+    //             $latestPendingEmailRequest->new_email = $latestPendingEmailRequest->reason;
+    //             $latestPendingEmailRequest->reason    = 'Email change requested by user';
+    //         }
+
+    //         // Format DOB
+    //         if ($user->date_of_birth) {
+    //             $user->date_of_birth = Carbon::parse($user->date_of_birth)
+    //                 ->format('Y-m-d');
+    //         }
+
+    //         $hasPurchasedMandatoryProduct = DB::table('order_lines')
+    //             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //             ->where('orders.user_id', $user->id)
+    //             ->where('order_lines.product_id', 32)
+    //             ->whereIn('orders.status', [
+    //                 'confirmed',
+    //                 'dispatched',
+    //                 'partial_dispatched',
+    //                 'shipped',
+    //                 'partial_shipped',
+    //                 'partial_delivered',
+    //                 'delivered',
+    //             ])
+    //             ->whereNull('orders.deleted_at')
+    //             ->exists();
+
+    //         $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+    //             ->whereHas('items', function ($query) {
+    //                 $query->where('product_id', 32);
+    //             })
+    //             ->exists();
+
+    //         $canBuy = (
+    //             $hasPurchasedMandatoryProduct ||
+    //             $hasMandatoryProductInCart
+    //         ) ? 1 : 0;
+
+    //         // Get rejection duration from settings
+    //         $rejectionDays = $this->getCorrectionRejectionDays();
+
+    //         $nextAllowedAt = null;
+    //         $canResubmit = true;
+
+    //         $latestCorrection = $user->latestCorrectionRequest;
+
+    //         if (
+    //             $latestCorrection &&
+    //             $latestCorrection->status === 'rejected' &&
+    //             $latestCorrection->rejected_at
+    //         ) {
+    //             $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+    //                 ->addDays($rejectionDays);
+
+    //             $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+    //         }
+
+    //         // Load distributor profile if distributor
+    //         if ($user->account_type === 'distributor') {
+    //             $user->load('distributorProfile');
+
+    //             if (!empty($user->distributor_id)) {
+    //                 $user->distributor_id = preg_replace('/-\d+$/', '', $user->distributor_id);
+    //             }
+    //         }
+
+    //         // Profile picture full URL
+    //         if (!empty($user->profile_picture)) {
+    //             $user->profile_picture = asset(
+    //                 'storage/profile_pictures/' . basename($user->profile_picture)
+    //             );
+    //         }
+
+    //         // Extra distributor link
+    //         $extra = [];
+
+    //         if ($user->account_type === 'distributor') {
+    //             $extra['distributor_link'] =
+    //                 'https://www.markupdesigns.net/indikonnect/distributor/'
+    //                 . $user->distributor_id;
+    //         }
+
+    //         $buybackActivateRaw = DB::table('settings')
+    //             ->where('key', 'buyback_activate')
+    //             ->value('value');
+    //         $buybackActivate = filter_var($buybackActivateRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    //         $buybackActivate = $buybackActivate ?? false;
+
+    //         // ─────────────────────────────────────────────
+    //         //  user ko array me convert karo aur
+    //         // latest_correction_request ko OVERRIDE karo
+    //         // (dono pending requests yahi key me bhejo)
+    //         // ─────────────────────────────────────────────
+    //         $userArray = $user->toArray();
+
+    //         $userArray['latest_correction_request'] = [
+    //             'phone' => $latestPendingPhoneRequest,
+    //             'email' => $latestPendingEmailRequest,
+    //         ];
+
+    //         return response()->json([
+    //             'status'  => true,
+    //             'message' => 'Profile fetched successfully',
+    //             'user'    => $userArray,
+    //             'extra'   => $extra,
+    //             'can_buy' => $canBuy,
+    //             'beneficiaries' => $beneficiaries,
+    //             // Correction rejection information
+    //             'buyback_activate'          => $buybackActivate,
+    //             'correction_rejection_days' => $rejectionDays,
+    //             'next_allowed_at'           => $nextAllowedAt
+    //                 ? $nextAllowedAt->format('Y-m-d H:i:s')
+    //                 : null,
+    //             'can_resubmit_correction'   => $canResubmit,
+
+    //         ], 200);
+    //     } catch (\Exception $e) {
+
+    //         Log::error('Profile API failed.', [
+    //             'user_id' => Auth::id(),
+    //             'error'   => $e->getMessage(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+
+        public function profile()
     {
         try {
 
@@ -6396,6 +6576,9 @@ class AuthController extends Controller
                     'message' => 'Unauthorized',
                 ], 401);
             }
+
+            // NEW: decide whether to show distributor price
+            $showDistributorPrice = $this->shouldShowDistributorPrice($user->id);
 
             // Load user relationships
             $user->load([
@@ -6510,8 +6693,18 @@ class AuthController extends Controller
             $extra = [];
 
             if ($user->account_type === 'distributor') {
-                $extra['distributor_link'] =
-                    'https://www.markupdesigns.net/indikonnect/distributor/'
+
+                // Base URL from env (fallback to old hardcoded value if env missing)
+                $distributorFrontendUrl = rtrim(
+                    config('app.distributor_frontend_url', env(
+                        'DISTRIBUTOR_FRONTEND_URL',
+                        ''
+                    )),
+                    '/'
+                );
+
+                $extra['distributor_link'] = $distributorFrontendUrl
+                    . '/'
                     . $user->distributor_id;
             }
 
@@ -6548,6 +6741,9 @@ class AuthController extends Controller
                     : null,
                 'can_resubmit_correction'   => $canResubmit,
 
+                // NEW
+                'show_distributor_price'    => $showDistributorPrice,
+
             ], 200);
         } catch (\Exception $e) {
 
@@ -6561,6 +6757,30 @@ class AuthController extends Controller
                 'message' => $e->getMessage(),
             ], 500);
         }
+    }
+    /**
+     * show_distributor_price = true ONLY if user has at least one order where:
+     *   - order.status NOT IN ('pending', 'payment_failed', 'cancelled', 'refunded')
+     *   - AND that order line's product has commission_value NOT IN (0, null, "", "0", "0.00")
+     */
+    protected function shouldShowDistributorPrice(?int $userId): bool
+    {
+        if (!$userId) {
+            return false;
+        }
+
+        return \DB::table('order_lines')
+            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+            ->join('products', 'products.id', '=', 'order_lines.product_id')
+            ->where('orders.user_id', $userId)
+            ->whereNull('orders.deleted_at')
+            ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+            ->whereNotNull('products.commission_value')
+            ->where('products.commission_value', '!=', '')
+            ->where('products.commission_value', '!=', 0)
+            ->where('products.commission_value', '!=', '0')
+            ->where('products.commission_value', '!=', '0.00')
+            ->exists();
     }
 
 
