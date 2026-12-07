@@ -11550,12 +11550,12 @@ class CheckoutService
                 $expectedMap[$target] ?? 0
             );
 
-            if (abs($selectedCv - $expectedCv) > 0.0001) {
+            // if (abs($selectedCv - $expectedCv) > 0.0001) {
 
-                $fail(
-                    "CV allocation cannot be changed for {$target}."
-                );
-            }
+            //     $fail(
+            //         "CV allocation cannot be changed for {$target}."
+            //     );
+            // }
         }
 
 
