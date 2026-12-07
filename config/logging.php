@@ -36,6 +36,16 @@ return [
         'trace' => env('LOG_DEPRECATIONS_TRACE', false),
     ],
 
+    'registration' => [
+    'driver' => 'daily',
+    'path' => storage_path('logs/registration/registration.log'),
+    'level' => 'debug',
+    'days' => 90,
+    'permission' => 0640,
+    'locking' => true,
+    'replace_placeholders' => true,
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Log Channels

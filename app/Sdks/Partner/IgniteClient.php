@@ -598,6 +598,7 @@ class IgniteClient
             'side'            => $side,
         ]);
     }
+    
 
     /**
      * Register a member
