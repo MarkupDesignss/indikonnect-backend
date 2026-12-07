@@ -5744,25 +5744,113 @@ class CheckoutService
     });
 }
 
+    // protected function shouldShowDistributorPrice(?int $userId): bool
+    // {
+    //     if (!$userId) {
+    //         return false;
+    //     }
+
+    //     return \DB::table('order_lines')
+    //         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //         ->join('products', 'products.id', '=', 'order_lines.product_id')
+    //         ->where('orders.user_id', $userId)
+    //         ->whereNull('orders.deleted_at')
+    //         ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+    //         ->whereNotNull('products.commission_value')
+    //         ->where('products.commission_value', '!=', '')
+    //         ->where('products.commission_value', '!=', 0)
+    //         ->where('products.commission_value', '!=', '0')
+    //         ->where('products.commission_value', '!=', '0.00')
+    //         ->exists();
+    // }
+
     protected function shouldShowDistributorPrice(?int $userId): bool
-    {
-        if (!$userId) {
+{
+    if (!$userId) {
+        return false;
+    }
+
+    $user = User::find($userId);
+
+    if (
+        !$user ||
+        !$user->isDistributor() ||
+        empty($user->distributor_id)
+    ) {
+        return false;
+    }
+
+    // Check first successful commissionable product purchase
+    $hasPurchasedProduct = DB::table('order_lines')
+        ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+        ->join('products', 'products.id', '=', 'order_lines.product_id')
+        ->where('orders.user_id', $user->id)
+        ->whereNull('orders.deleted_at')
+        ->whereIn('orders.status', [
+            'confirmed',
+            'dispatched',
+            'partial_dispatched',
+            'shipped',
+            'partial_shipped',
+            'partial_delivered',
+            'delivered',
+        ])
+        ->whereNotNull('products.commission_value')
+        ->where('products.commission_value', '>', 0)
+        ->exists();
+
+    if ($hasPurchasedProduct) {
+        return true;
+    }
+
+    // Check existing BA qualification and activation from Ignite
+    try {
+
+        $ignite = app(IgniteClient::class);
+
+        $response = $ignite->memberDetails($user->distributor_id);
+
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
             return false;
         }
 
-        return \DB::table('order_lines')
-            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
-            ->join('products', 'products.id', '=', 'order_lines.product_id')
-            ->where('orders.user_id', $userId)
-            ->whereNull('orders.deleted_at')
-            ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
-            ->whereNotNull('products.commission_value')
-            ->where('products.commission_value', '!=', '')
-            ->where('products.commission_value', '!=', 0)
-            ->where('products.commission_value', '!=', '0')
-            ->where('products.commission_value', '!=', '0.00')
-            ->exists();
+        $data = $response['data'] ?? [];
+
+        $qualifiedAt = $data['qualified_at'] ?? null;
+        $membershipStatus = $data['membership_status'] ?? null;
+
+        $isQualified = !empty($qualifiedAt);
+
+        $isActivated = strtolower(
+            trim((string) $membershipStatus)
+        ) === 'active';
+
+        $showDistributorPrice = $isQualified && $isActivated;
+
+        Log::info('[Checkout] BA pricing eligibility', [
+            'user_id'                => $user->id,
+            'ba_id'                  => $user->distributor_id,
+            'qualified_at'           => $qualifiedAt,
+            'membership_status'      => $membershipStatus,
+            'show_distributor_price' => $showDistributorPrice,
+        ]);
+
+        return $showDistributorPrice;
+
+    } catch (\Throwable $e) {
+
+        Log::error('[Checkout] Ignite pricing eligibility failed', [
+            'user_id' => $user->id,
+            'ba_id'   => $user->distributor_id,
+            'error'   => $e->getMessage(),
+        ]);
+
+        return false;
     }
+}
 
 
 
