@@ -3880,139 +3880,138 @@ class AuthController extends Controller
     // }
 
     public function distributorStep3Aadhaar(Request $request)
-{
-    $documentPath = null;
+    {
+        $documentPath = null;
 
-    try {
-        $validator = Validator::make($request->all(), [
-            'phone'             => 'required|min:10|max:15',
-            'encrypted_aadhaar' => 'required|digits:12',
-            'aadhaar_consent'   => 'required|in:1',
-            'reference_id'      => 'nullable|string',
-            'otp'               => 'nullable|digits:6',
-            'adhar_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
-        ]);
-
-        if ($validator->fails()) {
-            Log::warning('[Step3-Aadhaar] Validation failed', [
-                'errors' => $validator->errors()->toArray(),
-                'phone'  => $request->phone,
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone'             => 'required|min:10|max:15',
+                'encrypted_aadhaar' => 'required|digits:12',
+                'aadhaar_consent'   => 'required|in:1',
+                'reference_id'      => 'nullable|string',
+                'otp'               => 'nullable|digits:6',
+                'adhar_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
             ]);
 
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
-        }
+            if ($validator->fails()) {
+                Log::warning('[Step3-Aadhaar] Validation failed', [
+                    'errors' => $validator->errors()->toArray(),
+                    'phone'  => $request->phone,
+                ]);
 
-        $user = User::where('phone', $request->phone)->first();
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
 
-        if (!$user) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'User not found.',
-            ], 422);
-        }
+            $user = User::where('phone', $request->phone)->first();
 
-        if ($user->is_registered || $user->account_type !== 'distributor') {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Invalid registration request.',
-            ], 422);
-        }
+            if (!$user) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'User not found.',
+                ], 422);
+            }
 
-        if ($user->registration_step < 2) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Invalid registration step.',
-            ], 422);
-        }
+            if ($user->is_registered || $user->account_type !== 'distributor') {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Invalid registration request.',
+                ], 422);
+            }
 
-        $aadhaarNumber = $request->encrypted_aadhaar;
+            if ($user->registration_step < 2) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Invalid registration step.',
+                ], 422);
+            }
 
-        /*
+            $aadhaarNumber = $request->encrypted_aadhaar;
+
+            /*
         |--------------------------------------------------------------------------
         | Upload Aadhaar Document
         |--------------------------------------------------------------------------
         */
 
-        if ($request->hasFile('adhar_doc')) {
-            $documentPath = $request->file('adhar_doc')
-                ->store('aadhaar_documents', 'local');
+            if ($request->hasFile('adhar_doc')) {
+                $documentPath = $request->file('adhar_doc')
+                    ->store('aadhaar_documents', 'local');
 
-            if (!$documentPath) {
-                throw new \RuntimeException('Document upload failed.');
+                if (!$documentPath) {
+                    throw new \RuntimeException('Document upload failed.');
+                }
             }
-        }
 
-        /*
+            /*
         |--------------------------------------------------------------------------
         | Save Aadhaar Details Without Third-Party Verification
         |--------------------------------------------------------------------------
         */
 
-        DB::transaction(function () use (
-            $user,
-            $request,
-            $aadhaarNumber,
-            $documentPath
-        ) {
-            DistributorProfile::updateOrCreate(
-                ['user_id' => $user->id],
-                [
-                    'encrypted_aadhaar'   => encrypt($aadhaarNumber),
-                    'aadhaar_consent'     => $request->aadhaar_consent,
-                    'aadhaar_verified'    => 0,
-                    'aadhaar_verified_at' => null,
-                    'kyc_status'          => 'pending',
-                ]
-            );
+            DB::transaction(function () use (
+                $user,
+                $request,
+                $aadhaarNumber,
+                $documentPath
+            ) {
+                DistributorProfile::updateOrCreate(
+                    ['user_id' => $user->id],
+                    [
+                        'encrypted_aadhaar'   => encrypt($aadhaarNumber),
+                        'aadhaar_consent'     => $request->aadhaar_consent,
+                        'aadhaar_verified'    => 0,
+                        'aadhaar_verified_at' => null,
+                        'kyc_status'          => 'pending',
+                    ]
+                );
 
-            $userData = [
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    3
-                ),
-                'aadhaar_last4' => substr($aadhaarNumber, -4),
-            ];
+                $userData = [
+                    'registration_step' => max(
+                        $user->registration_step ?? 0,
+                        3
+                    ),
+                    'aadhaar_last4' => substr($aadhaarNumber, -4),
+                ];
 
-            // Update document only when a new file is uploaded
-            if ($documentPath !== null) {
-                $userData['adhar_doc'] = $documentPath;
+                // Update document only when a new file is uploaded
+                if ($documentPath !== null) {
+                    $userData['adhar_doc'] = $documentPath;
+                }
+
+                $user->update($userData);
+            });
+
+            return response()->json([
+                'status'             => true,
+                'message'            => 'Aadhaar details saved successfully.',
+                'step'               => 3,
+                'next_step'          => 4,
+                'aadhaar_verified'   => false,
+                'aadhaar_submitted'  => true,
+                'otp_required'       => false,
+                'aadhaar_last4'      => '****' . substr($aadhaarNumber, -4),
+                'adhar_doc_uploaded' => !empty($user->adhar_doc),
+            ]);
+        } catch (\Exception $e) {
+
+            // Remove uploaded file if database operation fails
+            if ($documentPath) {
+                Storage::disk('local')->delete($documentPath);
             }
 
-            $user->update($userData);
-        });
+            Log::error('[Step3-Aadhaar] Save failed', [
+                'exception_type' => get_class($e),
+            ]);
 
-        return response()->json([
-            'status'             => true,
-            'message'            => 'Aadhaar details saved successfully.',
-            'step'               => 3,
-            'next_step'          => 4,
-            'aadhaar_verified'   => false,
-            'aadhaar_submitted'  => true,
-            'otp_required'       => false,
-            'aadhaar_last4'      => '****' . substr($aadhaarNumber, -4),
-            'adhar_doc_uploaded' => !empty($user->adhar_doc),
-        ]);
-
-    } catch (\Exception $e) {
-
-        // Remove uploaded file if database operation fails
-        if ($documentPath) {
-            Storage::disk('local')->delete($documentPath);
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unable to save Aadhaar details.',
+            ], 500);
         }
-
-        Log::error('[Step3-Aadhaar] Save failed', [
-            'exception_type' => get_class($e),
-        ]);
-
-        return response()->json([
-            'status'  => false,
-            'message' => 'Unable to save Aadhaar details.',
-        ], 500);
     }
-}
 
 
     /**
@@ -4301,168 +4300,167 @@ class AuthController extends Controller
     // }
 
     public function distributorStep4Pan(Request $request)
-{
-    $documentPath = null;
+    {
+        $documentPath = null;
 
-    try {
-        $validator = Validator::make($request->all(), [
-            'phone'           => 'required|min:10|max:15',
-            'encrypted_pan'   => [
-                'required',
-                'string',
-                'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'
-            ],
-            'name_as_per_pan' => 'required|string|max:255',
-            'date_of_birth'   => 'required|date_format:d/m/Y',
-            'pan_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
-        ]);
-
-        if ($validator->fails()) {
-            Log::warning('[Step4-PAN] Validation failed', [
-                'errors' => $validator->errors()->toArray(),
-                'phone'  => $request->phone,
+        try {
+            $validator = Validator::make($request->all(), [
+                'phone'           => 'required|min:10|max:15',
+                'encrypted_pan'   => [
+                    'required',
+                    'string',
+                    'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'
+                ],
+                'name_as_per_pan' => 'required|string|max:255',
+                'date_of_birth'   => 'required|date_format:d/m/Y',
+                'pan_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
             ]);
 
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
-        }
+            if ($validator->fails()) {
+                Log::warning('[Step4-PAN] Validation failed', [
+                    'errors' => $validator->errors()->toArray(),
+                    'phone'  => $request->phone,
+                ]);
 
-        $user = User::where('phone', $request->phone)->first();
+                return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
 
-        if (!$user) {
-            Log::warning('[Step4-PAN] User not found', [
-                'phone' => $request->phone
-            ]);
+            $user = User::where('phone', $request->phone)->first();
 
-            return response()->json([
-                'status'  => false,
-                'message' => 'User not found.',
-            ], 422);
-        }
+            if (!$user) {
+                Log::warning('[Step4-PAN] User not found', [
+                    'phone' => $request->phone
+                ]);
 
-        if ($user->is_registered || $user->account_type !== 'distributor') {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Invalid registration request.',
-            ], 422);
-        }
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'User not found.',
+                ], 422);
+            }
 
-        $distributorProfile = DistributorProfile::where(
-            'user_id',
-            $user->id
-        )->first();
+            if ($user->is_registered || $user->account_type !== 'distributor') {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Invalid registration request.',
+                ], 422);
+            }
 
-        if (
-            !$distributorProfile ||
-            empty($distributorProfile->encrypted_aadhaar)
-        ) {
-            Log::warning('[Step4-PAN] Aadhaar details not submitted', [
-                'user_id'        => $user->id,
-                'profile_exists' => (bool) $distributorProfile,
-            ]);
+            $distributorProfile = DistributorProfile::where(
+                'user_id',
+                $user->id
+            )->first();
 
-            return response()->json([
-                'status'  => false,
-                'message' => 'Please submit Aadhaar details first.',
-            ], 422);
-        }
+            if (
+                !$distributorProfile ||
+                empty($distributorProfile->encrypted_aadhaar)
+            ) {
+                Log::warning('[Step4-PAN] Aadhaar details not submitted', [
+                    'user_id'        => $user->id,
+                    'profile_exists' => (bool) $distributorProfile,
+                ]);
 
-        $pan = strtoupper($request->encrypted_pan);
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Please submit Aadhaar details first.',
+                ], 422);
+            }
 
-        /*
+            $pan = strtoupper($request->encrypted_pan);
+
+            /*
         |--------------------------------------------------------------------------
         | Upload PAN Document
         |--------------------------------------------------------------------------
         */
 
-        if ($request->hasFile('pan_doc')) {
+            if ($request->hasFile('pan_doc')) {
 
-            $documentPath = $request->file('pan_doc')
-                ->store('pan_documents', 'local');
+                $documentPath = $request->file('pan_doc')
+                    ->store('pan_documents', 'local');
 
-            if (!$documentPath) {
-                throw new \RuntimeException(
-                    'PAN document upload failed.'
-                );
+                if (!$documentPath) {
+                    throw new \RuntimeException(
+                        'PAN document upload failed.'
+                    );
+                }
             }
-        }
 
-        /*
+            /*
         |--------------------------------------------------------------------------
         | Save PAN Details Without Third-Party Verification
         |--------------------------------------------------------------------------
         */
 
-        DB::transaction(function () use (
-            $user,
-            $distributorProfile,
-            $pan,
-            $documentPath
-        ) {
-            $distributorProfile->update([
-                'encrypted_pan'   => encrypt($pan),
-                'pan_verified'    => 0,
-                'pan_verified_at' => null,
-                'kyc_status'      => 'pending',
-            ]);
+            DB::transaction(function () use (
+                $user,
+                $distributorProfile,
+                $pan,
+                $documentPath
+            ) {
+                $distributorProfile->update([
+                    'encrypted_pan'   => encrypt($pan),
+                    'pan_verified'    => 0,
+                    'pan_verified_at' => null,
+                    'kyc_status'      => 'pending',
+                ]);
 
-            $userData = [
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    4
-                ),
-                'pan_last4' => substr($pan, -4),
-            ];
+                $userData = [
+                    'registration_step' => max(
+                        $user->registration_step ?? 0,
+                        4
+                    ),
+                    'pan_last4' => substr($pan, -4),
+                ];
 
-            // Update document only if a new file is uploaded
-            if ($documentPath !== null) {
-                $userData['pan_doc'] = $documentPath;
+                // Update document only if a new file is uploaded
+                if ($documentPath !== null) {
+                    $userData['pan_doc'] = $documentPath;
+                }
+
+                $user->update($userData);
+            });
+        } catch (\Exception $e) {
+
+            // Delete newly uploaded document if saving fails
+            if ($documentPath) {
+                Storage::disk('local')->delete($documentPath);
             }
 
-            $user->update($userData);
-        });
+            Log::error('[Step4-PAN] Exception', [
+                'exception_type' => get_class($e),
+                'line'           => $e->getLine(),
+                'file'           => $e->getFile(),
+            ]);
 
-    } catch (\Exception $e) {
-
-        // Delete newly uploaded document if saving fails
-        if ($documentPath) {
-            Storage::disk('local')->delete($documentPath);
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unable to save PAN details.',
+            ], 500);
         }
 
-        Log::error('[Step4-PAN] Exception', [
-            'exception_type' => get_class($e),
-            'line'           => $e->getLine(),
-            'file'           => $e->getFile(),
+        Log::info('[Step4-PAN] Saved to DB', [
+            'user_id'           => $user->id,
+            'registration_step' => $user->registration_step,
+            'pan_verified'      => false,
+            'kyc_status'        => 'pending',
+            'pan_doc_uploaded'  => !empty($user->pan_doc),
         ]);
 
         return response()->json([
-            'status'  => false,
-            'message' => 'Unable to save PAN details.',
-        ], 500);
+            'status'           => true,
+            'message'          => 'PAN details saved successfully.',
+            'step'             => 4,
+            'next_step'        => 5,
+            'pan_verified'     => false,
+            'pan_submitted'    => true,
+            'pan_last4'        => '****' . substr($pan, -4),
+            'pan_name'         => $request->name_as_per_pan,
+            'pan_doc_uploaded' => !empty($user->pan_doc),
+        ]);
     }
-
-    Log::info('[Step4-PAN] Saved to DB', [
-        'user_id'           => $user->id,
-        'registration_step' => $user->registration_step,
-        'pan_verified'      => false,
-        'kyc_status'        => 'pending',
-        'pan_doc_uploaded'  => !empty($user->pan_doc),
-    ]);
-
-    return response()->json([
-        'status'           => true,
-        'message'          => 'PAN details saved successfully.',
-        'step'             => 4,
-        'next_step'        => 5,
-        'pan_verified'     => false,
-        'pan_submitted'    => true,
-        'pan_last4'        => '****' . substr($pan, -4),
-        'pan_name'         => $request->name_as_per_pan,
-        'pan_doc_uploaded' => !empty($user->pan_doc),
-    ]);
-}
 
     /**
      * DISTRIBUTOR: Step 5 - Bank Account Details
@@ -5350,7 +5348,7 @@ class AuthController extends Controller
     //     }
     // }
 
-        public function distributorStep7Submit(Request $request)
+    public function distributorStep7Submit(Request $request)
     {
         try {
             $validator = Validator::make($request->all(), [
@@ -6258,7 +6256,7 @@ class AuthController extends Controller
             'step_7_submitted' => $user->is_registered == 1,
         ];
     }
-    
+
     /**
      * Get Current User with Role
      */
@@ -7817,13 +7815,14 @@ class AuthController extends Controller
 
                 $tree = $this->getSponsorBinaryTree($sponsorId);
                 $page = $this->preferredExpansionPage(
-                    $sponsorId, (string) $request->phone,
-                    $tree['data']['rows'], []
+                    $sponsorId,
+                    (string) $request->phone,
+                    $tree['data']['rows'],
+                    []
                 );
                 $data = array_merge($data, $page);
 
                 $data['preferred_distributors_available'] = true;
-
             } catch (\Throwable $e) {
 
                 Log::warning('[Verify Placement] Sponsor network unavailable', [
@@ -7869,7 +7868,6 @@ class AuthController extends Controller
                 'message' => 'Distributor verified successfully.',
                 'data' => $data,
             ]);
-
         } catch (\Illuminate\Validation\ValidationException $e) {
 
             return response()->json([
@@ -7877,13 +7875,12 @@ class AuthController extends Controller
                 'message' => $e->getMessage(),
                 'errors' => $e->errors(),
             ], 422);
-
         } catch (\Throwable $e) {
 
             Log::error('[Verify Placement] Failed', [
                 'sponsor_id' => $request->sponsor_id,
                 'preferred_placement_ba_id' =>
-                    $request->preferred_placement_ba_id,
+                $request->preferred_placement_ba_id,
                 'error' => $e->getMessage(),
             ]);
 
@@ -8236,7 +8233,9 @@ class AuthController extends Controller
 
         if ($preferredId !== $sponsorId) {
             $this->assertPreferredNetworkMember(
-                $sponsorId, $preferredId, (int) $preferredMember['member_id']
+                $sponsorId,
+                $preferredId,
+                (int) $preferredMember['member_id']
             );
         }
 
@@ -8308,7 +8307,8 @@ class AuthController extends Controller
         */
 
         $distributor = User::whereIn('distributor_id', [
-            $preferredId, preg_replace('/-001$/', '', $preferredId),
+            $preferredId,
+            preg_replace('/-001$/', '', $preferredId),
         ])->first();
 
         $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
@@ -8577,7 +8577,6 @@ class AuthController extends Controller
                 $baId,
                 preg_replace('/-001$/', '', $baId),
             ];
-
         })->unique()->values()->all();
 
         // Fetch distributor names in a single database query.
@@ -8618,58 +8617,58 @@ class AuthController extends Controller
                 'is_sponsor' => $isSponsor,
                 'label' => $baseId . (
                     $isSponsor
-                        ? ' - Sponsor'
-                        : ($maskedName ? ' - ' . $maskedName : '')
+                    ? ' - Sponsor'
+                    : ($maskedName ? ' - ' . $maskedName : '')
                 ),
             ];
-
         })->values();
 
         return $distributors->all();
     }
 
     private function getSponsorBinaryTree(string $sponsorId): array
-{
-    $sponsorId = $this->placementMainBaId($sponsorId);
+    {
+        $sponsorId = $this->placementMainBaId($sponsorId);
 
-    $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
+        $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
 
-    foreach ([$sponsorId, $baseSponsorId] as $baId) {
+        foreach ([$sponsorId, $baseSponsorId] as $baId) {
 
-        $response = $this->ignite->binaryTree($baId, 5);
+            $response = $this->ignite->binaryTree($baId, 5);
 
-        if (
-            (string) ($response['code'] ?? '') !==
-            (string) ResultCode::OK->value
-        ) {
-            continue;
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                continue;
+            }
+
+            $root = collect($response['data']['rows'] ?? [])
+                ->first(
+                    fn($row) =>
+                    (int) ($row['level'] ?? -1) === 0
+                );
+
+            $rootBaId = strtoupper(trim(
+                (string) ($root['ba_id'] ?? '')
+            ));
+
+            if (
+                !empty($root['member_id']) &&
+                in_array(
+                    $rootBaId,
+                    [$sponsorId, $baseSponsorId],
+                    true
+                )
+            ) {
+                return $response;
+            }
         }
 
-        $root = collect($response['data']['rows'] ?? [])
-            ->first(fn ($row) =>
-                (int) ($row['level'] ?? -1) === 0
-            );
-
-        $rootBaId = strtoupper(trim(
-            (string) ($root['ba_id'] ?? '')
-        ));
-
-        if (
-            !empty($root['member_id']) &&
-            in_array(
-                $rootBaId,
-                [$sponsorId, $baseSponsorId],
-                true
-            )
-        ) {
-            return $response;
-        }
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'sponsor_id' => 'Unable to verify sponsor network.',
+        ]);
     }
-
-    throw \Illuminate\Validation\ValidationException::withMessages([
-        'sponsor_id' => 'Unable to verify sponsor network.',
-    ]);
-}
 
 
     // A path contains only boundary nodes observed in the original sponsor's tree.
@@ -8706,7 +8705,7 @@ class AuthController extends Controller
                 continue;
             }
             $rows = $response['data']['rows'] ?? [];
-            $root = collect($rows)->first(fn ($row) => (int) ($row['level'] ?? -1) === 0);
+            $root = collect($rows)->first(fn($row) => (int) ($row['level'] ?? -1) === 0);
             if (is_array($root) && $this->preferredNodeMatches($root, $baId, $memberId)) {
                 return $rows;
             }
@@ -8727,9 +8726,10 @@ class AuthController extends Controller
         foreach ($path as $anchor) {
             $id = (string) ($anchor['ba_id'] ?? '');
             $memberId = (int) ($anchor['member_id'] ?? 0);
-            $valid = collect($rows)->contains(fn ($row) =>
+            $valid = collect($rows)->contains(
+                fn($row) =>
                 (int) ($row['level'] ?? -1) === 5 &&
-                $this->preferredNodeMatches($row, $id, $memberId)
+                    $this->preferredNodeMatches($row, $id, $memberId)
             );
             if (!$valid || isset($seen[$memberId])) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
@@ -8745,13 +8745,13 @@ class AuthController extends Controller
     private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId): void
     {
         $rows = $this->preferredPathRows($sponsorId, []);
-        if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
+        if (collect($rows)->contains(fn($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
             return;
         }
         $proof = Cache::get($this->preferredPathKey($sponsorId, $preferredId));
         if (is_array($proof) && (int) ($proof['member_id'] ?? 0) === $memberId && !empty($proof['path'])) {
             $rows = $this->preferredPathRows($sponsorId, $proof['path']);
-            if (collect($rows)->contains(fn ($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
+            if (collect($rows)->contains(fn($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
                 return;
             }
         }
@@ -8769,7 +8769,8 @@ class AuthController extends Controller
             // Keep the path for subsequent verification, Step 2 and Step 7.
             if ($path && !$option['is_sponsor'] && !empty($option['member_id'])) {
                 Cache::put($this->preferredPathKey($sponsorId, $option['ba_id']), [
-                    'member_id' => (int) $option['member_id'], 'path' => $path,
+                    'member_id' => (int) $option['member_id'],
+                    'path' => $path,
                 ], now()->addHours(24));
             }
         }
@@ -8778,8 +8779,10 @@ class AuthController extends Controller
         $limited = false;
         $seen = [];
         foreach ($rows as $row) {
-            if ((int) ($row['level'] ?? -1) !== 5 ||
-                (empty($row['far_left_id']) && empty($row['far_right_id']))) {
+            if (
+                (int) ($row['level'] ?? -1) !== 5 ||
+                (empty($row['far_left_id']) && empty($row['far_right_id']))
+            ) {
                 continue;
             }
             $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
@@ -8815,10 +8818,13 @@ class AuthController extends Controller
     private function expandPreferredDistributors(Request $request, string $sponsorId): JsonResponse
     {
         $access = Cache::get('placement:expand:v1:' . hash('sha256', $request->expansion_token));
-        if (!is_array($access) || ($access['sponsor_id'] ?? null) !== $sponsorId ||
-            ($access['phone'] ?? null) !== (string) $request->phone || empty($access['path'])) {
+        if (
+            !is_array($access) || ($access['sponsor_id'] ?? null) !== $sponsorId ||
+            ($access['phone'] ?? null) !== (string) $request->phone || empty($access['path'])
+        ) {
             return response()->json([
-                'status' => false, 'message' => 'Invalid or expired expansion. Verify sponsor again.',
+                'status' => false,
+                'message' => 'Invalid or expired expansion. Verify sponsor again.',
             ], 403);
         }
         // Existing registration uses phone-only identification. Check eligibility,
@@ -8828,7 +8834,8 @@ class AuthController extends Controller
             ->whereNotNull('email_verified_at')->exists();
         if (!$eligible) {
             return response()->json([
-                'status' => false, 'message' => 'Complete phone and email verification first.',
+                'status' => false,
+                'message' => 'Complete phone and email verification first.',
             ], 403);
         }
         $sponsor = $this->ignite->validateSponsor(preg_replace('/-001$/', '', $sponsorId));

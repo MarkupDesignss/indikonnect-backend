@@ -659,6 +659,8 @@ class ProductController extends Controller
 
     //     // ============================================================
     //     // SEARCH — EXACT NAME FIRST, ELSE SIMILAR
+    //     // Includes: product name, code, slug, variant SKU,
+    //     //           category title, subcategory name, brand title
     //     // ============================================================
 
     //     $searchActive = $request->has('search') && trim((string) $request->search) !== '';
@@ -690,7 +692,9 @@ class ProductController extends Controller
     //         } else {
 
     //             // ----------------------------------------------------
-    //             // STEP 2 — SIMILAR NAME MATCH (simple LIKE)
+    //             // STEP 2 — SIMILAR MATCH
+    //             // Product name / code / slug / variant SKU
+    //             // + Category title + Subcategory name + Brand title
     //             // ----------------------------------------------------
     //             $query->where(function ($q) use ($search) {
 
@@ -700,6 +704,18 @@ class ProductController extends Controller
     //                     ->orWhere('slug', 'LIKE', "%{$search}%")
     //                     ->orWhereHas('variants', function ($vq) use ($search) {
     //                         $vq->where('sku', 'LIKE', "%{$search}%");
+    //                     })
+    //                     // Category title se match
+    //                     ->orWhereHas('category', function ($cq) use ($search) {
+    //                         $cq->where('title', 'LIKE', "%{$search}%");
+    //                     })
+    //                     // Subcategory name se match
+    //                     ->orWhereHas('subcategory', function ($sq) use ($search) {
+    //                         $sq->where('name', 'LIKE', "%{$search}%");
+    //                     })
+    //                     // Brand title se match
+    //                     ->orWhereHas('brand', function ($bq) use ($search) {
+    //                         $bq->where('title', 'LIKE', "%{$search}%");
     //                     });
     //             });
 
@@ -729,7 +745,7 @@ class ProductController extends Controller
     //         WHEN product_type = 'combo' THEN 2
     //         ELSE 3
     //     END ASC
-    //      ");
+    //  ");
 
     //     $sortParam = $request->get('sort');
 
@@ -891,6 +907,240 @@ class ProductController extends Controller
     //     ]);
     // }
 
+    // protected function formatProductCollection($products, $wishlistIds = [], $isDistributor = false, $stockMovement = [], $comboChildren = [])
+    // {
+    //     return $products->map(function ($product) use ($wishlistIds, $isDistributor, $stockMovement, $comboChildren) {
+
+    //         $isWishlisted = in_array($product->id, $wishlistIds);
+    //         $isActiveDeal = $product->isActiveDealOfTheDay();
+
+    //         $averageRating = ProductReview::where('product_id', $product->id)
+    //             ->where('status', 'approved')
+    //             ->avg('rating');
+
+    //         $totalReviews = ProductReview::where('product_id', $product->id)
+    //             ->where('status', 'approved')
+    //             ->count();
+
+    //         $primaryImage = $product->images->where('is_primary', true)->first()
+    //             ?? $product->images->first();
+
+    //         // Effective price based on user type
+    //         $effectivePrice = $isDistributor
+    //             ? $product->distributor_price
+    //             : $product->retail_price;
+
+    //         $effectiveMrp = $isDistributor
+    //             ? $product->distributor_mrp
+    //             : $product->retail_mrp;
+
+    //         // Stock movement breakdown
+    //         $initialStock = (int) ($product->initial_stock ?? 0);
+    //         $restock = (int) ($product->total_added_quantity ?? 0);
+    //         $totalStock = $initialStock + $restock;
+
+    //         $reserved = (int) ($stockMovement[$product->id]['reserved_stock'] ?? 0);
+    //         $sold = (int) ($stockMovement[$product->id]['stock_sold'] ?? 0);
+    //         $returned = (int) ($stockMovement[$product->id]['customer_returns'] ?? 0);
+    //         $cancelled = (int) ($stockMovement[$product->id]['cancelled_orders'] ?? 0);
+    //         $availableStock = (int) $product->stock_quantity;
+
+    //         $calculatedAvailable = $totalStock - $reserved - $sold + $returned + $cancelled;
+
+    //         return [
+    //             'id' => $product->id,
+    //             'is_primary' => $product->is_primary ?? null,
+    //             'is_mandatory' => $product->is_mandatory ?? null,
+    //             'ignite_product_id' => $product->ignite_product_id ?? null,
+    //             'is_best_seller' => $product->is_best_seller ?? null,
+    //             'distributor_combo_discount' => $product->distributor_combo_discount ?? '0',
+    //             'retail_combo_discount' => $product->retail_combo_discount ?? '0',
+    //             'green_coin' => $product->green_coin ?? 0,
+    //             'blue_coin' => $product->blue_coin ?? 0,
+    //             'product_code' => $product->product_code,
+    //             'hsn_code' => $product->hsn_code,
+    //             'allowed_purchsed' => $product->allowed_purchsed,
+    //             'service_charge' => $product->service_charge,
+    //             'shipping_charge' => $product->shipping_charge,
+    //             'name' => $product->name,
+    //             'brand_id' => $product->brand_id ?? null,
+    //             'commission_value' => $product->commission_value ?? null,
+    //             'manufacturer' => $product->manufacturer ?? null,
+    //             'marketed_by' => $product->marketed_by ?? null,
+
+    //             'brand_name' => $product->brand?->title,
+    //             'brand_logo' => $product->brand?->logo
+    //                 ? asset('storage/' . $product->brand->logo)
+    //                 : null,
+    //             'brand_banner' => $product->brand?->banner
+    //                 ? asset('storage/' . $product->brand->banner)
+    //                 : null,
+
+    //             'slug' => $product->slug,
+    //             'description' => $product->description,
+    //             'specification' => $product->specification,
+    //             'category_id' => $product->category_id,
+    //             'created_at' => $product->created_at,
+
+    //             'category' => $product->category ? [
+    //                 'id' => $product->category->id,
+    //                 'name' => $product->category->title,
+    //                 'slug' => $product->category->slug,
+    //             ] : null,
+
+    //             'tax_category_id' => $product->tax_category_id,
+
+    //             'tax_category' => $product->taxCategory ? [
+    //                 'id' => $product->taxCategory->id,
+    //                 'name' => $product->taxCategory->name,
+    //                 'rate' => $product->taxCategory->rate,
+    //             ] : null,
+
+    //             'subcategory_id' => $product->subcategory_id,
+
+    //             'subcategory' => $product->subcategory ? [
+    //                 'id' => $product->subcategory->id,
+    //                 'category_id' => $product->subcategory->category_id,
+    //                 'name' => $product->subcategory->name,
+    //                 'slug' => $product->subcategory->slug,
+    //             ] : null,
+
+    //             // Retail pricing
+    //             'retail_mrp' => $product->retail_mrp  + $product->shipping_charge,
+    //             'retail_price' => $product->retail_price + $product->shipping_charge,
+    //             'retail_discount_percentage' => $product->retail_mrp > 0
+    //                 ? round(
+    //                     (($product->retail_mrp - $product->retail_price) / $product->retail_mrp) * 100,
+    //                     2
+    //                 )
+    //                 : 0,
+
+    //             // Distributor pricing
+    //             'distributor_mrp' => $product->distributor_mrp  + $product->shipping_charge,
+    //             'distributor_price' => $product->distributor_price + $product->shipping_charge,
+
+    //             // Effective pricing
+    //             'effective_price' => $effectivePrice,
+    //             'effective_mrp' => $effectiveMrp,
+    //             'price_for' => $isDistributor ? 'distributor' : 'retail',
+
+    //             // Deal of the day
+    //             'is_deal_of_the_day' => (bool) $product->is_deal_of_the_day,
+
+    //             'is_active_deal' => (
+    //                 $product->is_deal_of_the_day &&
+    //                 $product->deal_of_the_day_starts_at &&
+    //                 $product->deal_of_the_day_ends_at &&
+    //                 now()->between(
+    //                     $product->deal_of_the_day_starts_at,
+    //                     $product->deal_of_the_day_ends_at
+    //                 )
+    //             ),
+
+    //             'deal_of_the_day_starts_at' => $product->deal_of_the_day_starts_at?->toISOString(),
+    //             'deal_of_the_day_ends_at' => $product->deal_of_the_day_ends_at?->toISOString(),
+    //             'sale_type' => $product->sale_type,
+
+    //             // Stock
+    //             'stock_quantity' => (int) $product->stock_quantity,
+    //             'initial_stock' => (int) $product->initial_stock,
+    //             'restock' => (int) $product->total_added_quantity,
+    //             'low_stock_threshold' => (int) $product->low_stock_threshold,
+    //             'stock_status' => $this->getProductStatus($product),
+    //             'is_published' => (bool) $product->is_published,
+    //             'is_trending' => (bool) $product->is_trending,
+    //             'trending_sort_order' => (int) $product->trending_sort_order,
+    //             'is_wishlisted' => $isWishlisted,
+
+    //             // Stock movement breakdown
+    //             'stock_movement' => [
+    //                 'initial_stock' => $initialStock,
+    //                 'restock' => $restock,
+    //                 'reserved_stock' => $reserved,
+    //                 'stock_sold' => $sold,
+    //                 'customer_returns' => $returned,
+    //                 'cancelled_orders' => $cancelled,
+    //                 'available_stock' => $availableStock,
+    //             ],
+
+    //             // Reviews
+    //             'reviews_summary' => [
+    //                 'average_rating' => round((float) ($averageRating ?? 0), 1),
+    //                 'total_reviews' => $totalReviews,
+    //             ],
+
+    //             // Product images
+    //             'images' => $product->images->map(function ($image) {
+    //                 return [
+    //                     'id' => $image->id,
+    //                     'image_url' => asset('storage/' . $image->image),
+    //                     'sort_order' => $image->sort_order,
+    //                 ];
+    //             })->values()->toArray(),
+
+    //             // Variants: return the linked product's actual details
+    //             'variants' => $product->variants->map(function ($variant) {
+
+    //                 $variantProduct = $variant->product;
+
+    //                 // Skip associations where the linked product no longer exists
+    //                 if (!$variantProduct) {
+    //                     return null;
+    //                 }
+
+    //                 // Get the linked product's primary image
+    //                 $variantProductImage = $variantProduct->images
+    //                     ->where('is_primary', true)
+    //                     ->first()
+    //                     ?? $variantProduct->images->first();
+
+    //                 // Keep variant association details and return actual product details
+    //                 return [
+    //                     // Actual linked product details
+    //                     'id' => $variantProduct->id,
+    //                     'name' => $variantProduct->name,
+    //                     'slug' => $variantProduct->slug,
+    //                     'product_code' => $variantProduct->product_code,
+
+    //                     'image' => $variantProductImage
+    //                         ? asset('storage/' . $variantProductImage->image)
+    //                         : null,
+
+    //                     // Product variant association details
+    //                     'product_variant_id' => $variant->id,
+    //                     'parent_product_id' => $variant->parent_product_id,
+    //                     'product_id' => $variant->product_id,
+    //                     'hax_color' => $variant->hax_color,
+    //                 ];
+    //             })->filter()->values()->toArray(),
+    //             'product_type' => $product->product_type ?? 'single',
+    //             'combo_products' => ($product->product_type ?? 'single') === 'combo'
+    //                 ? ($comboChildren[$product->id] ?? [])
+    //                 : [],
+    //         ];
+    //     })->values()->toArray();
+    // }
+
+    protected function shouldShowDistributorPrice(?int $userId): bool
+    {
+        if (!$userId) {
+            return false;
+        }
+
+        return DB::table('order_lines')
+            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+            ->join('products', 'products.id', '=', 'order_lines.product_id')
+            ->where('orders.user_id', $userId)
+            ->whereNull('orders.deleted_at')
+            ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+            ->whereNotNull('products.commission_value')
+            ->where('products.commission_value', '!=', '')
+            ->where('products.commission_value', '!=', 0)
+            ->where('products.commission_value', '!=', '0')
+            ->where('products.commission_value', '!=', '0.00')
+            ->exists();
+    }
+
     public function index(Request $request)
     {
         // ============================================================
@@ -904,6 +1154,9 @@ class ProductController extends Controller
         $priceColumn = $isDistributor
             ? 'distributor_price'
             : 'retail_price';
+
+        // NEW: Decide whether distributor price should be shown
+        $showDistributorPrice = $this->shouldShowDistributorPrice($user?->id ?? null);
 
 
         // ============================================================
@@ -925,23 +1178,18 @@ class ProductController extends Controller
 
         // ============================================================
         // CATEGORY + SUBCATEGORY FILTER (OR'd together)
-        // Returns products matching ANY of the category_ids
-        // OR ANY of the subcategory_ids
         // ============================================================
 
         $categoryIds = [];
         $subcategoryIds = [];
 
         if ($request->has('category_ids') && $request->category_ids) {
-
             $categoryIds = is_array($request->category_ids)
                 ? $request->category_ids
                 : explode(',', $request->category_ids);
-
             $categoryIds = array_filter($categoryIds);
         }
 
-        // Backward compatibility: single category_id
         if (
             $request->has('category_id') &&
             $request->category_id &&
@@ -951,23 +1199,17 @@ class ProductController extends Controller
         }
 
         if ($request->has('subcategory_ids') && $request->subcategory_ids) {
-
             $subcategoryIds = is_array($request->subcategory_ids)
                 ? $request->subcategory_ids
                 : explode(',', $request->subcategory_ids);
-
             $subcategoryIds = array_filter($subcategoryIds);
         }
 
-        // Apply OR'd filter only if at least one is present
         if (!empty($categoryIds) || !empty($subcategoryIds)) {
-
             $query->where(function ($q) use ($categoryIds, $subcategoryIds) {
-
                 if (!empty($categoryIds)) {
                     $q->whereIn('category_id', $categoryIds);
                 }
-
                 if (!empty($subcategoryIds)) {
                     if (!empty($categoryIds)) {
                         $q->orWhereIn('subcategory_id', $subcategoryIds);
@@ -984,11 +1226,9 @@ class ProductController extends Controller
         // ============================================================
 
         if ($request->has('brand_ids') && $request->brand_ids) {
-
             $brandIds = is_array($request->brand_ids)
                 ? $request->brand_ids
                 : explode(',', $request->brand_ids);
-
             $brandIds = array_filter($brandIds);
 
             if (!empty($brandIds)) {
@@ -1034,17 +1274,13 @@ class ProductController extends Controller
         // ============================================================
 
         if ($request->has('stock_status') && $request->stock_status) {
-
             $stockStatus = $request->stock_status;
 
             if (is_array($stockStatus)) {
-
                 $query->where(function ($q) use ($stockStatus) {
-
                     if (in_array('in_stock', $stockStatus)) {
                         $q->orWhereColumn('stock_quantity', '>', 'low_stock_threshold');
                     }
-
                     if (in_array('low_stock', $stockStatus)) {
                         $q->orWhere(function ($subQuery) {
                             $subQuery
@@ -1052,24 +1288,19 @@ class ProductController extends Controller
                                 ->whereColumn('stock_quantity', '<=', 'low_stock_threshold');
                         });
                     }
-
                     if (in_array('out_of_stock', $stockStatus)) {
                         $q->orWhere('stock_quantity', '=', 0);
                     }
                 });
             } else {
-
                 switch ($stockStatus) {
-
                     case 'in_stock':
                         $query->whereColumn('stock_quantity', '>', 'low_stock_threshold');
                         break;
-
                     case 'low_stock':
                         $query->where('stock_quantity', '>', 0)
                             ->whereColumn('stock_quantity', '<=', 'low_stock_threshold');
                         break;
-
                     case 'out_of_stock':
                         $query->where('stock_quantity', '=', 0);
                         break;
@@ -1105,7 +1336,6 @@ class ProductController extends Controller
             is_numeric($request->new_arrival_days)
         ) {
             $days = (int) $request->new_arrival_days;
-
             if ($days > 0) {
                 $query->where('created_at', '>=', now()->subDays($days));
             }
@@ -1114,8 +1344,6 @@ class ProductController extends Controller
 
         // ============================================================
         // SEARCH — EXACT NAME FIRST, ELSE SIMILAR
-        // Includes: product name, code, slug, variant SKU,
-        //           category title, subcategory name, brand title
         // ============================================================
 
         $searchActive = $request->has('search') && trim((string) $request->search) !== '';
@@ -1124,12 +1352,9 @@ class ProductController extends Controller
         $exactMatchApplied = false;
 
         if ($searchActive) {
-
             $normalizedSearch = mb_strtolower(preg_replace('/\s+/', ' ', trim($search)));
 
-            // --------------------------------------------------------
             // STEP 1 — EXACT NAME MATCH
-            // --------------------------------------------------------
             $exactQuery = clone $query;
             $exactQuery->whereRaw(
                 "LOWER(TRIM(REGEXP_REPLACE(name, '\\s+', ' '))) = ?",
@@ -1137,22 +1362,14 @@ class ProductController extends Controller
             );
 
             if ($exactQuery->exists()) {
-
                 $query->whereRaw(
                     "LOWER(TRIM(REGEXP_REPLACE(name, '\\s+', ' '))) = ?",
                     [$normalizedSearch]
                 );
-
                 $exactMatchApplied = true;
             } else {
-
-                // ----------------------------------------------------
                 // STEP 2 — SIMILAR MATCH
-                // Product name / code / slug / variant SKU
-                // + Category title + Subcategory name + Brand title
-                // ----------------------------------------------------
                 $query->where(function ($q) use ($search) {
-
                     $q->where('name', 'LIKE', "{$search}%")
                         ->orWhere('name', 'LIKE', "%{$search}%")
                         ->orWhere('product_code', 'LIKE', "%{$search}%")
@@ -1160,15 +1377,12 @@ class ProductController extends Controller
                         ->orWhereHas('variants', function ($vq) use ($search) {
                             $vq->where('sku', 'LIKE', "%{$search}%");
                         })
-                        // Category title se match
                         ->orWhereHas('category', function ($cq) use ($search) {
                             $cq->where('title', 'LIKE', "%{$search}%");
                         })
-                        // Subcategory name se match
                         ->orWhereHas('subcategory', function ($sq) use ($search) {
                             $sq->where('name', 'LIKE', "%{$search}%");
                         })
-                        // Brand title se match
                         ->orWhereHas('brand', function ($bq) use ($search) {
                             $bq->where('title', 'LIKE', "%{$search}%");
                         });
@@ -1205,15 +1419,12 @@ class ProductController extends Controller
         $sortParam = $request->get('sort');
 
         if ($sortParam === 'price-low') {
-
             $query->orderBy($priceColumn, 'asc')
                 ->orderBy('id', 'asc');
         } elseif ($sortParam === 'price-high') {
-
             $query->orderBy($priceColumn, 'desc')
                 ->orderBy('id', 'desc');
         } else {
-
             $sortField = $request->get('sort_by', 'created_at');
             $sortDirection = strtolower($request->get('sort_direction', 'desc'));
 
@@ -1231,7 +1442,6 @@ class ProductController extends Controller
             if (!in_array($sortField, $allowedSortFields)) {
                 $sortField = 'created_at';
             }
-
             if (!in_array($sortDirection, ['asc', 'desc'])) {
                 $sortDirection = 'desc';
             }
@@ -1244,9 +1454,7 @@ class ProductController extends Controller
             ) {
                 // Keep existing relevance ordering
             } else {
-
                 $query->orderBy($sortField, $sortDirection);
-
                 if ($sortField !== 'id') {
                     $query->orderBy('id', $sortDirection === 'asc' ? 'asc' : 'desc');
                 }
@@ -1261,20 +1469,15 @@ class ProductController extends Controller
         $shouldPaginate = $request->has('page') || $request->has('per_page');
 
         if ($shouldPaginate) {
-
             $perPage = (int) $request->get('per_page', 12);
-
             if ($perPage < 1) {
                 $perPage = 25;
             }
-
             if ($perPage > 100) {
                 $perPage = 100;
             }
-
             $products = $query->paginate($perPage);
         } else {
-
             $products = $query->get();
         }
 
@@ -1298,7 +1501,6 @@ class ProductController extends Controller
         // ============================================================
 
         $productIds = $products->pluck('id')->toArray();
-
         $stockMovement = $this->buildStockMovementBreakdown($productIds);
 
 
@@ -1307,7 +1509,6 @@ class ProductController extends Controller
         // ============================================================
 
         if ($shouldPaginate) {
-
             $pagination = [
                 'total'        => $products->total(),
                 'per_page'     => $products->perPage(),
@@ -1317,7 +1518,6 @@ class ProductController extends Controller
                 'to'           => $products->lastItem(),
             ];
         } else {
-
             $pagination = [
                 'total'        => $products->count(),
                 'per_page'     => null,
@@ -1342,7 +1542,8 @@ class ProductController extends Controller
                 $wishlistIds,
                 $isDistributor,
                 $stockMovement,
-                $comboChildren
+                $comboChildren,
+                $showDistributorPrice          // <-- NEW
             ),
 
             'pagination' => $pagination,
@@ -1352,20 +1553,31 @@ class ProductController extends Controller
             ],
 
             'meta' => [
-                'account_type'     => $isDistributor ? 'distributor' : 'retail',
-                'price_column'     => $priceColumn,
-                'sort'             => $sortParam,
-                'search'           => $search,
-                'exact_match'      => $exactMatchApplied,
-                'paginated'        => $shouldPaginate,
+                'account_type'           => $isDistributor ? 'distributor' : 'retail',
+                'price_column'           => $priceColumn,
+                'sort'                   => $sortParam,
+                'search'                 => $search,
+                'exact_match'            => $exactMatchApplied,
+                'paginated'              => $shouldPaginate,
+                'show_distributor_price' => $showDistributorPrice,   // <-- NEW
             ],
         ]);
     }
-
-
-    protected function formatProductCollection($products, $wishlistIds = [], $isDistributor = false, $stockMovement = [], $comboChildren = [])
-    {
-        return $products->map(function ($product) use ($wishlistIds, $isDistributor, $stockMovement, $comboChildren) {
+    protected function formatProductCollection(
+        $products,
+        $wishlistIds = [],
+        $isDistributor = false,
+        $stockMovement = [],
+        $comboChildren = [],
+        $showDistributorPrice = false          // <-- NEW (default false = first-time safe)
+    ) {
+        return $products->map(function ($product) use (
+            $wishlistIds,
+            $isDistributor,
+            $stockMovement,
+            $comboChildren,
+            $showDistributorPrice
+        ) {
 
             $isWishlisted = in_array($product->id, $wishlistIds);
             $isActiveDeal = $product->isActiveDealOfTheDay();
@@ -1480,6 +1692,9 @@ class ProductController extends Controller
                 'effective_mrp' => $effectiveMrp,
                 'price_for' => $isDistributor ? 'distributor' : 'retail',
 
+                // NEW: per-product visibility flag
+                'show_distributor_price' => $showDistributorPrice,
+
                 // Deal of the day
                 'is_deal_of_the_day' => (bool) $product->is_deal_of_the_day,
 
@@ -1534,25 +1749,21 @@ class ProductController extends Controller
                     ];
                 })->values()->toArray(),
 
-                // Variants: return the linked product's actual details
+                // Variants
                 'variants' => $product->variants->map(function ($variant) {
 
                     $variantProduct = $variant->product;
 
-                    // Skip associations where the linked product no longer exists
                     if (!$variantProduct) {
                         return null;
                     }
 
-                    // Get the linked product's primary image
                     $variantProductImage = $variantProduct->images
                         ->where('is_primary', true)
                         ->first()
                         ?? $variantProduct->images->first();
 
-                    // Keep variant association details and return actual product details
                     return [
-                        // Actual linked product details
                         'id' => $variantProduct->id,
                         'name' => $variantProduct->name,
                         'slug' => $variantProduct->slug,
@@ -1562,7 +1773,6 @@ class ProductController extends Controller
                             ? asset('storage/' . $variantProductImage->image)
                             : null,
 
-                        // Product variant association details
                         'product_variant_id' => $variant->id,
                         'parent_product_id' => $variant->parent_product_id,
                         'product_id' => $variant->product_id,
@@ -1576,6 +1786,8 @@ class ProductController extends Controller
             ];
         })->values()->toArray();
     }
+
+
 
     public function show(Product $product)
     {
@@ -6521,9 +6733,265 @@ class ProductController extends Controller
     /**
      * Get product sections (new arrivals, best sellers, best offers) with variants
      */
+    // public function getProductSections(Request $request)
+    // {
+    //     //  FIX: Use Auth user's account_type instead of request query
+    //     $userId = $request->query('user_id');
+
+    //     $user = $userId ? User::find($userId) : null;
+
+    //     $userType = ($user && $user->account_type === 'distributor')
+    //         ? 'distributor'
+    //         : 'customer';
+
+    //     // 1. NEW ARRIVALS - Products created within last 30 days
+    //     $newArrivals = Product::with([
+    //         'category',
+    //         'subcategory',
+    //         'brand',
+    //         'taxCategory',
+    //         'images',
+    //         'variants.images'
+    //     ])
+    //         ->where('is_published', true)
+    //         ->where('created_at', '>=', now()->subDays(30))
+    //         ->orderBy('created_at', 'desc')
+    //         ->limit(10)
+    //         ->get();
+
+    //     // 2. BEST SELLERS
+    //     $bestSellerIds = DB::table('products')
+    //         ->where('is_best_seller', 1)
+    //         ->where('is_published', 1)
+    //         ->orderBy('id', 'DESC')
+    //         ->limit(25)
+    //         ->pluck('id')
+    //         ->toArray();
+
+    //     $bestSellers = Product::with([
+    //         'category',
+    //         'subcategory',
+    //         'brand',
+    //         'taxCategory',
+    //         'images',
+    //         'variants.images'
+    //     ])
+    //         ->whereIn('id', $bestSellerIds)
+    //         ->where('is_published', true)
+    //         ->get();
+
+    //     // If no best sellers found, get default products
+    //     if ($bestSellers->isEmpty()) {
+    //         $bestSellers = Product::with([
+    //             'category',
+    //             'subcategory',
+    //             'brand',
+    //             'taxCategory',
+    //             'images',
+    //             'variants.images'
+    //         ])
+    //             ->where('is_published', true)
+    //             ->limit(8)
+    //             ->get();
+    //     }
+
+    //     // 3. BEST OFFERS
+    //     $bestOffers = Product::with([
+    //         'category',
+    //         'subcategory',
+    //         'brand',
+    //         'taxCategory',
+    //         'images',
+    //         'variants.images'
+    //     ])
+    //         ->where('is_published', true)
+    //         ->where(function ($query) use ($userType) {
+    //             if ($userType === 'distributor') {
+    //                 $query->whereNotNull('distributor_discount_value')
+    //                     ->where('distributor_discount_value', '>=', 0);
+    //             } else {
+    //                 $query->whereNotNull('retail_discount_value')
+    //                     ->where('retail_discount_value', '>=', 0);
+    //             }
+    //         })
+    //         ->orderBy('created_at', 'desc')
+    //         ->limit(10)
+    //         ->get();
+
+    //     // ============================================================
+    //     // COMBO CHILDREN
+    //     // ============================================================
+    //     $allProductsForCombo = collect()
+    //         ->merge($newArrivals)
+    //         ->merge($bestSellers)
+    //         ->merge($bestOffers)
+    //         ->unique('id')
+    //         ->values();
+
+    //     $comboChildren = $this->buildComboChildrenMap($allProductsForCombo);
+
+    //     // Wishlist
+    //     $userId = $request->query('user_id') ?? ($user ? $user->id : null);
+    //     $wishlistIds = [];
+    //     if ($userId) {
+    //         $wishlistIds = DB::table('wishlists')
+    //             ->where('user_id', $userId)
+    //             ->pluck('product_id')
+    //             ->toArray();
+    //     }
+
+    //     // Format function for products
+    //     $formatProducts = function ($products, $wishlistIds, $sectionType, $comboChildren) use ($userType) {
+    //         return $products->map(function ($product) use ($wishlistIds, $sectionType, $userType, $comboChildren) {
+
+    //             $isWishlisted = in_array($product->id, $wishlistIds);
+
+    //             //  FIX: Resolve shipping charge properly
+    //             $shipping = (float) ($product->shipping_charge ?? 0);
+
+    //             //  FIX: Trust the DB prices directly (no double-discounting)
+    //             if ($userType === 'distributor') {
+    //                 // $originalPrice = (float) ($product->distributor_mrp ?? $product->retail_mrp ?? 0);
+    //                 // $basePrice = (float) ($product->distributor_price ?? $product->retail_price ?? 0);
+    //                 $originalPrice = (float) ($product->retail_price ?? $product->retail_price ?? 0);
+    //                 $basePrice = (float) ($product->distributor_price ?? $product->distributor_price ?? 0);
+    //             } else {
+    //                 $originalPrice = (float) ($product->retail_mrp ?? 0);
+    //                 $basePrice = (float) ($product->retail_price ?? 0);
+    //             }
+
+    //             // Current price includes shipping
+    //             $currentPrice = $basePrice;
+    //             // $currentPrice = $basePrice + $shipping;
+
+    //             //  FIX: Discounted price matches current price (since retail_price is already discounted in DB).
+    //             $discountedPrice = $currentPrice;
+
+    //             //  FIX: Calculate discount % based on MRP vs Base Price (not shipping-inflated price)
+    //             $discountPercentage = 0;
+    //             if ($originalPrice > $basePrice && $originalPrice > 0) {
+    //                 $discountPercentage = round((($originalPrice - $basePrice) / $originalPrice) * 100);
+    //             }
+
+    //             $hasDiscount = $originalPrice > $basePrice;
+
+    //             // Reviews
+    //             $averageRating = ProductReview::where('product_id', $product->id)
+    //                 ->where('status', 'approved')
+    //                 ->avg('rating');
+
+    //             $totalReviews = ProductReview::where('product_id', $product->id)
+    //                 ->where('status', 'approved')
+    //                 ->count();
+
+    //             // Order count
+    //             $orderCount = DB::table('order_lines')
+    //                 ->where('product_id', $product->id)
+    //                 ->count();
+
+    //             $variantsSummary = $this->getVariantsSummary($product->variants);
+
+    //             $primaryImage = $product->images->where('is_primary', true)->first()
+    //                 ?? $product->images->first();
+
+    //             return [
+    //                 'id' => $product->id,
+    //                 'name' => $product->name,
+    //                 'slug' => $product->slug,
+    //                 'description' => $product->description,
+    //                 'product_code' => $product->product_code,
+
+    //                 'brand_id' => $product->brand_id,
+    //                 'allowed_purchsed' => $product->allowed_purchsed,
+    //                 'brand' => $product->brand ? [
+    //                     'id' => $product->brand->id,
+    //                     'name' => $product->brand->title,
+    //                     'slug' => $product->brand->slug,
+    //                 ] : null,
+
+    //                 'category' => $product->category ? [
+    //                     'id' => $product->category->id,
+    //                     'name' => $product->category->title,
+    //                     'slug' => $product->category->slug,
+    //                 ] : null,
+
+    //                 'subcategory_id' => $product->subcategory_id,
+    //                 'subcategory' => $product->subcategory ? [
+    //                     'id' => $product->subcategory->id,
+    //                     'category_id' => $product->subcategory->category_id,
+    //                     'name' => $product->subcategory->name,
+    //                     'slug' => $product->subcategory->slug,
+    //                 ] : null,
+
+    //                 //  Prices
+    //                 'original_price' => $originalPrice,
+    //                 'current_price' => $currentPrice,
+    //                 'discounted_price' => $discountedPrice,
+    //                 'discount_percentage' => $discountPercentage,
+    //                 'has_discount' => $hasDiscount,
+
+    //                 'stock_quantity' => (int) $product->stock_quantity,
+    //                 'stock_status' => $this->getProductStatus($product),
+    //                 'is_published' => (bool) $product->is_published,
+    //                 'is_trending' => (bool) $product->is_trending,
+    //                 'is_wishlisted' => $isWishlisted,
+
+    //                 'is_new_arrival' => $sectionType === 'new_arrivals',
+    //                 'is_best_seller' => $sectionType === 'best_sellers',
+    //                 'is_best_offer' => $sectionType === 'best_offers',
+
+    //                 'order_count' => $orderCount,
+    //                 'variants_summary' => $variantsSummary,
+
+    //                 'reviews_summary' => [
+    //                     'average_rating' => round((float) $averageRating, 1),
+    //                     'total_reviews' => (int) $totalReviews,
+    //                 ],
+
+    //                 'primary_image_url' => $primaryImage
+    //                     ? asset('storage/' . $primaryImage->image)
+    //                     : null,
+
+    //                 'product_type' => $this->isComboProduct($product) ? 'combo' : 'single',
+    //                 'combo_products' => $this->isComboProduct($product)
+    //                     ? ($comboChildren[$product->id] ?? [])
+    //                     : [],
+    //             ];
+    //         })->values()->toArray();
+    //     };
+
+    //     $newArrivalsFormatted = $formatProducts($newArrivals, $wishlistIds, 'new_arrivals', $comboChildren);
+    //     $bestSellersFormatted = $formatProducts($bestSellers, $wishlistIds, 'best_sellers', $comboChildren);
+    //     $bestOffersFormatted  = $formatProducts($bestOffers,  $wishlistIds, 'best_offers',  $comboChildren);
+
+    //     return response()->json([
+    //         'status' => 'success',
+    //         'message' => 'Products sections retrieved successfully',
+    //         'user_type' => $userType, // This will now reliably reflect the logged-in user's role
+    //         'data' => [
+    //             'new_arrivals' => [
+    //                 'title' => 'New Arrivals',
+    //                 'count' => count($newArrivalsFormatted),
+    //                 'products' => $newArrivalsFormatted,
+    //             ],
+    //             'best_sellers' => [
+    //                 'title' => 'Best Sellers',
+    //                 'count' => count($bestSellersFormatted),
+    //                 'products' => $bestSellersFormatted,
+    //             ],
+    //             'best_offers' => [
+    //                 'title' => 'Best Offers',
+    //                 'count' => count($bestOffersFormatted),
+    //                 'products' => $bestOffersFormatted,
+    //             ],
+    //         ],
+    //     ]);
+    // }
+
+
     public function getProductSections(Request $request)
     {
-        //  FIX: Use Auth user's account_type instead of request query
+        // FIX: Use Auth user's account_type instead of request query
         $userId = $request->query('user_id');
 
         $user = $userId ? User::find($userId) : null;
@@ -6531,6 +6999,12 @@ class ProductController extends Controller
         $userType = ($user && $user->account_type === 'distributor')
             ? 'distributor'
             : 'customer';
+
+        // NEW: Check if distributor price should be shown
+        $showDistributorPrice = $this->shouldShowDistributorPrice($user?->id ?? null);
+
+        // Effective distributor status (True sirf tab jab distributor ho AUR condition true ho)
+        $useDistributorPrice = ($userType === 'distributor' && $showDistributorPrice);
 
         // 1. NEW ARRIVALS - Products created within last 30 days
         $newArrivals = Product::with([
@@ -6593,8 +7067,8 @@ class ProductController extends Controller
             'variants.images'
         ])
             ->where('is_published', true)
-            ->where(function ($query) use ($userType) {
-                if ($userType === 'distributor') {
+            ->where(function ($query) use ($useDistributorPrice) {
+                if ($useDistributorPrice) {
                     $query->whereNotNull('distributor_discount_value')
                         ->where('distributor_discount_value', '>=', 0);
                 } else {
@@ -6629,20 +7103,19 @@ class ProductController extends Controller
         }
 
         // Format function for products
-        $formatProducts = function ($products, $wishlistIds, $sectionType, $comboChildren) use ($userType) {
-            return $products->map(function ($product) use ($wishlistIds, $sectionType, $userType, $comboChildren) {
+        $formatProducts = function ($products, $wishlistIds, $sectionType, $comboChildren) use ($useDistributorPrice, $showDistributorPrice) {
+            return $products->map(function ($product) use ($wishlistIds, $sectionType, $useDistributorPrice, $showDistributorPrice, $comboChildren) {
 
                 $isWishlisted = in_array($product->id, $wishlistIds);
 
-                //  FIX: Resolve shipping charge properly
+                // FIX: Resolve shipping charge properly
                 $shipping = (float) ($product->shipping_charge ?? 0);
 
-                //  FIX: Trust the DB prices directly (no double-discounting)
-                if ($userType === 'distributor') {
-                    // $originalPrice = (float) ($product->distributor_mrp ?? $product->retail_mrp ?? 0);
-                    // $basePrice = (float) ($product->distributor_price ?? $product->retail_price ?? 0);
-                    $originalPrice = (float) ($product->retail_price ?? $product->retail_price ?? 0);
-                    $basePrice = (float) ($product->distributor_price ?? $product->distributor_price ?? 0);
+                // FIX: Trust the DB prices directly (no double-discounting)
+                // Yahan $useDistributorPrice use kiya hai instead of $userType === 'distributor'
+                if ($useDistributorPrice) {
+                    $originalPrice = (float) ($product->distributor_mrp ?? $product->retail_price ?? 0);
+                    $basePrice = (float) ($product->distributor_price ?? $product->retail_price ?? 0);
                 } else {
                     $originalPrice = (float) ($product->retail_mrp ?? 0);
                     $basePrice = (float) ($product->retail_price ?? 0);
@@ -6652,10 +7125,10 @@ class ProductController extends Controller
                 $currentPrice = $basePrice;
                 // $currentPrice = $basePrice + $shipping;
 
-                //  FIX: Discounted price matches current price (since retail_price is already discounted in DB).
+                // FIX: Discounted price matches current price (since retail_price is already discounted in DB).
                 $discountedPrice = $currentPrice;
 
-                //  FIX: Calculate discount % based on MRP vs Base Price (not shipping-inflated price)
+                // FIX: Calculate discount % based on MRP vs Base Price (not shipping-inflated price)
                 $discountPercentage = 0;
                 if ($originalPrice > $basePrice && $originalPrice > 0) {
                     $discountPercentage = round((($originalPrice - $basePrice) / $originalPrice) * 100);
@@ -6711,7 +7184,7 @@ class ProductController extends Controller
                         'slug' => $product->subcategory->slug,
                     ] : null,
 
-                    //  Prices
+                    // Prices (Used $useDistributorPrice based logic above)
                     'original_price' => $originalPrice,
                     'current_price' => $currentPrice,
                     'discounted_price' => $discountedPrice,
@@ -6755,7 +7228,8 @@ class ProductController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'Products sections retrieved successfully',
-            'user_type' => $userType, // This will now reliably reflect the logged-in user's role
+            'user_type' => $userType, // Distributor h ya customer
+            'show_distributor_price' => $showDistributorPrice, // Frontend ke liye meta flag
             'data' => [
                 'new_arrivals' => [
                     'title' => 'New Arrivals',
