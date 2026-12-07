@@ -583,6 +583,23 @@ class IgniteClient
     }
 
     /**
+     * Validate placement within sponsor network.
+     *
+     * GET /members/validatePlacement
+     */
+    public function validatePlacement(
+        string $sponsorBaId,
+        string $placementBaId,
+        int $side
+    ): array {
+        return $this->get('/members/validatePlacement', [
+            'sponsor_ba_id'   => $sponsorBaId,
+            'placement_ba_id' => $placementBaId,
+            'side'            => $side,
+        ]);
+    }
+
+    /**
      * Register a member
      *
      * Creates a member with three nodes (-001, -002, -003) under a sponsor and returns the BA ID,

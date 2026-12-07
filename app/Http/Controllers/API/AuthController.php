@@ -2677,15 +2677,15 @@ class AuthController extends Controller
 
     /**
      * DISTRIBUTOR: Step 2 - Sponsor & Placement
-     */
+    */
 
     // public function distributorStep2Sponsor(Request $request)
     // {
     //     try {
     //         $validator = Validator::make($request->all(), [
-    //             'phone'         => 'required|min:10|max:15',
-    //             'ba_id'         => 'nullable|string|max:50',
-    //             'sponsor_id'    => 'required|string|max:50',
+    //             'phone' => 'required|min:10|max:15',
+    //             'ba_id' => 'nullable|string|max:50',
+    //             'sponsor_id' => 'required|string|max:50',
     //             'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
     //             'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
     //             'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
@@ -2694,7 +2694,7 @@ class AuthController extends Controller
     //         if ($validator->fails()) {
     //             return response()->json([
     //                 'status' => false,
-    //                 'errors' => $validator->errors()
+    //                 'errors' => $validator->errors(),
     //             ], 422);
     //         }
 
@@ -2702,47 +2702,81 @@ class AuthController extends Controller
 
     //         if (!$user) {
     //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.'
+    //                 'status' => false,
+    //                 'message' => 'User not found.',
     //             ], 422);
     //         }
 
     //         if (!$user->phone_verified || !$user->email_verified_at) {
     //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'Please complete step 1 first.'
+    //                 'status' => false,
+    //                 'message' => 'Please complete step 1 first.',
     //             ], 422);
     //         }
 
-    //         $sponsorId = trim($request->sponsor_id);
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Normalize Sponsor ID
+    //     |--------------------------------------------------------------------------
+    //     */
+
+    //         $sponsorId = $this->placementMainBaId(
+    //             $request->sponsor_id
+    //         );
+
+    //         $sponsorValidationId = preg_replace(
+    //             '/-001$/',
+    //             '',
+    //             $sponsorId
+    //         );
+
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Validate Sponsor
+    //     |--------------------------------------------------------------------------
+    //     */
 
     //         try {
-    //             $response = $this->ignite->validateSponsor($sponsorId);
+    //             $response = $this->ignite->validateSponsor($sponsorValidationId);
+    //             if (in_array($response['code'] ?? null, [3001, 2001], true)) {
+    //                 $response = $this->ignite->validateSponsor($sponsorId);
+    //             }
     //         } catch (\Exception $e) {
     //             Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
     //                 'user_id' => $user->id,
     //                 'sponsor' => $sponsorId,
-    //                 'error'   => $e->getMessage(),
+    //                 'validation_id' => $sponsorValidationId,
+    //                 'error' => $e->getMessage(),
     //             ]);
 
     //             return response()->json([
-    //                 'status'  => false,
+    //                 'status' => false,
     //                 'message' => 'Unable to validate sponsor right now. Please try again.',
     //             ], 503);
     //         }
 
-    //         if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    //         if (
+    //             (string) ($response['code'] ?? '') !==
+    //             (string) ResultCode::OK->value
+    //         ) {
     //             Log::warning('[Step2-Sponsor] validateSponsor rejected', [
     //                 'user_id' => $user->id,
     //                 'sponsor' => $sponsorId,
-    //                 'code'    => $response['code'] ?? null,
-    //                 'msg'     => $response['msg'] ?? null,
+    //                 'validation_id' => $sponsorValidationId,
+    //                 'code' => $response['code'] ?? null,
+    //                 'msg' => $response['msg']
+    //                     ?? $response['message']
+    //                     ?? null,
     //             ]);
 
     //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'Invalid sponsor ID: ' . ($response['msg'] ?? 'Not found'),
-    //                 'code'    => $response['code'] ?? null,
+    //                 'status' => false,
+    //                 'message' => 'Invalid sponsor ID: ' . (
+    //                     $response['msg']
+    //                     ?? $response['message']
+    //                     ?? 'Not found'
+    //                 ),
+    //                 'code' => $response['code'] ?? null,
     //             ], 422);
     //         }
 
@@ -2751,13 +2785,19 @@ class AuthController extends Controller
     //         $preferredId = null;
     //         $trackingCentre = null;
 
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Validate Placement for New Distributor
+    //     |--------------------------------------------------------------------------
+    //     */
+
     //         if (!$request->filled('ba_id')) {
 
     //             $preferredId = $this->placementMainBaId(
     //                 $request->preferred_placement_ba_id
     //             );
 
-    //             $trackingCentre = $request->placement_tracking_centre;
+    //             $trackingCentre = (string) $request->placement_tracking_centre;
 
     //             try {
     //                 $options = $this->getRegistrationPlacementOptions(
@@ -2765,12 +2805,16 @@ class AuthController extends Controller
     //                     $preferredId
     //                 );
 
-    //                 $selectedTc = collect($options['tracking_centres'])
-    //                     ->firstWhere('value', $trackingCentre);
+    //                 $selectedTc = collect(
+    //                     $options['tracking_centres'] ?? []
+    //                 )->firstWhere('value', $trackingCentre);
 
     //                 $selectedSide = collect(
     //                     $selectedTc['placement_sides'] ?? []
-    //                 )->firstWhere('value', $request->placement_leg);
+    //                 )->firstWhere(
+    //                     'value',
+    //                     $request->placement_leg
+    //                 );
 
     //                 if (!$selectedTc || !$selectedSide) {
     //                     return response()->json([
@@ -2778,17 +2822,18 @@ class AuthController extends Controller
     //                         'message' => 'Invalid placement selection.',
     //                     ], 422);
     //                 }
-
     //             } catch (\Illuminate\Validation\ValidationException $e) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => $e->getMessage(),
-    //                     'errors' => $e->errors(),
-    //                 ], 422);
+    //                 return $this->placementErrorResponse($e);
     //             }
     //         }
 
-    //        $updateData = [
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Save Registration Step 2
+    //     |--------------------------------------------------------------------------
+    //     */
+
+    //         $updateData = [
     //             'sponsor_id' => $sponsorId,
     //             'preferred_placement_ba_id' => $preferredId,
     //             'placement_tracking_centre' => $trackingCentre,
@@ -2800,34 +2845,42 @@ class AuthController extends Controller
     //         ];
 
     //         if ($request->filled('ba_id')) {
-    //             $updateData['distributor_id'] = trim($request->ba_id);
+    //             $updateData['distributor_id'] = trim(
+    //                 $request->ba_id
+    //             );
     //         }
 
     //         $user->update($updateData);
 
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Final Response
+    //     |--------------------------------------------------------------------------
+    //     */
+
     //         return response()->json([
-    //             'status'    => true,
-    //             'message'   => 'Sponsor validated and saved.',
-    //             'step'      => 2,
+    //             'status' => true,
+    //             'message' => 'Sponsor validated and saved.',
+    //             'step' => 2,
     //             'next_step' => 3,
-    //             'sponsor'   => [
-    //                 'ba_id'      => $sponsorData['ba_id']      ?? $sponsorId,
-    //                 'member_id'  => $sponsorData['member_id']  ?? null,
-    //                 'full_name'  => $sponsorData['name']       ?? null,
+    //             'sponsor' => [
+    //                 'ba_id' => $sponsorData['ba_id'] ?? $sponsorId,
+    //                 'member_id' => $sponsorData['member_id'] ?? null,
+    //                 'full_name' => $sponsorData['name'] ?? null,
     //                 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
-    //                 'plan'       => $sponsorData['plan']       ?? null,
+    //                 'plan' => $sponsorData['plan'] ?? null,
     //             ],
     //             'user' => $user->fresh(),
     //         ]);
     //     } catch (\Exception $e) {
     //         Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
+
     //         return response()->json([
-    //             'status'  => false,
-    //             'message' => 'Something went wrong. Please try again.'
+    //             'status' => false,
+    //             'message' => 'Something went wrong. Please try again.',
     //         ], 500);
     //     }
     // }
-
 
     public function distributorStep2Sponsor(Request $request)
     {
@@ -2865,10 +2918,10 @@ class AuthController extends Controller
             }
 
             /*
-        |--------------------------------------------------------------------------
-        | Normalize Sponsor ID
-        |--------------------------------------------------------------------------
-        */
+            |--------------------------------------------------------------------------
+            | Normalize Sponsor ID
+            |--------------------------------------------------------------------------
+            */
 
             $sponsorId = $this->placementMainBaId(
                 $request->sponsor_id
@@ -2881,17 +2934,22 @@ class AuthController extends Controller
             );
 
             /*
-        |--------------------------------------------------------------------------
-        | Validate Sponsor
-        |--------------------------------------------------------------------------
-        */
+            |--------------------------------------------------------------------------
+            | Validate Sponsor
+            |--------------------------------------------------------------------------
+            */
 
             try {
-                $response = $this->ignite->validateSponsor($sponsorValidationId);
+                $response = $this->ignite->validateSponsor(
+                    $sponsorValidationId
+                );
+
                 if (in_array($response['code'] ?? null, [3001, 2001], true)) {
                     $response = $this->ignite->validateSponsor($sponsorId);
                 }
+
             } catch (\Exception $e) {
+
                 Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
                     'user_id' => $user->id,
                     'sponsor' => $sponsorId,
@@ -2936,10 +2994,10 @@ class AuthController extends Controller
             $trackingCentre = null;
 
             /*
-        |--------------------------------------------------------------------------
-        | Validate Placement for New Distributor
-        |--------------------------------------------------------------------------
-        */
+            |--------------------------------------------------------------------------
+            | Validate Placement for New Distributor
+            |--------------------------------------------------------------------------
+            */
 
             if (!$request->filled('ba_id')) {
 
@@ -2949,7 +3007,117 @@ class AuthController extends Controller
 
                 $trackingCentre = (string) $request->placement_tracking_centre;
 
+                /*
+                |--------------------------------------------------------------------------
+                | NEW: Ignite Validate Placement API
+                |--------------------------------------------------------------------------
+                */
+
+                // Send BA IDs without -001 suffix
+                $placementValidationId = preg_replace(
+                    '/-001$/',
+                    '',
+                    $preferredId
+                );
+
+                // Left = 1, Right = 2
+                $side = $request->placement_leg === 'left' ? 1 : 2;
+
                 try {
+
+                    $startedAt = microtime(true);
+
+                    Log::info('[Step2-Sponsor] validatePlacement request', [
+                        'user_id' => $user->id,
+                        'endpoint' => '/members/validatePlacement',
+                        'sponsor_ba_id' => $sponsorValidationId,
+                        'placement_ba_id' => $placementValidationId,
+                        'side' => $side,
+                    ]);
+
+                    $placementResponse = $this->ignite->validatePlacement(
+                        $sponsorValidationId,
+                        $placementValidationId,
+                        $side
+                    );
+
+                    Log::info('[Step2-Sponsor] validatePlacement response', [
+                        'user_id' => $user->id,
+                        'sponsor_ba_id' => $sponsorValidationId,
+                        'placement_ba_id' => $placementValidationId,
+                        'side' => $side,
+                        'duration_ms' => round(
+                            (microtime(true) - $startedAt) * 1000,
+                            2
+                        ),
+                        'response' => $placementResponse,
+                    ]);
+
+                } catch (\Throwable $e) {
+
+                    Log::error('[Step2-Sponsor] validatePlacement failed', [
+                        'user_id' => $user->id,
+                        'sponsor_ba_id' => $sponsorValidationId,
+                        'placement_ba_id' => $placementValidationId,
+                        'side' => $side,
+                        'error' => $e->getMessage(),
+                    ]);
+
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Unable to validate placement right now. Please try again.',
+                    ], 503);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Check Ignite Placement Response
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    (string) ($placementResponse['code'] ?? '') !==
+                    (string) ResultCode::OK->value
+                ) {
+
+                    $placementCode = $placementResponse['code'] ?? null;
+
+                    $serviceError = in_array(
+                        (string) $placementCode,
+                        ['1001', '1002', '1003'],
+                        true
+                    ) || $placementCode === null;
+
+                    Log::warning('[Step2-Sponsor] validatePlacement rejected', [
+                        'user_id' => $user->id,
+                        'sponsor_ba_id' => $sponsorValidationId,
+                        'placement_ba_id' => $placementValidationId,
+                        'side' => $side,
+                        'code' => $placementCode,
+                        'response' => $placementResponse,
+                    ]);
+
+                    return response()->json([
+                        'status' => false,
+                        'message' => $serviceError
+                            ? 'Placement validation service is unavailable.'
+                            : (
+                                $placementResponse['msg']
+                                ?: ($placementResponse['message']
+                                    ?? 'Invalid placement selection.')
+                            ),
+                        'code' => $placementCode,
+                    ], $serviceError ? 503 : 422);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Existing Tracking Centre Validation
+                |--------------------------------------------------------------------------
+                */
+
+                try {
+
                     $options = $this->getRegistrationPlacementOptions(
                         $sponsorId,
                         $preferredId
@@ -2972,16 +3140,18 @@ class AuthController extends Controller
                             'message' => 'Invalid placement selection.',
                         ], 422);
                     }
+
                 } catch (\Illuminate\Validation\ValidationException $e) {
+
                     return $this->placementErrorResponse($e);
                 }
             }
 
             /*
-        |--------------------------------------------------------------------------
-        | Save Registration Step 2
-        |--------------------------------------------------------------------------
-        */
+            |--------------------------------------------------------------------------
+            | Save Registration Step 2
+            |--------------------------------------------------------------------------
+            */
 
             $updateData = [
                 'sponsor_id' => $sponsorId,
@@ -3003,10 +3173,10 @@ class AuthController extends Controller
             $user->update($updateData);
 
             /*
-        |--------------------------------------------------------------------------
-        | Final Response
-        |--------------------------------------------------------------------------
-        */
+            |--------------------------------------------------------------------------
+            | Final Response
+            |--------------------------------------------------------------------------
+            */
 
             return response()->json([
                 'status' => true,
@@ -3022,7 +3192,9 @@ class AuthController extends Controller
                 ],
                 'user' => $user->fresh(),
             ]);
+
         } catch (\Exception $e) {
+
             Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
 
             return response()->json([
@@ -5231,14 +5403,33 @@ class AuthController extends Controller
                         ], 422);
                     }
 
+                    // try {
+                    //     $options = $this->getRegistrationPlacementOptions(
+                    //         $user->sponsor_id,
+                    //         $user->preferred_placement_ba_id
+                    //     );
+                    // } catch (\Illuminate\Validation\ValidationException $e) {
+                    //     return $this->placementErrorResponse($e);
+                    // }
+
                     try {
-                        $options = $this->getRegistrationPlacementOptions(
-                            $user->sponsor_id,
-                            $user->preferred_placement_ba_id
-                        );
-                    } catch (\Illuminate\Validation\ValidationException $e) {
-                        return $this->placementErrorResponse($e);
-                    }
+
+                    // NEW: Validate placement directly from Ignite
+                    $this->validateIgnitePlacement(
+                        $user->sponsor_id,
+                        $user->preferred_placement_ba_id,
+                        $user->placement_leg
+                    );
+
+                    // Existing tracking centre validation
+                    $options = $this->getRegistrationPlacementOptions(
+                        $user->sponsor_id,
+                        $user->preferred_placement_ba_id
+                    );
+
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    return $this->placementErrorResponse($e);
+                }
 
                     $selectedTc = collect($options['tracking_centres'])
                         ->firstWhere('value', $user->placement_tracking_centre);
@@ -9361,4 +9552,74 @@ class AuthController extends Controller
             ], 500);
         }
     }
+
+    private function validateIgnitePlacement(
+    string $sponsorId,
+    string $preferredId,
+    string $placementLeg
+    ): array {
+
+        // Remove TC suffix from BA IDs
+        $sponsorBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($sponsorId))
+        );
+
+        $placementBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($preferredId))
+        );
+
+        // Left = 1, Right = 2
+        $side = match ($placementLeg) {
+            'left'  => 1,
+            'right' => 2,
+            default => throw \Illuminate\Validation\ValidationException::withMessages([
+                'placement_leg' => 'Invalid placement side.',
+            ]),
+        };
+
+        try {
+            $response = $this->ignite->validatePlacement(
+                $sponsorBaId,
+                $placementBaId,
+                $side
+            );
+
+            Log::info('[Ignite][ValidatePlacement]', [
+                'sponsor_ba_id'   => $sponsorBaId,
+                'placement_ba_id' => $placementBaId,
+                'side'            => $side,
+                'response'        => $response,
+            ]);
+
+        } catch (\Throwable $e) {
+
+            Log::error('[Ignite][ValidatePlacement] Failed', [
+                'error' => $e->getMessage(),
+            ]);
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                'Unable to validate placement. Please try again.',
+                503
+            );
+        }
+
+        if (($response['code'] ?? null) !== ResultCode::OK->value) {
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                ($response['msg'] ?? '') ?: 'Invalid placement selection.',
+                in_array($response['code'] ?? null, [1001, 1002, 1003], true)
+                    ? 503
+                    : 422
+            );
+        }
+
+        return $response;
+    }
+
 }
