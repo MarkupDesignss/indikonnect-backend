@@ -203,11 +203,17 @@ class UserDashboardController extends Controller
             'success' => true,
             'data' => [
                 'user' => [
-                    'name' => $user->full_name,
-                    'email' => $user->email,
-                    'account_type' => $user->account_type,
-                    'member_since' => $user->created_at->format('Y'),
-                ],
+                'name' => $user->full_name,
+                'email' => $user->email,
+                'account_type' => $user->account_type,
+                'ba_id' => $user->distributor_id
+                    ? preg_replace('/-\d+$/', '', $user->distributor_id)
+                    : null,
+                'distributor_id' => $user->distributor_id
+                    ? preg_replace('/-\d+$/', '', $user->distributor_id)
+                    : null,
+                'member_since' => $user->created_at->format('Y'),
+            ],
                 'currency' => [
                     'base'    => 'USD',
                     'display' => 'INR',
