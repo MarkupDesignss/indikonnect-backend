@@ -177,6 +177,13 @@ class GenealogyController extends Controller
         //  ADD THIS LINE — TC label add karo
         $rows = $this->addTcLabels($rows);
 
+        $rows = $this->addTreeExpansionTokens(
+            $rows,
+            $user,
+            $mainBaId,
+            0
+        );
+
         $root = collect($rows)->firstWhere('level', 0);
 
         if ($root) {
@@ -375,84 +382,475 @@ class GenealogyController extends Controller
      * @param  \Illuminate\Http\Request  $request
      * @return \Illuminate\Http\JsonResponse
      */
-    public function downlineList(Request $request)
+    // public function downlineList(Request $request)
+    // {
+    //     $user = Auth::user();
+
+    //     if (!$user->distributor_id) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'You are not registered on Ignite yet.',
+    //         ], 422);
+    //     }
+
+    //     $mainBaId = $this->normalizeMainBaId($user->distributor_id);
+    //     $depth    = min(max((int) $request->input('depth', 3), 1), 3);
+
+    //     $response = $this->ignite->unilevelTree($mainBaId, $depth);
+
+    //     if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => $response['msg'] ?? 'Failed to fetch downline',
+    //             'code'    => $response['code'] ?? null,
+    //         ], 422);
+    //     }
+
+    //     $rows = $response['data']['rows'] ?? [];
+
+    //     // Fetch Ignite Pending Placements (to get real names for missing local users)
+    //     $igniteNames = [];
+    //     try {
+    //         $pendingResp = $this->ignite->pendingPlacements($mainBaId);
+    //         if (($pendingResp['code'] ?? null) === ResultCode::OK->value) {
+    //             $pendingRows = $pendingResp['data']['rows'] ?? [];
+    //             foreach ($pendingRows as $pRow) {
+    //                 if (!empty($pRow['ba_id']) && !empty($pRow['fullname'])) {
+    //                     $igniteNames[$pRow['ba_id']] = $pRow['fullname'];
+    //                 }
+    //             }
+    //         }
+    //     } catch (\Throwable $e) {
+    //         // Ignore if pendingPlacements fails
+    //     }
+
+    //     $downlines = collect($rows)->map(function ($row) use ($igniteNames) {
+    //         if ((int) ($row['level'] ?? 0) === 0) {
+    //             return null;
+    //         }
+
+    //         $baId = $row['ba_id'] ?? null;
+    //         $localUser = $baId ? User::where('distributor_id', $baId)->first() : null;
+    //         $memberDetails = $baId ? $this->fetchMemberDetails($baId) : [];
+
+    //         // Try Local DB Name -> Ignite Pending Name -> Fallback
+    //         $name = $localUser?->full_name
+    //             ?? ($igniteNames[$baId] ?? null)
+    //             ?? 'Unknown Member';
+
+    //         return [
+    //             'member_id'       => $row['member_id'] ?? null,
+    //             'ba_id'           => $baId,
+    //             'full_name'       => $name,
+    //             'email'           => $localUser?->email ?? null,
+    //             'phone'           => $localUser?->phone ?? null,
+    //             'joined_at'       => $localUser?->created_at?->format('d/m/Y') ?? null,
+    //             'rank_no'         => $memberDetails['rank_no'] ?? 0,
+    //             'status'          => ucfirst($memberDetails['membership_status'] ?? 'Inactive'),
+    //             'level'           => $row['level'] ?? null,
+    //             'binary_side'     => $row['binary_side'] ?? null,
+    //             'cv_left'         => $row['cv_left'] ?? '0.0000',
+    //             'cv_right'        => $row['cv_right'] ?? '0.0000',
+    //             'floating_cv_left' => $row['floating_cv_left'] ?? '0.0000',
+    //             'floating_cv_right' => $row['floating_cv_right'] ?? '0.0000',
+    //         ];
+    //     })->filter()->values();
+
+    //     return response()->json([
+    //         'success' => true,
+    //         'data'    => $downlines,
+    //         'total'   => $downlines->count(),
+    //     ]);
+    // }
+
+     public function downlineList(Request $request)
     {
+        $startedAt = microtime(true);
+
         $user = Auth::user();
 
-        if (!$user->distributor_id) {
+        if (!$user || !$user->distributor_id) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not registered on Ignite yet.',
             ], 422);
         }
 
-        $mainBaId = $this->normalizeMainBaId($user->distributor_id);
-        $depth    = min(max((int) $request->input('depth', 3), 1), 3);
+        $mainBaId = $this->normalizeMainBaId(
+            $user->distributor_id
+        );
 
-        $response = $this->ignite->unilevelTree($mainBaId, $depth);
+        $depth = min(
+            max((int) $request->input('depth', 3), 1),
+            3
+        );
+
+        Log::info('[Ignite][Downline] API Started', [
+            'ba_id' => $mainBaId,
+            'depth' => $depth,
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | 1. Fetch Unilevel Tree
+        |--------------------------------------------------------------------------
+        */
+
+        $treeStart = microtime(true);
+
+        $response = $this->ignite->unilevelTree(
+            $mainBaId,
+            $depth
+        );
+
+        $treeSeconds = microtime(true) - $treeStart;
 
         if (($response['code'] ?? null) !== ResultCode::OK->value) {
+
+            Log::error('[Ignite][Downline] Unilevel Tree Failed', [
+                'ba_id' => $mainBaId,
+                'code' => $response['code'] ?? null,
+                'message' => $response['msg'] ?? null,
+                'seconds' => round($treeSeconds, 4),
+            ]);
+
             return response()->json([
                 'success' => false,
                 'message' => $response['msg'] ?? 'Failed to fetch downline',
-                'code'    => $response['code'] ?? null,
+                'code' => $response['code'] ?? null,
             ], 422);
         }
 
-        $rows = $response['data']['rows'] ?? [];
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Remove Root Member
+        |--------------------------------------------------------------------------
+        */
 
-        // Fetch Ignite Pending Placements (to get real names for missing local users)
+        $rows = collect($response['data']['rows'] ?? [])
+            ->filter(function ($row) {
+                return (int) ($row['level'] ?? 0) !== 0;
+            })
+            ->values();
+
+        Log::info('[Ignite][Downline] Unilevel Tree Response', [
+            'ba_id' => $mainBaId,
+            'total_members' => $rows->count(),
+            'seconds' => round($treeSeconds, 4),
+            'available_fields' => array_keys($rows->first() ?? []),
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | 3. Fetch All Local Users in Single Query
+        |--------------------------------------------------------------------------
+        */
+
+        $dbStart = microtime(true);
+
+        $baIds = $rows->pluck('ba_id')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        $localUsers = collect();
+
+        if (!empty($baIds)) {
+
+            $localUsers = User::whereIn('distributor_id', $baIds)
+                ->get([
+                    'id',
+                    'distributor_id',
+                    'full_name',
+                    'email',
+                    'phone',
+                    'created_at',
+                ])
+                ->keyBy('distributor_id');
+        }
+
+        $dbSeconds = microtime(true) - $dbStart;
+
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Identify Missing Local Member Names
+        |--------------------------------------------------------------------------
+        */
+
+        $missingBaIds = collect($baIds)
+            ->filter(function ($baId) use ($localUsers) {
+
+                $localUser = $localUsers->get($baId);
+
+                return !$localUser ||
+                    $localUser->full_name === null;
+
+            })
+            ->values();
+
+        /*
+        |--------------------------------------------------------------------------
+        | 5. Pending Placements Only If Required
+        |--------------------------------------------------------------------------
+        */
+
         $igniteNames = [];
-        try {
-            $pendingResp = $this->ignite->pendingPlacements($mainBaId);
-            if (($pendingResp['code'] ?? null) === ResultCode::OK->value) {
-                $pendingRows = $pendingResp['data']['rows'] ?? [];
-                foreach ($pendingRows as $pRow) {
-                    if (!empty($pRow['ba_id']) && !empty($pRow['fullname'])) {
-                        $igniteNames[$pRow['ba_id']] = $pRow['fullname'];
+        $pendingSeconds = 0;
+        $pendingApiCalled = false;
+
+        if ($missingBaIds->isNotEmpty()) {
+
+            $pendingStart = microtime(true);
+            $pendingApiCalled = true;
+
+            try {
+
+                $pendingResp = $this->ignite->pendingPlacements(
+                    $mainBaId
+                );
+
+                if (
+                    ($pendingResp['code'] ?? null) ===
+                    ResultCode::OK->value
+                ) {
+
+                    foreach (
+                        $pendingResp['data']['rows'] ?? [] as $pRow
+                    ) {
+
+                        if (
+                            !empty($pRow['ba_id']) &&
+                            !empty($pRow['fullname'])
+                        ) {
+                            $igniteNames[$pRow['ba_id']] =
+                                $pRow['fullname'];
+                        }
+                    }
+                }
+
+            } catch (\Throwable $e) {
+
+                Log::warning('[Ignite][Downline] Pending Placements Failed', [
+                    'ba_id' => $mainBaId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
+            $pendingSeconds = microtime(true) - $pendingStart;
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 6. Prepare Member Details
+        |--------------------------------------------------------------------------
+        */
+
+        $memberDetailsMap = [];
+
+        $memberDetailsCalls = 0;
+        $treeDetailsUsed = 0;
+        $repeatedCallsSkipped = 0;
+        $memberDetailsSeconds = 0;
+
+        $processingStart = microtime(true);
+
+        $downlines = $rows->map(function ($row) use (
+            $localUsers,
+            $igniteNames,
+            &$memberDetailsMap,
+            &$memberDetailsCalls,
+            &$treeDetailsUsed,
+            &$repeatedCallsSkipped,
+            &$memberDetailsSeconds
+        ) {
+
+            $baId = $row['ba_id'] ?? null;
+
+            $localUser = $baId
+                ? $localUsers->get($baId)
+                : null;
+
+            $memberDetails = [];
+
+            /*
+            |--------------------------------------------------------------------------
+            | Use Tree Data If Rank and Status Are Available
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                isset($row['rank_no']) &&
+                isset($row['membership_status']) &&
+                $row['membership_status'] !== ''
+            ) {
+
+                $memberDetails = [
+                    'rank_no' => $row['rank_no'],
+                    'membership_status' => $row['membership_status'],
+                ];
+
+                $treeDetailsUsed++;
+
+            } elseif ($baId) {
+
+                /*
+                |--------------------------------------------------------------------------
+                | Avoid Duplicate Member Details Calls Within Same Request
+                |--------------------------------------------------------------------------
+                */
+
+                if (array_key_exists($baId, $memberDetailsMap)) {
+
+                    $memberDetails = $memberDetailsMap[$baId];
+
+                    $repeatedCallsSkipped++;
+
+                } else {
+
+                    $memberStart = microtime(true);
+
+                    $memberDetailsCalls++;
+
+                    // Existing helper and its caching remain unchanged.
+                    $memberDetails = $this->fetchMemberDetails(
+                        $baId
+                    );
+
+                    $duration = microtime(true) - $memberStart;
+
+                    $memberDetailsSeconds += $duration;
+
+                    $memberDetailsMap[$baId] = $memberDetails;
+
+                    // Log only slow member lookups.
+                    if ($duration >= 0.1) {
+
+                        Log::info('[Ignite][Downline] Slow Member Lookup', [
+                            'ba_id' => $baId,
+                            'seconds' => round($duration, 4),
+                            'rank_no' => $memberDetails['rank_no'] ?? null,
+                            'membership_status' =>
+                                $memberDetails['membership_status'] ?? null,
+                        ]);
                     }
                 }
             }
-        } catch (\Throwable $e) {
-            // Ignore if pendingPlacements fails
-        }
 
-        $downlines = collect($rows)->map(function ($row) use ($igniteNames) {
-            if ((int) ($row['level'] ?? 0) === 0) {
-                return null;
-            }
+            /*
+            |--------------------------------------------------------------------------
+            | Resolve Member Name
+            |--------------------------------------------------------------------------
+            */
 
-            $baId = $row['ba_id'] ?? null;
-            $localUser = $baId ? User::where('distributor_id', $baId)->first() : null;
-            $memberDetails = $baId ? $this->fetchMemberDetails($baId) : [];
-
-            // Try Local DB Name -> Ignite Pending Name -> Fallback
             $name = $localUser?->full_name
                 ?? ($igniteNames[$baId] ?? null)
                 ?? 'Unknown Member';
 
+            /*
+            |--------------------------------------------------------------------------
+            | Existing Response Structure
+            |--------------------------------------------------------------------------
+            */
+
             return [
-                'member_id'       => $row['member_id'] ?? null,
-                'ba_id'           => $baId,
-                'full_name'       => $name,
-                'email'           => $localUser?->email ?? null,
-                'phone'           => $localUser?->phone ?? null,
-                'joined_at'       => $localUser?->created_at?->format('d/m/Y') ?? null,
-                'rank_no'         => $memberDetails['rank_no'] ?? 0,
-                'status'          => ucfirst($memberDetails['membership_status'] ?? 'Inactive'),
-                'level'           => $row['level'] ?? null,
-                'binary_side'     => $row['binary_side'] ?? null,
-                'cv_left'         => $row['cv_left'] ?? '0.0000',
-                'cv_right'        => $row['cv_right'] ?? '0.0000',
-                'floating_cv_left' => $row['floating_cv_left'] ?? '0.0000',
-                'floating_cv_right' => $row['floating_cv_right'] ?? '0.0000',
+                'member_id' => $row['member_id'] ?? null,
+
+                'ba_id' => $baId,
+
+                'full_name' => $name,
+
+                'email' => $localUser?->email ?? null,
+
+                'phone' => $localUser?->phone ?? null,
+
+                'joined_at' =>
+                    $localUser?->created_at?->format('d/m/Y') ?? null,
+
+                'rank_no' =>
+                    $memberDetails['rank_no'] ?? 0,
+
+                'status' => ucfirst(
+                    $memberDetails['membership_status'] ?? 'Inactive'
+                ),
+
+                'level' => $row['level'] ?? null,
+
+                'binary_side' => $row['binary_side'] ?? null,
+
+                'cv_left' => $row['cv_left'] ?? '0.0000',
+
+                'cv_right' => $row['cv_right'] ?? '0.0000',
+
+                'floating_cv_left' =>
+                    $row['floating_cv_left'] ?? '0.0000',
+
+                'floating_cv_right' =>
+                    $row['floating_cv_right'] ?? '0.0000',
             ];
-        })->filter()->values();
+
+        })->values();
+
+        /*
+        |--------------------------------------------------------------------------
+        | 7. API Performance Summary
+        |--------------------------------------------------------------------------
+        */
+
+        Log::info('[Ignite][Downline] API Performance Summary', [
+            'ba_id' => $mainBaId,
+
+            'depth' => $depth,
+
+            'total_members' => $downlines->count(),
+
+            'unique_ba_ids' => count($baIds),
+
+            'local_users_found' => $localUsers->count(),
+
+            'missing_local_members' => $missingBaIds->count(),
+
+            'total_db_queries' => empty($baIds) ? 0 : 1,
+
+            'pending_api_called' => $pendingApiCalled,
+
+            'member_details_calls' => $memberDetailsCalls,
+
+            'tree_details_used' => $treeDetailsUsed,
+
+            'repeated_calls_skipped' => $repeatedCallsSkipped,
+
+            'unilevel_tree_seconds' => round($treeSeconds, 4),
+
+            'database_seconds' => round($dbSeconds, 4),
+
+            'pending_placements_seconds' => round($pendingSeconds, 4),
+
+            'member_details_seconds' => round(
+                $memberDetailsSeconds,
+                4
+            ),
+
+            'processing_seconds' => round(
+                microtime(true) - $processingStart,
+                4
+            ),
+
+            'total_api_seconds' => round(
+                microtime(true) - $startedAt,
+                4
+            ),
+
+            'memory_usage_mb' => round(
+                memory_get_usage(true) / 1024 / 1024,
+                2
+            ),
+        ]);
 
         return response()->json([
             'success' => true,
-            'data'    => $downlines,
-            'total'   => $downlines->count(),
+            'data' => $downlines,
+            'total' => $downlines->count(),
         ]);
     }
 
@@ -2021,4 +2419,316 @@ class GenealogyController extends Controller
 
         return $result;
     }
+
+    private function addTreeExpansionTokens(
+    array $rows,
+    User $user,
+    string $mainBaId,
+    int $baseLevel = 0
+): array {
+
+    foreach ($rows as &$row) {
+
+        $baId = $row['ba_id'] ?? null;
+
+        $level = (int) ($row['level'] ?? 0);
+
+        $row['global_level'] = $baseLevel + $level;
+
+        $row['display_ba_id'] = $baId
+            ? preg_replace('/(?:-\d{3,})+$/', '', $baId)
+            : null;
+
+        $row['can_expand'] = !empty($baId) && (
+            !empty($row['far_left_id']) ||
+            !empty($row['far_right_id'])
+        );
+
+        $row['expansion_token'] = null;
+
+        if (!$row['can_expand']) {
+            continue;
+        }
+
+        $token = \Illuminate\Support\Str::random(64);
+
+        Cache::put(
+            'genealogy_expand:' . hash('sha256', $token),
+            [
+                'user_id' => $user->id,
+                'main_ba_id' => $mainBaId,
+                'ba_id' => $baId,
+                'member_id' => $row['member_id'] ?? null,
+                'global_level' => $row['global_level'],
+            ],
+            now()->addMinutes(30)
+        );
+
+        $row['expansion_token'] = $token;
+    }
+
+    unset($row);
+
+    return $rows;
+}
+
+public function expandTree(Request $request)
+{
+    try {
+
+        $user = Auth::user();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        if (empty($user->distributor_id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not registered on Ignite yet.',
+            ], 422);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate Request
+        |--------------------------------------------------------------------------
+        */
+
+        $validator = Validator::make($request->all(), [
+            'ba_id' => 'required|string|max:100',
+            'depth' => 'nullable|integer|min:1|max:5',
+            'expansion_token' => 'required|string|size:64',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $mainBaId = $this->normalizeMainBaId(
+            $user->distributor_id
+        );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Preserve Selected Tracking Centre
+        |--------------------------------------------------------------------------
+        */
+
+        $selectedBaId = strtoupper(
+            trim($request->ba_id)
+        );
+
+        $depth = (int) ($request->depth ?? 5);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Verify Expansion Access
+        |--------------------------------------------------------------------------
+        */
+
+        $cacheKey = 'genealogy_expand:' . hash(
+            'sha256',
+            $request->expansion_token
+        );
+
+        $access = Cache::get($cacheKey);
+
+        if (
+            !$access ||
+            (int) ($access['user_id'] ?? 0) !== (int) $user->id ||
+            ($access['main_ba_id'] ?? null) !== $mainBaId ||
+            ($access['ba_id'] ?? null) !== $selectedBaId
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid or expired tree expansion access. Please refresh your tree.',
+            ], 403);
+        }
+
+        $baseLevel = (int) ($access['global_level'] ?? 0);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Fetch Selected Distributor / TC Tree
+        |--------------------------------------------------------------------------
+        */
+
+        $response = $this->ignite->binaryTree(
+            $selectedBaId,
+            $depth
+        );
+
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => $response['msg']
+                    ?? 'Failed to expand binary tree.',
+                'code' => $response['code'] ?? null,
+            ], 422);
+        }
+
+        $rows = $response['data']['rows'] ?? [];
+
+        /*
+        |--------------------------------------------------------------------------
+        | Verify Returned Root
+        |--------------------------------------------------------------------------
+        */
+
+        $root = collect($rows)->firstWhere('level', 0);
+
+        if (
+            !$root ||
+            ($root['ba_id'] ?? null) !== $selectedBaId ||
+            (string) ($root['member_id'] ?? '') !==
+            (string) ($access['member_id'] ?? '')
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid binary subtree response.',
+            ], 502);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Add Names And TC Labels
+        |--------------------------------------------------------------------------
+        */
+
+        $rows = $this->enrichTreeRowsWithNames(
+            $rows,
+            $mainBaId
+        );
+
+        $rows = $this->addTcLabels($rows);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Generate Tokens For Further Expansion
+        |--------------------------------------------------------------------------
+        */
+
+        $rows = $this->addTreeExpansionTokens(
+            $rows,
+            $user,
+            $mainBaId,
+            $baseLevel
+        );
+
+        $root = collect($rows)->firstWhere('level', 0);
+
+        /*
+        |--------------------------------------------------------------------------
+        | CV Details Of Selected Tracking Centre
+        |--------------------------------------------------------------------------
+        */
+
+        $member = $this->fetchMemberDetails(
+            $selectedBaId
+        );
+
+        // Fallback to Ignite binaryTree root data
+        if (empty($member)) {
+            $member = $root;
+        }
+
+        $settledLeft = (float) ($member['cv_left'] ?? 0);
+
+        $settledRight = (float) ($member['cv_right'] ?? 0);
+
+        $floatingLeft = (float) (
+            $member['floating_cv_left'] ?? 0
+        );
+
+        $floatingRight = (float) (
+            $member['floating_cv_right'] ?? 0
+        );
+
+        $leftVolume = $settledLeft + $floatingLeft;
+
+        $rightVolume = $settledRight + $floatingRight;
+
+        /*
+        |--------------------------------------------------------------------------
+        | Final Response
+        |--------------------------------------------------------------------------
+        */
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+
+                'root' => $root,
+
+                'rows' => array_values($rows),
+
+                'selected_ba_id' => $selectedBaId,
+
+                'left_volume' => number_format(
+                    $leftVolume, 4, '.', ''
+                ),
+
+                'right_volume' => number_format(
+                    $rightVolume, 4, '.', ''
+                ),
+
+                'weaker_leg' => $this->getWeakerLeg(
+                    $leftVolume,
+                    $rightVolume
+                ),
+
+                'depth' => $depth,
+
+                'base_level' => $baseLevel,
+
+                'max_global_level' => collect($rows)
+                    ->max('global_level') ?? $baseLevel,
+
+                'total_nodes' => count($rows),
+
+                'cv_settled_left' => number_format(
+                    $settledLeft, 4, '.', ''
+                ),
+
+                'cv_settled_right' => number_format(
+                    $settledRight, 4, '.', ''
+                ),
+
+                'cv_floating_left' => number_format(
+                    $floatingLeft, 4, '.', ''
+                ),
+
+                'cv_floating_right' => number_format(
+                    $floatingRight, 4, '.', ''
+                ),
+            ],
+        ]);
+
+    } catch (\Throwable $e) {
+
+        Log::error('[Ignite][ExpandTree] Failed', [
+            'user_id' => Auth::id(),
+            'ba_id' => $request->ba_id,
+            'error' => $e->getMessage(),
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Unable to expand binary tree right now.',
+        ], 503);
+    }
+}
+
 }
