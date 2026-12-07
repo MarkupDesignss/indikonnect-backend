@@ -11487,12 +11487,12 @@ class CheckoutService
                 max(0.0, $qualifyCv - $existing001)
             );
 
-        if (abs($selected001 - $required001) > 0.0001) {
+        // if (abs($selected001 - $required001) > 0.0001) {
 
-            $fail(
-                "TC-001 must receive exactly {$required001} CV."
-            );
-        }
+        //     $fail(
+        //         "TC-001 must receive exactly {$required001} CV."
+        //     );
+        // }
 
 
         // ============================================================
