@@ -4874,875 +4874,875 @@ class CheckoutService
     // }
 
         public function placeOrder(int $userId, array $data): array
-{
-    $address = Address::findOrFail($data['address_id']);
-    $user = User::findOrFail($userId);
+        {
+            $address = Address::findOrFail($data['address_id']);
+            $user = User::findOrFail($userId);
 
-    $summary = $data['summary_data'] ?? [];
-    $checkoutType = $data['checkout_type'] ?? 'cart';
+            $summary = $data['summary_data'] ?? [];
+            $checkoutType = $data['checkout_type'] ?? 'cart';
 
-    // NEW: decide distributor price visibility
-    $showDistributorPrice = (bool) $this->shouldShowDistributorPrice($user->id);
+            // NEW: decide distributor price visibility
+            $showDistributorPrice = (bool) $this->shouldShowDistributorPrice($user->id);
 
-    // Effective pricing flag — used everywhere below (replaces $user->isDistributor())
-    $useDistributorPrice = $user->isDistributor() && $showDistributorPrice;
+            // Effective pricing flag — used everywhere below (replaces $user->isDistributor())
+            $useDistributorPrice = $user->isDistributor() && $showDistributorPrice;
 
-    $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
-    $deliveryState = strtolower((string) $address->state);
+            $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
+            $deliveryState = strtolower((string) $address->state);
 
-    $cartItems = [];
-    $isBuyNow = $checkoutType === 'buy_now';
+            $cartItems = [];
+            $isBuyNow = $checkoutType === 'buy_now';
 
-    /** @var StockGuardService $stockGuard */
-    $stockGuard = app(StockGuardService::class);
+            /** @var StockGuardService $stockGuard */
+            $stockGuard = app(StockGuardService::class);
 
-    // ============================================================
-    // FETCH CART / BUY NOW ITEMS
-    // ============================================================
+            // ============================================================
+            // FETCH CART / BUY NOW ITEMS
+            // ============================================================
 
-    if ($isBuyNow) {
-        if (empty($summary['items'])) {
-            throw new Exception('No items found for Buy Now');
-        }
+            if ($isBuyNow) {
+                if (empty($summary['items'])) {
+                    throw new Exception('No items found for Buy Now');
+                }
 
-        foreach ($summary['items'] as $itemData) {
-            $product = Product::with('taxCategory')->find($itemData['product_id']);
+                foreach ($summary['items'] as $itemData) {
+                    $product = Product::with('taxCategory')->find($itemData['product_id']);
 
-            if (!$product) {
-                throw new Exception("Product not found: {$itemData['product_id']}");
-            }
+                    if (!$product) {
+                        throw new Exception("Product not found: {$itemData['product_id']}");
+                    }
 
-            $variant = null;
+                    $variant = null;
 
-            if (!empty($itemData['variant_id'])) {
-                $variant = ProductVariant::find($itemData['variant_id']);
+                    if (!empty($itemData['variant_id'])) {
+                        $variant = ProductVariant::find($itemData['variant_id']);
 
-                if (!$variant) {
-                    throw new Exception("Variant not found: {$itemData['variant_id']}");
+                        if (!$variant) {
+                            throw new Exception("Variant not found: {$itemData['variant_id']}");
+                        }
+                    }
+
+                    $stockGuard->assertCanAdd(
+                        $product,
+                        (int) $itemData['quantity'],
+                        0
+                    );
+
+                    $cartItems[] = (object) [
+                        'product_id' => $product->id,
+                        'product'    => $product,
+                        'variant_id' => $variant?->id,
+                        'variant'    => $variant,
+                        'quantity'   => (int) $itemData['quantity'],
+                        'unit_price' => (float) ($itemData['unit_price'] ?? 0),
+                    ];
+                }
+            } else {
+                $cart = Cart::with([
+                    'items.product.taxCategory',
+                    'items.variant'
+                ])->where('user_id', $userId)->firstOrFail();
+
+                if ($cart->items->isEmpty()) {
+                    throw new Exception('Cart is empty');
+                }
+
+                $cartItems = $cart->items;
+
+                foreach ($cartItems as $item) {
+                    $stockGuard->assertCanAdd(
+                        $item->product,
+                        (int) $item->quantity,
+                        0
+                    );
                 }
             }
 
-            $stockGuard->assertCanAdd(
-                $product,
-                (int) $itemData['quantity'],
-                0
-            );
+            // ============================================================
+            // COIN REDEMPTION
+            // ============================================================
 
-            $cartItems[] = (object) [
-                'product_id' => $product->id,
-                'product'    => $product,
-                'variant_id' => $variant?->id,
-                'variant'    => $variant,
-                'quantity'   => (int) $itemData['quantity'],
-                'unit_price' => (float) ($itemData['unit_price'] ?? 0),
-            ];
-        }
-    } else {
-        $cart = Cart::with([
-            'items.product.taxCategory',
-            'items.variant'
-        ])->where('user_id', $userId)->firstOrFail();
+            $coinRedemption = null;
+            $coinsUsed = 0;
+            $coinRedeemedAmount = 0;
 
-        if ($cart->items->isEmpty()) {
-            throw new Exception('Cart is empty');
-        }
+            if (isset($data['redemption_id'])) {
+                $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
+                    ->where('user_id', $userId)
+                    ->where('status', 'pending_payment')
+                    ->first();
 
-        $cartItems = $cart->items;
+                if (!$coinRedemption) {
+                    throw new Exception('Invalid or expired coin redemption');
+                }
 
-        foreach ($cartItems as $item) {
-            $stockGuard->assertCanAdd(
-                $item->product,
-                (int) $item->quantity,
-                0
-            );
-        }
-    }
+                $coinsUsed = (int) ($coinRedemption->coins_used ?? 0);
+                $coinRedeemedAmount = (float) ($coinRedemption->amount_redeemed ?? 0);
+            }
 
-    // ============================================================
-    // COIN REDEMPTION
-    // ============================================================
+            $couponDiscount = (float) ($summary['coupon_discount'] ?? 0);
+            $couponCode = $summary['coupon_code'] ?? null;
 
-    $coinRedemption = null;
-    $coinsUsed = 0;
-    $coinRedeemedAmount = 0;
+            return DB::transaction(function () use (
+                $user,
+                $useDistributorPrice,
+                $address,
+                $coinRedemption,
+                $coinsUsed,
+                $coinRedeemedAmount,
+                $data,
+                $summary,
+                $cartItems,
+                $isBuyNow,
+                $supplierState,
+                $deliveryState,
+                $couponDiscount,
+                $couponCode,
+                $showDistributorPrice
+            ) {
 
-    if (isset($data['redemption_id'])) {
-        $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
-            ->where('user_id', $userId)
-            ->where('status', 'pending_payment')
-            ->first();
+                // ============================================================
+                // PASS 1: RESOLVE COMBO CHILDREN AND CALCULATE PRICES
+                // ============================================================
 
-        if (!$coinRedemption) {
-            throw new Exception('Invalid or expired coin redemption');
-        }
+                $itemsWithPrices = [];
+                $totalSubtotal = 0.0;
 
-        $coinsUsed = (int) ($coinRedemption->coins_used ?? 0);
-        $coinRedeemedAmount = (float) ($coinRedemption->amount_redeemed ?? 0);
-    }
+                foreach ($cartItems as $item) {
+                    $sourceProduct = $item->product;
+                    $isCombo = $this->isComboProduct($sourceProduct);
+                    $lineProducts = [];
 
-    $couponDiscount = (float) ($summary['coupon_discount'] ?? 0);
-    $couponCode = $summary['coupon_code'] ?? null;
+                    if ($isCombo) {
+                        $childIds = collect(
+                            Product::normalizeComboGroups($sourceProduct->parent_combo_id)
+                        )
+                            ->flatten()
+                            ->map(fn($v) => (int) $v)
+                            ->unique()
+                            ->values()
+                            ->all();
 
-    return DB::transaction(function () use (
-        $user,
-        $useDistributorPrice,
-        $address,
-        $coinRedemption,
-        $coinsUsed,
-        $coinRedeemedAmount,
-        $data,
-        $summary,
-        $cartItems,
-        $isBuyNow,
-        $supplierState,
-        $deliveryState,
-        $couponDiscount,
-        $couponCode,
-        $showDistributorPrice
-    ) {
+                        if (!empty($childIds)) {
+                            $children = Product::with('taxCategory')
+                                ->whereIn('id', $childIds)
+                                ->get()
+                                ->keyBy('id');
 
-        // ============================================================
-        // PASS 1: RESOLVE COMBO CHILDREN AND CALCULATE PRICES
-        // ============================================================
+                            foreach ($childIds as $childId) {
+                                $child = $children->get($childId);
 
-        $itemsWithPrices = [];
-        $totalSubtotal = 0.0;
-
-        foreach ($cartItems as $item) {
-            $sourceProduct = $item->product;
-            $isCombo = $this->isComboProduct($sourceProduct);
-            $lineProducts = [];
-
-            if ($isCombo) {
-                $childIds = collect(
-                    Product::normalizeComboGroups($sourceProduct->parent_combo_id)
-                )
-                    ->flatten()
-                    ->map(fn($v) => (int) $v)
-                    ->unique()
-                    ->values()
-                    ->all();
-
-                if (!empty($childIds)) {
-                    $children = Product::with('taxCategory')
-                        ->whereIn('id', $childIds)
-                        ->get()
-                        ->keyBy('id');
-
-                    foreach ($childIds as $childId) {
-                        $child = $children->get($childId);
-
-                        if ($child) {
-                            $lineProducts[] = $child;
+                                if ($child) {
+                                    $lineProducts[] = $child;
+                                }
+                            }
                         }
+
+                        if (empty($lineProducts)) {
+                            $lineProducts[] = $sourceProduct;
+                            $isCombo = false;
+                        }
+                    } else {
+                        $lineProducts[] = $sourceProduct;
+                    }
+
+                    foreach ($lineProducts as $index => $lineProduct) {
+
+                        $hasVariant = !$isCombo
+                            && isset($item->variant)
+                            && $item->variant !== null;
+
+                        // CHANGED: uses the same effective pricing flag as calculateSummary()
+                        if ($hasVariant) {
+                            $baseUnitPrice = $useDistributorPrice
+                                ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+                                : $item->variant->retail_price;
+                        } else {
+                            $baseUnitPrice = $useDistributorPrice
+                                ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
+                                : $lineProduct->retail_price;
+                        }
+
+                        $baseUnitPrice = (float) $baseUnitPrice;
+
+                        $comboDiscount = 0.0;
+
+                        if ($isCombo) {
+                            $comboDiscount = $useDistributorPrice
+                                ? (float) ($lineProduct->distributor_combo_discount ?? 0)
+                                : (float) ($lineProduct->retail_combo_discount ?? 0);
+                        }
+
+                        $comboDiscount = max(
+                            0,
+                            min($baseUnitPrice, $comboDiscount)
+                        );
+
+                        $unitPrice = round($baseUnitPrice - $comboDiscount, 2);
+                        $qty = (int) $item->quantity;
+
+                        $lineTotal = round($unitPrice * $qty, 2);
+
+                        $totalSubtotal += $lineTotal;
+
+                        $productShippingCharge = (float) ($lineProduct->shipping_charge ?? 0);
+
+                        $productServiceCharge = (float) (
+                            $lineProduct->service_charge ?? 0
+                        );
+
+                        $lineShippingCharge = round(
+                            $productShippingCharge * $qty,
+                            2
+                        );
+
+                        $lineServiceCharge = round(
+                            $productServiceCharge * $qty,
+                            2
+                        );
+
+                        $lineTotalWithCharges = round(
+                            $lineTotal
+                                + $lineShippingCharge
+                                + $lineServiceCharge,
+                            2
+                        );
+
+                        $itemsWithPrices[] = [
+                            'product_id' => $lineProduct->id,
+                            'product' => $lineProduct,
+
+                            'variant_id' => $hasVariant ? $item->variant_id : null,
+                            'variant' => $hasVariant ? $item->variant : null,
+
+                            'quantity' => $qty,
+
+                            'base_unit_price' => $baseUnitPrice,
+                            'unit_price' => $unitPrice,
+
+                            'combo_discount' => $comboDiscount,
+                            'total_combo_discount' => round(
+                                $comboDiscount * $qty,
+                                2
+                            ),
+
+                            'line_total' => $lineTotal,
+
+                            'line_total_with_charges' => $lineTotalWithCharges,
+
+                            'is_combo_child' => $isCombo,
+                            'source_id' => $sourceProduct->id,
+                            'source_product' => $sourceProduct,
+                            'is_first_child' => $index === 0,
+
+                            'product_shipping_charge' => $productShippingCharge,
+                            'line_shipping_charge' => $lineShippingCharge,
+
+                            'product_service_charge' => $productServiceCharge,
+                            'line_service_charge' => $lineServiceCharge,
+                        ];
                     }
                 }
 
-                if (empty($lineProducts)) {
-                    $lineProducts[] = $sourceProduct;
-                    $isCombo = false;
-                }
-            } else {
-                $lineProducts[] = $sourceProduct;
-            }
+                $totalSubtotal = round($totalSubtotal, 2);
 
-            foreach ($lineProducts as $index => $lineProduct) {
+                // ============================================================
+                // PASS 2: COUPON + TAX + SHIPPING + SERVICE
+                // ============================================================
 
-                $hasVariant = !$isCombo
-                    && isset($item->variant)
-                    && $item->variant !== null;
+                $itemsWithTaxSplit = [];
 
-                // CHANGED: uses the same effective pricing flag as calculateSummary()
-                if ($hasVariant) {
-                    $baseUnitPrice = $useDistributorPrice
-                        ? ($item->variant->distributor_price ?? $item->variant->retail_price)
-                        : $item->variant->retail_price;
-                } else {
-                    $baseUnitPrice = $useDistributorPrice
-                        ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
-                        : $lineProduct->retail_price;
-                }
-
-                $baseUnitPrice = (float) $baseUnitPrice;
-
-                $comboDiscount = 0.0;
-
-                if ($isCombo) {
-                    $comboDiscount = $useDistributorPrice
-                        ? (float) ($lineProduct->distributor_combo_discount ?? 0)
-                        : (float) ($lineProduct->retail_combo_discount ?? 0);
-                }
-
-                $comboDiscount = max(
-                    0,
-                    min($baseUnitPrice, $comboDiscount)
-                );
-
-                $unitPrice = round($baseUnitPrice - $comboDiscount, 2);
-                $qty = (int) $item->quantity;
-
-                $lineTotal = round($unitPrice * $qty, 2);
-
-                $totalSubtotal += $lineTotal;
-
-                $productShippingCharge = (float) ($lineProduct->shipping_charge ?? 0);
-
-                $productServiceCharge = (float) (
-                    $lineProduct->service_charge ?? 0
-                );
-
-                $lineShippingCharge = round(
-                    $productShippingCharge * $qty,
-                    2
-                );
-
-                $lineServiceCharge = round(
-                    $productServiceCharge * $qty,
-                    2
-                );
-
-                $lineTotalWithCharges = round(
-                    $lineTotal
-                        + $lineShippingCharge
-                        + $lineServiceCharge,
-                    2
-                );
-
-                $itemsWithPrices[] = [
-                    'product_id' => $lineProduct->id,
-                    'product' => $lineProduct,
-
-                    'variant_id' => $hasVariant ? $item->variant_id : null,
-                    'variant' => $hasVariant ? $item->variant : null,
-
-                    'quantity' => $qty,
-
-                    'base_unit_price' => $baseUnitPrice,
-                    'unit_price' => $unitPrice,
-
-                    'combo_discount' => $comboDiscount,
-                    'total_combo_discount' => round(
-                        $comboDiscount * $qty,
-                        2
-                    ),
-
-                    'line_total' => $lineTotal,
-
-                    'line_total_with_charges' => $lineTotalWithCharges,
-
-                    'is_combo_child' => $isCombo,
-                    'source_id' => $sourceProduct->id,
-                    'source_product' => $sourceProduct,
-                    'is_first_child' => $index === 0,
-
-                    'product_shipping_charge' => $productShippingCharge,
-                    'line_shipping_charge' => $lineShippingCharge,
-
-                    'product_service_charge' => $productServiceCharge,
-                    'line_service_charge' => $lineServiceCharge,
+                $totals = [
+                    'subtotal' => 0.0,
+                    'combo_discount' => 0.0,
+                    'coupon_discount' => 0.0,
+                    'tax' => 0.0,
+                    'cgst' => 0.0,
+                    'sgst' => 0.0,
+                    'igst' => 0.0,
+                    'shipping' => 0.0,
+                    'service_charge' => 0.0,
                 ];
-            }
-        }
 
-        $totalSubtotal = round($totalSubtotal, 2);
+                foreach ($itemsWithPrices as $row) {
 
-        // ============================================================
-        // PASS 2: COUPON + TAX + SHIPPING + SERVICE
-        // ============================================================
+                    $product = $row['product'];
+                    $unitPrice = (float) $row['unit_price'];
+                    $lineTotal = (float) $row['line_total'];
+                    $quantity = (int) $row['quantity'];
 
-        $itemsWithTaxSplit = [];
+                    $proportion = $totalSubtotal > 0
+                        ? $lineTotal / $totalSubtotal
+                        : 0;
 
-        $totals = [
-            'subtotal' => 0.0,
-            'combo_discount' => 0.0,
-            'coupon_discount' => 0.0,
-            'tax' => 0.0,
-            'cgst' => 0.0,
-            'sgst' => 0.0,
-            'igst' => 0.0,
-            'shipping' => 0.0,
-            'service_charge' => 0.0,
-        ];
+                    $itemDiscount = round(
+                        $couponDiscount * $proportion,
+                        2
+                    );
 
-        foreach ($itemsWithPrices as $row) {
+                    $discountedLineTotal = round(
+                        $lineTotal - $itemDiscount,
+                        2
+                    );
 
-            $product = $row['product'];
-            $unitPrice = (float) $row['unit_price'];
-            $lineTotal = (float) $row['line_total'];
-            $quantity = (int) $row['quantity'];
+                    $taxCategoryName = $product->taxCategory?->name ?? 'Default';
+                    $taxCategoryRate = $product->taxCategory?->rate;
 
-            $proportion = $totalSubtotal > 0
-                ? $lineTotal / $totalSubtotal
-                : 0;
+                    if (
+                        $taxCategoryRate === null
+                        && $this->isComboProduct($product)
+                    ) {
+                        $taxCategoryRate = $this->resolveComboTaxRate($product);
+                    }
 
-            $itemDiscount = round(
-                $couponDiscount * $proportion,
-                2
-            );
+                    $taxCategoryRate = (float) ($taxCategoryRate ?? 0);
 
-            $discountedLineTotal = round(
-                $lineTotal - $itemDiscount,
-                2
-            );
+                    $taxRate = 0;
+                    $taxAmount = 0.0;
 
-            $taxCategoryName = $product->taxCategory?->name ?? 'Default';
-            $taxCategoryRate = $product->taxCategory?->rate;
+                    $recordTaxRate = $taxCategoryRate;
 
-            if (
-                $taxCategoryRate === null
-                && $this->isComboProduct($product)
-            ) {
-                $taxCategoryRate = $this->resolveComboTaxRate($product);
-            }
+                    $recordTaxAmount = round(
+                        ($discountedLineTotal * $recordTaxRate) / 100,
+                        2
+                    );
 
-            $taxCategoryRate = (float) ($taxCategoryRate ?? 0);
+                    $supplierStateNorm = strtolower(trim((string) $supplierState));
+                    $deliveryStateNorm = strtolower(trim((string) $deliveryState));
 
-            $taxRate = 0;
-            $taxAmount = 0.0;
+                    $isIntraState = $deliveryStateNorm === $supplierStateNorm;
 
-            $recordTaxRate = $taxCategoryRate;
+                    $cgstRate = $sgstRate = $igstRate = 0.0;
+                    $cgstAmount = $sgstAmount = $igstAmount = 0.0;
 
-            $recordTaxAmount = round(
-                ($discountedLineTotal * $recordTaxRate) / 100,
-                2
-            );
+                    if ($isIntraState) {
+                        $cgstRate = $recordTaxRate / 2;
+                        $sgstRate = $recordTaxRate / 2;
 
-            $supplierStateNorm = strtolower(trim((string) $supplierState));
-            $deliveryStateNorm = strtolower(trim((string) $deliveryState));
+                        $cgstAmount = $recordTaxAmount / 2;
+                        $sgstAmount = $recordTaxAmount / 2;
+                    } else {
+                        $igstRate = $recordTaxRate;
+                        $igstAmount = $recordTaxAmount;
+                    }
 
-            $isIntraState = $deliveryStateNorm === $supplierStateNorm;
+                    $productShippingCharge = (float) $row['product_shipping_charge'];
+                    $lineShippingCharge = (float) $row['line_shipping_charge'];
 
-            $cgstRate = $sgstRate = $igstRate = 0.0;
-            $cgstAmount = $sgstAmount = $igstAmount = 0.0;
+                    $productServiceCharge = (float) $row['product_service_charge'];
+                    $lineServiceCharge = (float) $row['line_service_charge'];
 
-            if ($isIntraState) {
-                $cgstRate = $recordTaxRate / 2;
-                $sgstRate = $recordTaxRate / 2;
+                    $finalLineTotal = round(
+                        $discountedLineTotal
+                            + $taxAmount
+                            + $lineShippingCharge
+                            + $lineServiceCharge,
+                        2
+                    );
 
-                $cgstAmount = $recordTaxAmount / 2;
-                $sgstAmount = $recordTaxAmount / 2;
-            } else {
-                $igstRate = $recordTaxRate;
-                $igstAmount = $recordTaxAmount;
-            }
+                    $totals['subtotal'] += $lineTotal;
+                    $totals['combo_discount'] += (float) $row['total_combo_discount'];
+                    $totals['coupon_discount'] += $itemDiscount;
 
-            $productShippingCharge = (float) $row['product_shipping_charge'];
-            $lineShippingCharge = (float) $row['line_shipping_charge'];
+                    $totals['tax'] += $taxAmount;
 
-            $productServiceCharge = (float) $row['product_service_charge'];
-            $lineServiceCharge = (float) $row['line_service_charge'];
+                    $totals['cgst'] += $cgstAmount;
+                    $totals['sgst'] += $sgstAmount;
+                    $totals['igst'] += $igstAmount;
 
-            $finalLineTotal = round(
-                $discountedLineTotal
-                    + $taxAmount
-                    + $lineShippingCharge
-                    + $lineServiceCharge,
-                2
-            );
+                    $totals['shipping'] += $lineShippingCharge;
+                    $totals['service_charge'] += $lineServiceCharge;
 
-            $totals['subtotal'] += $lineTotal;
-            $totals['combo_discount'] += (float) $row['total_combo_discount'];
-            $totals['coupon_discount'] += $itemDiscount;
+                    $itemsWithTaxSplit[] = [
+                        'product_id' => $row['product_id'],
+                        'product' => $product,
 
-            $totals['tax'] += $taxAmount;
+                        'variant_id' => $row['variant_id'],
+                        'variant' => $row['variant'],
 
-            $totals['cgst'] += $cgstAmount;
-            $totals['sgst'] += $sgstAmount;
-            $totals['igst'] += $igstAmount;
+                        'quantity' => $quantity,
 
-            $totals['shipping'] += $lineShippingCharge;
-            $totals['service_charge'] += $lineServiceCharge;
+                        'base_unit_price' => (float) $row['base_unit_price'],
+                        'unit_price' => $unitPrice,
 
-            $itemsWithTaxSplit[] = [
-                'product_id' => $row['product_id'],
-                'product' => $product,
+                        'combo_discount' => (float) $row['combo_discount'],
+                        'total_combo_discount' => (float) $row['total_combo_discount'],
 
-                'variant_id' => $row['variant_id'],
-                'variant' => $row['variant'],
+                        'line_total' => $lineTotal,
+                        'discounted_line_total' => $discountedLineTotal,
+                        'item_discount' => $itemDiscount,
 
-                'quantity' => $quantity,
+                        'tax_category' => $taxCategoryName,
+                        'tax_category_rate' => $taxCategoryRate,
 
-                'base_unit_price' => (float) $row['base_unit_price'],
-                'unit_price' => $unitPrice,
+                        'tax_rate' => $taxRate,
 
-                'combo_discount' => (float) $row['combo_discount'],
-                'total_combo_discount' => (float) $row['total_combo_discount'],
+                        'cgst_rate' => $cgstRate,
+                        'sgst_rate' => $sgstRate,
+                        'igst_rate' => $igstRate,
 
-                'line_total' => $lineTotal,
-                'discounted_line_total' => $discountedLineTotal,
-                'item_discount' => $itemDiscount,
+                        'cgst_amount' => $cgstAmount,
+                        'sgst_amount' => $sgstAmount,
+                        'igst_amount' => $igstAmount,
 
-                'tax_category' => $taxCategoryName,
-                'tax_category_rate' => $taxCategoryRate,
+                        'tax_amount' => $taxAmount,
+                        'record_tax_amount' => $recordTaxAmount,
 
-                'tax_rate' => $taxRate,
+                        'final_line_total' => $finalLineTotal,
 
-                'cgst_rate' => $cgstRate,
-                'sgst_rate' => $sgstRate,
-                'igst_rate' => $igstRate,
+                        'product_shipping_charge' => $productShippingCharge,
+                        'line_shipping_charge' => $lineShippingCharge,
 
-                'cgst_amount' => $cgstAmount,
-                'sgst_amount' => $sgstAmount,
-                'igst_amount' => $igstAmount,
+                        'product_service_charge' => $productServiceCharge,
+                        'line_service_charge' => $lineServiceCharge,
 
-                'tax_amount' => $taxAmount,
-                'record_tax_amount' => $recordTaxAmount,
+                        'variant_sku' => $row['variant']?->sku,
+                        'variant_attributes' => $row['variant']?->attributes,
 
-                'final_line_total' => $finalLineTotal,
+                        'is_combo_child' => $row['is_combo_child'],
+                        'source_id' => $row['source_id'],
+                    ];
+                }
 
-                'product_shipping_charge' => $productShippingCharge,
-                'line_shipping_charge' => $lineShippingCharge,
+                foreach ($totals as $key => $value) {
+                    $totals[$key] = round((float) $value, 2);
+                }
 
-                'product_service_charge' => $productServiceCharge,
-                'line_service_charge' => $lineServiceCharge,
+                // ============================================================
+                // GRAND TOTAL
+                // ============================================================
 
-                'variant_sku' => $row['variant']?->sku,
-                'variant_attributes' => $row['variant']?->attributes,
+                $grandTotal = round(
+                    $totals['subtotal']
+                        - $totals['coupon_discount']
+                        + $totals['tax']
+                        + $totals['shipping']
+                        + $totals['service_charge']
+                        - $coinRedeemedAmount,
+                    2
+                );
 
-                'is_combo_child' => $row['is_combo_child'],
-                'source_id' => $row['source_id'],
-            ];
-        }
+                // ============================================================
+                // TAX BREAKDOWN
+                // ============================================================
 
-        foreach ($totals as $key => $value) {
-            $totals[$key] = round((float) $value, 2);
-        }
+                $taxBreakdown = [
+                    'items' => array_map(function ($row) {
 
-        // ============================================================
-        // GRAND TOTAL
-        // ============================================================
+                        return [
+                            'product_id' => $row['product_id'],
+                            'product_name' => $row['product']->name,
+                            'product_code' => $row['product']->product_code ?? null,
 
-        $grandTotal = round(
-            $totals['subtotal']
-                - $totals['coupon_discount']
-                + $totals['tax']
-                + $totals['shipping']
-                + $totals['service_charge']
-                - $coinRedeemedAmount,
-            2
-        );
+                            'variant_id' => $row['variant_id'],
+                            'variant_sku' => $row['variant_sku'],
+                            'variant_attributes' => $row['variant_attributes'],
 
-        // ============================================================
-        // TAX BREAKDOWN
-        // ============================================================
+                            'quantity' => $row['quantity'],
+                            'unit_price' => $row['unit_price'],
 
-        $taxBreakdown = [
-            'items' => array_map(function ($row) {
+                            'combo_discount_per_unit' => round(
+                                (float) $row['combo_discount'],
+                                2
+                            ),
 
-                return [
-                    'product_id' => $row['product_id'],
-                    'product_name' => $row['product']->name,
-                    'product_code' => $row['product']->product_code ?? null,
+                            'total_combo_discount' => round(
+                                (float) $row['total_combo_discount'],
+                                2
+                            ),
 
-                    'variant_id' => $row['variant_id'],
-                    'variant_sku' => $row['variant_sku'],
-                    'variant_attributes' => $row['variant_attributes'],
+                            'line_total_before_discount' => round(
+                                (float) $row['line_total'],
+                                2
+                            ),
 
-                    'quantity' => $row['quantity'],
-                    'unit_price' => $row['unit_price'],
+                            'line_total_after_discount' => round(
+                                (float) $row['discounted_line_total'],
+                                2
+                            ),
 
-                    'combo_discount_per_unit' => round(
-                        (float) $row['combo_discount'],
+                            'tax_category' => $row['tax_category'],
+                            'tax_rate' => $row['tax_category_rate'],
+
+                            'cgst_rate' => round((float) $row['cgst_rate'], 2),
+                            'sgst_rate' => round((float) $row['sgst_rate'], 2),
+                            'igst_rate' => round((float) $row['igst_rate'], 2),
+
+                            'cgst_amount' => round((float) $row['cgst_amount'], 2),
+                            'sgst_amount' => round((float) $row['sgst_amount'], 2),
+                            'igst_amount' => round((float) $row['igst_amount'], 2),
+
+                            'tax_amount' => round(
+                                (float) $row['record_tax_amount'],
+                                2
+                            ),
+
+                            'line_total_after_tax' => round(
+                                (float) $row['discounted_line_total']
+                                    + (float) $row['tax_amount'],
+                                2
+                            ),
+
+                            'shipping_charge_per_unit' => round(
+                                (float) $row['product_shipping_charge'],
+                                2
+                            ),
+
+                            'shipping_charge' => round(
+                                (float) $row['line_shipping_charge'],
+                                2
+                            ),
+
+                            'service_charge_per_unit' => round(
+                                (float) $row['product_service_charge'],
+                                2
+                            ),
+
+                            'total_service_charge' => round(
+                                (float) $row['line_service_charge'],
+                                2
+                            ),
+
+                            'line_total_including_charges' => round(
+                                (float) $row['final_line_total'],
+                                2
+                            ),
+
+                            'is_combo_child' => $row['is_combo_child'],
+                        ];
+                    }, $itemsWithTaxSplit),
+
+                    'summary' => [
+                        'subtotal' => round($totals['subtotal'], 2),
+
+                        'combo_discount' => round(
+                            $totals['combo_discount'],
+                            2
+                        ),
+
+                        'coupon_discount' => round(
+                            $totals['coupon_discount'],
+                            2
+                        ),
+
+                        'subtotal_after_discount' => round(
+                            $totals['subtotal'] - $totals['coupon_discount'],
+                            2
+                        ),
+
+                        'total_tax' => round(
+                            $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+                            2
+                        ),
+
+                        'total_cgst' => round($totals['cgst'], 2),
+                        'total_sgst' => round($totals['sgst'], 2),
+                        'total_igst' => round($totals['igst'], 2),
+
+                        'shipping_charge' => round($totals['shipping'], 2),
+
+                        'service_charge' => round(
+                            $totals['service_charge'],
+                            2
+                        ),
+
+                        'coin_redeemed' => $coinsUsed,
+
+                        'coin_redeemed_amount' => round(
+                            $coinRedeemedAmount,
+                            2
+                        ),
+
+                        'grand_total' => $grandTotal,
+                    ],
+
+                    'tax_by_category' => $this->calculateTaxByCategory(
+                        array_map(fn($r) => [
+                            'product_name' => $r['product']->name,
+                            'tax_category' => $r['tax_category'],
+                            'tax_rate' => $r['tax_category_rate'],
+                            'line_total_after_discount' => $r['discounted_line_total'],
+                            'tax_amount' => $r['record_tax_amount'],
+                            'cgst_amount' => $r['cgst_amount'],
+                            'sgst_amount' => $r['sgst_amount'],
+                            'igst_amount' => $r['igst_amount'],
+                        ], $itemsWithTaxSplit)
+                    ),
+
+                    'delivery_state' => $deliveryState,
+                    'supplier_state' => $supplierState,
+                ];
+
+                // ============================================================
+                // CREATE ORDER
+                // ============================================================
+
+                $order = Order::create([
+                    'order_reference' => 'ORD' . strtoupper(uniqid()),
+
+                    'user_id' => $user->id,
+
+                    'billing_address_id' => $data['address_id'],
+                    'delivery_address_id' => $data['address_id'],
+
+                    'order_type' => $useDistributorPrice ? 'distributor' : 'retail',
+
+                    'subtotal' => round($totals['subtotal'], 2),
+
+                    'total_gst' => round(
+                        $totals['cgst'] + $totals['sgst'] + $totals['igst'],
                         2
                     ),
 
-                    'total_combo_discount' => round(
-                        (float) $row['total_combo_discount'],
+                    'total_cgst' => round($totals['cgst'], 2),
+                    'total_sgst' => round($totals['sgst'], 2),
+                    'total_igst' => round($totals['igst'], 2),
+
+                    'shipping_charge' => round($totals['shipping'], 2),
+
+                    'shipping_method_id' => null,
+
+                    'coupon_code' => $couponCode,
+
+                    'coupon_discount' => round(
+                        $totals['coupon_discount'],
                         2
                     ),
 
-                    'line_total_before_discount' => round(
-                        (float) $row['line_total'],
+                    'coin_redeemed' => $coinsUsed,
+
+                    'coin_redeemed_amount' => round(
+                        $coinRedeemedAmount,
                         2
                     ),
 
-                    'line_total_after_discount' => round(
-                        (float) $row['discounted_line_total'],
-                        2
-                    ),
+                    'total_payable' => $grandTotal,
 
-                    'tax_category' => $row['tax_category'],
-                    'tax_rate' => $row['tax_category_rate'],
+                    'amount_paid' => 0,
 
-                    'cgst_rate' => round((float) $row['cgst_rate'], 2),
-                    'sgst_rate' => round((float) $row['sgst_rate'], 2),
-                    'igst_rate' => round((float) $row['igst_rate'], 2),
+                    'status' => 'pending',
 
-                    'cgst_amount' => round((float) $row['cgst_amount'], 2),
-                    'sgst_amount' => round((float) $row['sgst_amount'], 2),
-                    'igst_amount' => round((float) $row['igst_amount'], 2),
+                    'tax_breakdown' => json_encode($taxBreakdown),
+                    'summary_data' => json_encode($summary),
 
-                    'tax_amount' => round(
-                        (float) $row['record_tax_amount'],
-                        2
-                    ),
+                    'payment_gateway' => $data['payment_gateway'] ?? null,
 
-                    'line_total_after_tax' => round(
-                        (float) $row['discounted_line_total']
-                            + (float) $row['tax_amount'],
-                        2
-                    ),
+                    'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+                ]);
 
-                    'shipping_charge_per_unit' => round(
-                        (float) $row['product_shipping_charge'],
-                        2
-                    ),
+                // ============================================================
+                // CREATE ORDER LINES
+                // ============================================================
+
+                foreach ($itemsWithTaxSplit as $row) {
+
+                    OrderLine::create([
+                        'order_id' => $order->id,
+
+                        'item_reference_id' => $this->generateItemReference(),
+
+                        'product_id' => $row['product_id'],
+                        'variant_id' => $row['variant_id'],
+
+                        'quantity' => (int) $row['quantity'],
+
+                        'unit_price' => round(
+                            (float) $row['unit_price'],
+                            2
+                        ),
+
+                        'shipping_charge' => round(
+                            (float) $row['product_shipping_charge'],
+                            2
+                        ),
+
+                        'gst_rate' => round(
+                            (float) $row['tax_category_rate'],
+                            2
+                        ),
+
+                        'cgst_rate' => round((float) $row['cgst_rate'], 2),
+                        'sgst_rate' => round((float) $row['sgst_rate'], 2),
+                        'igst_rate' => round((float) $row['igst_rate'], 2),
+
+                        'gst_amount' => round(
+                            (float) $row['record_tax_amount'],
+                            2
+                        ),
+
+                        'cgst_amount' => round((float) $row['cgst_amount'], 2),
+                        'sgst_amount' => round((float) $row['sgst_amount'], 2),
+                        'igst_amount' => round((float) $row['igst_amount'], 2),
+
+                        'line_total' => round(
+                            (float) $row['final_line_total'],
+                            2
+                        ),
+
+                        'commissionable_volume' => (float) (
+                            $row['product']->commissionable_volume ?? 0
+                        ),
+                    ]);
+                }
+
+                // ============================================================
+                // IGNITE CV ALLOCATION
+                // ============================================================
+
+                if ($order->order_type === 'distributor') {
+
+                    $cacheKey = "ignite_manual_alloc:{$order->user_id}";
+
+                    $manualAllocation = Cache::get($cacheKey);
+
+                    $this->saveValidatedIgniteAllocation(
+                        $order,
+                        $manualAllocation
+                    );
+
+                    DB::afterCommit(function () use ($cacheKey) {
+                        Cache::forget($cacheKey);
+                    });
+                }
+
+                // ============================================================
+                // RESERVE INVENTORY
+                // ============================================================
+
+                /** @var InventoryReservationService $reservationService */
+                $reservationService = app(InventoryReservationService::class);
+
+                $reservationItems = [];
+
+                foreach ($order->lines()->get() as $line) {
+
+                    $reservationItems[] = [
+                        'product_id' => $line->product_id,
+                        'variant_id' => $line->variant_id,
+                        'quantity' => (int) $line->quantity,
+                        'item_reference_id' => $line->item_reference_id,
+                    ];
+                }
+
+                $reservation = $reservationService->reserve(
+                    $order->id,
+                    $reservationItems,
+                    1
+                );
+
+                $order->update([
+                    'reservation_token' => $reservation['token'],
+                    'reservation_expires_at' => $reservation['expires_at'],
+                ]);
+
+                // ============================================================
+                // UPDATE COIN REDEMPTION
+                // ============================================================
+
+                if ($coinRedemption) {
+                    $coinRedemption->update([
+                        'order_id' => $order->id
+                    ]);
+                }
+
+                // ============================================================
+                // PAYMENT GATEWAY
+                // ============================================================
+
+                $gateway = $data['payment_gateway'] ?? null;
+
+                $gatewayPayload = [];
+
+                if ($gateway === 'razorpay') {
+
+                    $razorpayService = app(
+                        \App\Services\PaymentGateway\RazorpayService::class
+                    );
+
+                    $razorpayOrder = $razorpayService->createOrder($order);
+
+                    $gatewayPayload = [
+                        'razorpay_order_id' => $razorpayOrder['id'],
+                        'razorpay_key' => config('services.razorpay.key_id'),
+                    ];
+                } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
+
+                    $gatewayPayload = [
+                        'payment_status' => 'pending',
+                        'hdfc_gateway_key' => $gateway,
+                        'payment_initiation_required' => true,
+                    ];
+                } elseif ($gateway === 'axispg') {
+
+                    $axispg = new \App\Services\PaymentGateway\AxisPgService(
+                        config('services.axispg')
+                    );
+
+                    $checkoutData = $axispg->createCheckoutPayload($order);
+
+                    $gatewayPayload = [
+                        'payment_status' => 'pending',
+                        'axispg_gateway_key' => 'axispg',
+                        'payment_initiation_required' => true,
+                        'axispg_checkout' => $checkoutData,
+                    ];
+                } else {
+                    throw new \Exception(
+                        'Unsupported payment gateway: ' . $gateway
+                    );
+                }
+
+                // ============================================================
+                // RESPONSE
+                // ============================================================
+
+                return array_merge([
+
+                    'order_id' => $order->id,
+
+                    'order_reference' => $order->order_reference,
+
+                    'total_items' => count($itemsWithTaxSplit),
+
+                    'subtotal' => round($totals['subtotal'], 2),
 
                     'shipping_charge' => round(
-                        (float) $row['line_shipping_charge'],
+                        $totals['shipping'],
                         2
                     ),
 
-                    'service_charge_per_unit' => round(
-                        (float) $row['product_service_charge'],
+                    'service_charge' => round(
+                        $totals['service_charge'],
                         2
                     ),
 
-                    'total_service_charge' => round(
-                        (float) $row['line_service_charge'],
-                        2
-                    ),
+                    'total_amount' => $grandTotal,
 
-                    'line_total_including_charges' => round(
-                        (float) $row['final_line_total'],
-                        2
-                    ),
+                    'status' => 'pending',
 
-                    'is_combo_child' => $row['is_combo_child'],
-                ];
-            }, $itemsWithTaxSplit),
+                    'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
 
-            'summary' => [
-                'subtotal' => round($totals['subtotal'], 2),
+                    'gateway' => $gateway,
 
-                'combo_discount' => round(
-                    $totals['combo_discount'],
-                    2
-                ),
+                    'reservation_expires_at' => $reservation['expires_at']
+                        ->toIso8601String(),
 
-                'coupon_discount' => round(
-                    $totals['coupon_discount'],
-                    2
-                ),
+                    'tax_split' => [
+                        'delivery_state' => $deliveryState,
+                        'supplier_state' => $supplierState,
 
-                'subtotal_after_discount' => round(
-                    $totals['subtotal'] - $totals['coupon_discount'],
-                    2
-                ),
+                        'total_cgst' => round($totals['cgst'], 2),
+                        'total_sgst' => round($totals['sgst'], 2),
+                        'total_igst' => round($totals['igst'], 2),
+                    ],
 
-                'total_tax' => round(
-                    $totals['cgst'] + $totals['sgst'] + $totals['igst'],
-                    2
-                ),
+                    // NEW: expose for transparency
+                    'show_distributor_price' => $showDistributorPrice,
+                    'use_distributor_price'  => $useDistributorPrice,
 
-                'total_cgst' => round($totals['cgst'], 2),
-                'total_sgst' => round($totals['sgst'], 2),
-                'total_igst' => round($totals['igst'], 2),
-
-                'shipping_charge' => round($totals['shipping'], 2),
-
-                'service_charge' => round(
-                    $totals['service_charge'],
-                    2
-                ),
-
-                'coin_redeemed' => $coinsUsed,
-
-                'coin_redeemed_amount' => round(
-                    $coinRedeemedAmount,
-                    2
-                ),
-
-                'grand_total' => $grandTotal,
-            ],
-
-            'tax_by_category' => $this->calculateTaxByCategory(
-                array_map(fn($r) => [
-                    'product_name' => $r['product']->name,
-                    'tax_category' => $r['tax_category'],
-                    'tax_rate' => $r['tax_category_rate'],
-                    'line_total_after_discount' => $r['discounted_line_total'],
-                    'tax_amount' => $r['record_tax_amount'],
-                    'cgst_amount' => $r['cgst_amount'],
-                    'sgst_amount' => $r['sgst_amount'],
-                    'igst_amount' => $r['igst_amount'],
-                ], $itemsWithTaxSplit)
-            ),
-
-            'delivery_state' => $deliveryState,
-            'supplier_state' => $supplierState,
-        ];
-
-        // ============================================================
-        // CREATE ORDER
-        // ============================================================
-
-        $order = Order::create([
-            'order_reference' => 'ORD' . strtoupper(uniqid()),
-
-            'user_id' => $user->id,
-
-            'billing_address_id' => $data['address_id'],
-            'delivery_address_id' => $data['address_id'],
-
-            'order_type' => $useDistributorPrice ? 'distributor' : 'retail',
-
-            'subtotal' => round($totals['subtotal'], 2),
-
-            'total_gst' => round(
-                $totals['cgst'] + $totals['sgst'] + $totals['igst'],
-                2
-            ),
-
-            'total_cgst' => round($totals['cgst'], 2),
-            'total_sgst' => round($totals['sgst'], 2),
-            'total_igst' => round($totals['igst'], 2),
-
-            'shipping_charge' => round($totals['shipping'], 2),
-
-            'shipping_method_id' => null,
-
-            'coupon_code' => $couponCode,
-
-            'coupon_discount' => round(
-                $totals['coupon_discount'],
-                2
-            ),
-
-            'coin_redeemed' => $coinsUsed,
-
-            'coin_redeemed_amount' => round(
-                $coinRedeemedAmount,
-                2
-            ),
-
-            'total_payable' => $grandTotal,
-
-            'amount_paid' => 0,
-
-            'status' => 'pending',
-
-            'tax_breakdown' => json_encode($taxBreakdown),
-            'summary_data' => json_encode($summary),
-
-            'payment_gateway' => $data['payment_gateway'] ?? null,
-
-            'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
-        ]);
-
-        // ============================================================
-        // CREATE ORDER LINES
-        // ============================================================
-
-        foreach ($itemsWithTaxSplit as $row) {
-
-            OrderLine::create([
-                'order_id' => $order->id,
-
-                'item_reference_id' => $this->generateItemReference(),
-
-                'product_id' => $row['product_id'],
-                'variant_id' => $row['variant_id'],
-
-                'quantity' => (int) $row['quantity'],
-
-                'unit_price' => round(
-                    (float) $row['unit_price'],
-                    2
-                ),
-
-                'shipping_charge' => round(
-                    (float) $row['product_shipping_charge'],
-                    2
-                ),
-
-                'gst_rate' => round(
-                    (float) $row['tax_category_rate'],
-                    2
-                ),
-
-                'cgst_rate' => round((float) $row['cgst_rate'], 2),
-                'sgst_rate' => round((float) $row['sgst_rate'], 2),
-                'igst_rate' => round((float) $row['igst_rate'], 2),
-
-                'gst_amount' => round(
-                    (float) $row['record_tax_amount'],
-                    2
-                ),
-
-                'cgst_amount' => round((float) $row['cgst_amount'], 2),
-                'sgst_amount' => round((float) $row['sgst_amount'], 2),
-                'igst_amount' => round((float) $row['igst_amount'], 2),
-
-                'line_total' => round(
-                    (float) $row['final_line_total'],
-                    2
-                ),
-
-                'commissionable_volume' => (float) (
-                    $row['product']->commissionable_volume ?? 0
-                ),
-            ]);
-        }
-
-        // ============================================================
-        // IGNITE CV ALLOCATION
-        // ============================================================
-
-        if ($order->order_type === 'distributor') {
-
-            $cacheKey = "ignite_manual_alloc:{$order->user_id}";
-
-            $manualAllocation = Cache::get($cacheKey);
-
-            $this->saveValidatedIgniteAllocation(
-                $order,
-                $manualAllocation
-            );
-
-            DB::afterCommit(function () use ($cacheKey) {
-                Cache::forget($cacheKey);
+                ], $gatewayPayload);
             });
         }
-
-        // ============================================================
-        // RESERVE INVENTORY
-        // ============================================================
-
-        /** @var InventoryReservationService $reservationService */
-        $reservationService = app(InventoryReservationService::class);
-
-        $reservationItems = [];
-
-        foreach ($order->lines()->get() as $line) {
-
-            $reservationItems[] = [
-                'product_id' => $line->product_id,
-                'variant_id' => $line->variant_id,
-                'quantity' => (int) $line->quantity,
-                'item_reference_id' => $line->item_reference_id,
-            ];
-        }
-
-        $reservation = $reservationService->reserve(
-            $order->id,
-            $reservationItems,
-            1
-        );
-
-        $order->update([
-            'reservation_token' => $reservation['token'],
-            'reservation_expires_at' => $reservation['expires_at'],
-        ]);
-
-        // ============================================================
-        // UPDATE COIN REDEMPTION
-        // ============================================================
-
-        if ($coinRedemption) {
-            $coinRedemption->update([
-                'order_id' => $order->id
-            ]);
-        }
-
-        // ============================================================
-        // PAYMENT GATEWAY
-        // ============================================================
-
-        $gateway = $data['payment_gateway'] ?? null;
-
-        $gatewayPayload = [];
-
-        if ($gateway === 'razorpay') {
-
-            $razorpayService = app(
-                \App\Services\PaymentGateway\RazorpayService::class
-            );
-
-            $razorpayOrder = $razorpayService->createOrder($order);
-
-            $gatewayPayload = [
-                'razorpay_order_id' => $razorpayOrder['id'],
-                'razorpay_key' => config('services.razorpay.key_id'),
-            ];
-        } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
-
-            $gatewayPayload = [
-                'payment_status' => 'pending',
-                'hdfc_gateway_key' => $gateway,
-                'payment_initiation_required' => true,
-            ];
-        } elseif ($gateway === 'axispg') {
-
-            $axispg = new \App\Services\PaymentGateway\AxisPgService(
-                config('services.axispg')
-            );
-
-            $checkoutData = $axispg->createCheckoutPayload($order);
-
-            $gatewayPayload = [
-                'payment_status' => 'pending',
-                'axispg_gateway_key' => 'axispg',
-                'payment_initiation_required' => true,
-                'axispg_checkout' => $checkoutData,
-            ];
-        } else {
-            throw new \Exception(
-                'Unsupported payment gateway: ' . $gateway
-            );
-        }
-
-        // ============================================================
-        // RESPONSE
-        // ============================================================
-
-        return array_merge([
-
-            'order_id' => $order->id,
-
-            'order_reference' => $order->order_reference,
-
-            'total_items' => count($itemsWithTaxSplit),
-
-            'subtotal' => round($totals['subtotal'], 2),
-
-            'shipping_charge' => round(
-                $totals['shipping'],
-                2
-            ),
-
-            'service_charge' => round(
-                $totals['service_charge'],
-                2
-            ),
-
-            'total_amount' => $grandTotal,
-
-            'status' => 'pending',
-
-            'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
-
-            'gateway' => $gateway,
-
-            'reservation_expires_at' => $reservation['expires_at']
-                ->toIso8601String(),
-
-            'tax_split' => [
-                'delivery_state' => $deliveryState,
-                'supplier_state' => $supplierState,
-
-                'total_cgst' => round($totals['cgst'], 2),
-                'total_sgst' => round($totals['sgst'], 2),
-                'total_igst' => round($totals['igst'], 2),
-            ],
-
-            // NEW: expose for transparency
-            'show_distributor_price' => $showDistributorPrice,
-            'use_distributor_price'  => $useDistributorPrice,
-
-        ], $gatewayPayload);
-    });
-}
 
     // protected function shouldShowDistributorPrice(?int $userId): bool
     // {
@@ -6407,347 +6407,1009 @@ class CheckoutService
      * FR-CO-006: Confirm order via webhook
      */
 
-    public function confirmOrder(string|array $orderReferences, array $gatewayData): array
-    {
-        if (is_string($orderReferences)) {
-            $orderReferences = array_filter(array_map('trim', explode(',', $orderReferences)));
-        }
+    // public function confirmOrder(string|array $orderReferences, array $gatewayData): array
+    // {
+    //     if (is_string($orderReferences)) {
+    //         $orderReferences = array_filter(array_map('trim', explode(',', $orderReferences)));
+    //     }
 
-        if (empty($orderReferences)) {
-            throw new Exception('No order references provided for confirmation');
-        }
+    //     if (empty($orderReferences)) {
+    //         throw new Exception('No order references provided for confirmation');
+    //     }
 
-        // ---- NEW: log the raw gateway payload once, before any processing ----
-        Log::info('confirmOrder called', [
-            'order_references'  => $orderReferences,
-            'gateway'           => $gatewayData['gateway'] ?? null,
-            'transaction_id'    => $gatewayData['transaction_id'] ?? null,
-            'transaction_prefix' => $this->transactionIdPrefix($gatewayData['transaction_id'] ?? null),
-            'amount'            => $gatewayData['amount'] ?? null,
-            'method'            => $gatewayData['method'] ?? null,
-            'status'            => $gatewayData['status'] ?? null,
-        ]);
-        // ---- END NEW ----
+    //     // ---- NEW: log the raw gateway payload once, before any processing ----
+    //     Log::info('confirmOrder called', [
+    //         'order_references'  => $orderReferences,
+    //         'gateway'           => $gatewayData['gateway'] ?? null,
+    //         'transaction_id'    => $gatewayData['transaction_id'] ?? null,
+    //         'transaction_prefix' => $this->transactionIdPrefix($gatewayData['transaction_id'] ?? null),
+    //         'amount'            => $gatewayData['amount'] ?? null,
+    //         'method'            => $gatewayData['method'] ?? null,
+    //         'status'            => $gatewayData['status'] ?? null,
+    //     ]);
+    //     // ---- END NEW ----
 
-        $orders = Order::whereIn('order_reference', $orderReferences)
-            ->with(['lines.product', 'user'])
-            ->get();
+    //     $orders = Order::whereIn('order_reference', $orderReferences)
+    //         ->with(['lines.product', 'user'])
+    //         ->get();
 
-        if ($orders->isEmpty()) {
-            throw new Exception('No orders found for the provided references');
-        }
+    //     if ($orders->isEmpty()) {
+    //         throw new Exception('No orders found for the provided references');
+    //     }
 
-        if ($orders->every(fn($o) => $o->status === 'confirmed')) {
-            return [
-                'success'          => true,
-                'message'          => 'Orders already confirmed',
-                'order_references' => $orders->pluck('order_reference')->toArray(),
-            ];
-        }
+    //     if ($orders->every(fn($o) => $o->status === 'confirmed')) {
+    //         return [
+    //             'success'          => true,
+    //             'message'          => 'Orders already confirmed',
+    //             'order_references' => $orders->pluck('order_reference')->toArray(),
+    //         ];
+    //     }
 
-        return DB::transaction(function () use ($orders, $gatewayData) {
-            /** @var InventoryReservationService $reservationService */
-            $reservationService = app(InventoryReservationService::class);
+    //     return DB::transaction(function () use ($orders, $gatewayData) {
+    //         /** @var InventoryReservationService $reservationService */
+    //         $reservationService = app(InventoryReservationService::class);
 
-            $confirmedOrders   = [];
-            $allLowStockAlerts = [];
-            $stockFailures     = [];
+    //         $confirmedOrders   = [];
+    //         $allLowStockAlerts = [];
+    //         $stockFailures     = [];
 
-            foreach ($orders as $order) {
-                if ($order->status === 'confirmed') {
-                    $confirmedOrders[] = $order;
-                    continue;
+    //         foreach ($orders as $order) {
+    //             if ($order->status === 'confirmed') {
+    //                 $confirmedOrders[] = $order;
+    //                 continue;
+    //             }
+
+    //             $oldStatus = $order->status;
+
+    //             // ---- NEW: log per-order the existing & incoming transaction id ----
+    //             Log::info('confirmOrder: processing order', [
+    //                 'order_id'                       => $order->id,
+    //                 'order_reference'                => $order->order_reference,
+    //                 'old_status'                     => $oldStatus,
+    //                 'existing_gateway_transaction_id' => $order->gateway_transaction_id,
+    //                 'incoming_transaction_id'        => $gatewayData['transaction_id'] ?? null,
+    //                 'incoming_prefix'                => $this->transactionIdPrefix($gatewayData['transaction_id'] ?? null),
+    //                 'will_write_transaction_id'      => $this->isValidTransactionId($gatewayData['transaction_id'] ?? null),
+    //             ]);
+    //             // ---- END NEW ----
+
+    //             // =============================================
+    //             // CONSUME RESERVATIONS (atomic)
+    //             // =============================================
+    //             $consumed = $reservationService->consume($order->id);
+
+    //             if (!$consumed) {
+    //                 // Reservation expired / missing — payment late.
+    //                 foreach ($order->lines as $line) {
+    //                     if (!$reservationService->hasAvailability(
+    //                         $line->product_id,
+    //                         $line->quantity
+    //                     )) {
+    //                         $stockFailures[] = [
+    //                             'order_reference' => $order->order_reference,
+    //                             'product_id'      => $line->product_id,
+    //                             'product_name'    => $line->product?->name,
+    //                             'quantity'        => $line->quantity,
+    //                         ];
+    //                     }
+    //                 }
+
+    //                 // if (!empty($stockFailures)) {
+    //                 //     $updateData = [
+    //                 //         'status'                 => 'stock_unavailable',
+    //                 //         'payment_gateway'        => $gatewayData['gateway'] ?? $order->payment_gateway,
+    //                 //         'amount_paid'            => $order->total_payable,
+    //                 //     ];
+
+    //                 //     if ($this->isValidTransactionId($gatewayData['transaction_id'] ?? null)) {
+    //                 //         $updateData['gateway_transaction_id'] = $gatewayData['transaction_id'];
+    //                 //     }
+
+    //                 //     // ---- NEW: log the write ----
+    //                 //     Log::warning('confirmOrder: marking stock_unavailable', [
+    //                 //         'order_id'                => $order->id,
+    //                 //         'order_reference'         => $order->order_reference,
+    //                 //         'incoming_transaction_id' => $gatewayData['transaction_id'] ?? null,
+    //                 //         'will_write_transaction_id' => isset($updateData['gateway_transaction_id']),
+    //                 //         'update_data'             => $updateData,
+    //                 //     ]);
+    //                 //     // ---- END NEW ----
+
+    //                 //     $order->update($updateData);
+
+    //                 //     $this->logAudit(
+    //                 //         'order_confirm_failed_no_stock',
+    //                 //         'orders',
+    //                 //         ['order_reference' => $order->order_reference, 'status' => $oldStatus],
+    //                 //         ['failures' => $stockFailures, 'gateway' => $gatewayData],
+    //                 //         null,
+    //                 //         $this->getClientIp()
+    //                 //     );
+
+    //                 //     continue;
+    //                 // }
+
+    //                 // No reservation, but stock available → decrement directly
+    //                 foreach ($order->lines as $line) {
+    //                     DB::table('products')
+    //                         ->where('id', $line->product_id)
+    //                         ->whereRaw('(stock_quantity - reserved_inventory) >= ?', [$line->quantity])
+    //                         ->update(['stock_quantity' => DB::raw('stock_quantity - ' . $line->quantity)]);
+    //                 }
+    //             }
+
+    //             // =============================================
+    //             // UPDATE ORDER STATUS
+    //             // =============================================
+    //             $updateData = [
+    //                 'status'          => 'confirmed',
+    //                 'confirmed_at'    => now(),
+    //                 'payment_gateway' => $gatewayData['gateway'] ?? $order->payment_gateway,
+    //                 'amount_paid'     => $order->total_payable,
+    //             ];
+
+    //             if ($this->isValidTransactionId($gatewayData['transaction_id'] ?? null)) {
+    //                 $updateData['gateway_transaction_id'] = $gatewayData['transaction_id'];
+    //             }
+
+    //             // ---- NEW: log the confirmed write ----
+    //             Log::info('confirmOrder: marking confirmed', [
+    //                 'order_id'                  => $order->id,
+    //                 'order_reference'           => $order->order_reference,
+    //                 'incoming_transaction_id'   => $gatewayData['transaction_id'] ?? null,
+    //                 'incoming_prefix'           => $this->transactionIdPrefix($gatewayData['transaction_id'] ?? null),
+    //                 'will_write_transaction_id' => isset($updateData['gateway_transaction_id']),
+    //                 'update_data'               => $updateData,
+    //             ]);
+    //             // ---- END NEW ----
+
+    //             $order->update($updateData);
+
+    //             // =============================================
+    //             // COIN REDEMPTION (post-payment — actual Ignite call)
+    //             // =============================================
+    //             $pendingRedemption = CoinRedemption::where('order_id', $order->id)
+    //                 ->where('status', 'pending_payment')
+    //                 ->first();
+
+    //             if ($pendingRedemption) {
+    //                 $this->redeemCoinsOnIgnite($order, $pendingRedemption);
+    //             }
+
+    //             // =============================================
+    //             // COUPON USAGE
+    //             // =============================================
+    //             if ($order->coupon_code) {
+    //                 $coupon = Coupon::where('code', $order->coupon_code)->first();
+    //                 if ($coupon) {
+    //                     $existingUsage = CouponUsage::where('order_id', $order->id)->first();
+    //                     if (!$existingUsage) {
+    //                         CouponUsage::create([
+    //                             'coupon_id'       => $coupon->id,
+    //                             'user_id'         => $order->user_id,
+    //                             'order_id'        => $order->id,
+    //                             'discount_amount' => $order->coupon_discount,
+    //                         ]);
+    //                         $coupon->increment('used_count');
+    //                     }
+    //                 }
+    //             }
+
+    //             $lowStockAlerts = [];
+
+    //             // =============================================
+    //             // STOCK MOVEMENTS + LOW STOCK CHECK
+    //             // (stock already decremented by consume())
+    //             // =============================================
+    //             foreach ($order->lines as $line) {
+    //                 $product = Product::find($line->product_id);
+    //                 if ($product) {
+    //                     StockMovement::create([
+    //                         'product_id'               => $line->product_id,
+    //                         'item_reference_id'        => $line->item_reference_id,
+    //                         'quantity'                 => -$line->quantity,
+    //                         'available_quantity_after' => $product->stock_quantity,
+    //                         'reason'                   => 'Order confirmed: ' . $order->order_reference . ' [' . $line->item_reference_id . ']',
+    //                         'order_id'                 => $order->id,
+    //                     ]);
+
+    //                     if ($product->stock_quantity <= $product->low_stock_threshold) {
+    //                         $this->sendLowStockNotification($order, $line, 'product');
+    //                         $alert = [
+    //                             'product_id'        => $line->product_id,
+    //                             'item_reference_id' => $line->item_reference_id,
+    //                             'product_name'      => $product->name,
+    //                             'stock'             => $product->stock_quantity,
+    //                             'threshold'         => $product->low_stock_threshold,
+    //                             'alert_type'        => 'product_low_stock',
+    //                         ];
+    //                         $lowStockAlerts[]    = $alert;
+    //                         $allLowStockAlerts[] = $alert;
+    //                     }
+    //                 }
+
+    //                 $line->update(['delivery_status' => 'confirmed']);
+    //             }
+
+    //             // =============================================
+    //             // AUDIT LOG
+    //             // =============================================
+    //             $this->logAudit(
+    //                 'order_confirm',
+    //                 'orders',
+    //                 [
+    //                     'order_reference' => $order->order_reference,
+    //                     'status'          => $oldStatus,
+    //                     'total_amount'    => $order->total_payable,
+    //                     'user_id'         => $order->user_id ?? Auth::id(),
+    //                 ],
+    //                 [
+    //                     'order_reference'  => $order->order_reference,
+    //                     'status'           => 'confirmed',
+    //                     'confirmed_at'     => now()->toDateTimeString(),
+    //                     'payment_gateway'  => $gatewayData['gateway'] ?? null,
+    //                     'transaction_id'   => $gatewayData['transaction_id'] ?? null,
+    //                     'amount_paid'      => $order->total_payable,
+    //                     'low_stock_alerts' => $lowStockAlerts,
+    //                     'confirmed_by'     => $this->getAdminId(),
+    //                 ]
+    //             );
+
+    //             foreach ($lowStockAlerts as $alert) {
+    //                 $this->logAudit('low_stock_alert', 'inventory', null, $alert, null, $this->getClientIp());
+    //             }
+
+    //             // =============================================
+    //             // COMMISSION + SMS + NOTIFICATIONS
+    //             // =============================================
+    //             $payload = $this->buildCommissionPayload($order);
+
+    //             $phone = $order->user?->phone;
+    //             if ($phone) {
+    //                 $message = "Hi {$order->user->name}! Your order {$order->order_reference} "
+    //                     . "has been confirmed. Total: " . number_format((float) $order->total_payable, 2)
+    //                     . ". Thank you for your purchase!";
+    //                 try {
+    //                     app(TwilioSmsService::class)->send($phone, $message);
+    //                 } catch (\Throwable $e) {
+    //                     Log::error('Order confirmation SMS failed', [
+    //                         'order_reference' => $order->order_reference,
+    //                         'error'           => $e->getMessage(),
+    //                     ]);
+    //                 }
+    //             }
+
+    //             CommissionApiEvent::create([
+    //                 'event_type'    => 'order_post',
+    //                 'order_id'      => $order->id,
+    //                 'payload'       => $payload,
+    //                 'status'        => 'pending',
+    //                 'retry_count'   => 0,
+    //                 'max_retries'   => 5,
+    //                 'last_attempt'  => null,
+    //                 'error_message' => null,
+    //                 'response_data' => null,
+    //             ]);
+
+    //             $orderIdForIgnite = $order->id;
+    //             DB::afterCommit(function () use ($orderIdForIgnite) {
+    //                 \App\Jobs\PostOrderToIgniteJob::dispatch($orderIdForIgnite);
+    //             });
+
+    //             $this->sendOrderConfirmationNotification($order, $gatewayData);
+
+    //             $confirmedOrders[] = $order;
+    //         }
+
+    //         // Notify India Post Node.js when payment/order is confirmed
+    //         if (config('services.indiapost_node.enabled', false)) {
+    //             $orderIdForIndiaPost = (int) $order->id;
+
+    //             DB::afterCommit(function () use ($orderIdForIndiaPost) {
+    //                 \App\Jobs\NotifyIndiaPostOrderConfirmed::dispatch(
+    //                     $orderIdForIndiaPost
+    //                 )
+    //                     ->onConnection('database')
+    //                     ->onQueue('indiapost');
+    //             });
+    //         }
+
+    //         // =============================================
+    //         // DELETE CART
+    //         // =============================================
+    //         $firstOrder = $confirmedOrders[0] ?? null;
+    //         if ($firstOrder && $firstOrder->checkout_type !== 'buy_now') {
+    //             $cart = Cart::where('user_id', $firstOrder->user_id)->first();
+    //             if ($cart) {
+    //                 $cart->items()->delete();
+    //                 $cart->delete();
+    //             }
+    //         }
+
+    //         // =============================================
+    //         // PROFORMA INVOICE
+    //         // =============================================
+    //         foreach ($confirmedOrders as $confirmedOrder) {
+    //             if ($confirmedOrder->user?->account_type === 'distributor') {
+    //                 $this->proformaInvoiceService->generateForOrder($confirmedOrder);
+    //             }
+    //         }
+
+    //         return [
+    //             'success'          => true,
+    //             'order_ids'        => array_map(fn($o) => $o->id, $confirmedOrders),
+    //             'order_references' => array_map(fn($o) => $o->order_reference, $confirmedOrders),
+    //             'total_orders'     => count($confirmedOrders),
+    //             'total_amount'     => round(collect($confirmedOrders)->sum('total_payable'), 2),
+    //             'status'           => 'confirmed',
+    //             'low_stock_alerts' => $allLowStockAlerts,
+    //             'invoice_number'   => null,
+    //             'stock_failures'   => $stockFailures,
+    //         ];
+    //     });
+    // }
+    public function confirmOrder(
+        string|array $orderReferences,
+        array $gatewayData
+        ): array {
+
+            if (is_string($orderReferences)) {
+                $orderReferences = array_filter(
+                    array_map('trim', explode(',', $orderReferences))
+                );
+            }
+
+            $orderReferences = array_values(
+                array_unique($orderReferences)
+            );
+
+            if (empty($orderReferences)) {
+                throw new Exception(
+                    'No order references provided for confirmation'
+                );
+            }
+
+            Log::info('confirmOrder called', [
+                'order_references' => $orderReferences,
+                'gateway' => $gatewayData['gateway'] ?? null,
+                'transaction_id' => $gatewayData['transaction_id'] ?? null,
+                'transaction_prefix' => $this->transactionIdPrefix(
+                    $gatewayData['transaction_id'] ?? null
+                ),
+                'amount' => $gatewayData['amount'] ?? null,
+                'method' => $gatewayData['method'] ?? null,
+                'status' => $gatewayData['status'] ?? null,
+            ]);
+
+            return DB::transaction(function () use (
+                $orderReferences,
+                $gatewayData
+            ) {
+
+                // =============================================
+                // FETCH ORDERS WITH DATABASE LOCK
+                // =============================================
+
+                $orders = Order::whereIn(
+                    'order_reference',
+                    $orderReferences
+                )
+                    ->with(['lines.product', 'user'])
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($orders->isEmpty()) {
+                    throw new Exception(
+                        'No orders found for the provided references'
+                    );
                 }
 
-                $oldStatus = $order->status;
-
-                // ---- NEW: log per-order the existing & incoming transaction id ----
-                Log::info('confirmOrder: processing order', [
-                    'order_id'                       => $order->id,
-                    'order_reference'                => $order->order_reference,
-                    'old_status'                     => $oldStatus,
-                    'existing_gateway_transaction_id' => $order->gateway_transaction_id,
-                    'incoming_transaction_id'        => $gatewayData['transaction_id'] ?? null,
-                    'incoming_prefix'                => $this->transactionIdPrefix($gatewayData['transaction_id'] ?? null),
-                    'will_write_transaction_id'      => $this->isValidTransactionId($gatewayData['transaction_id'] ?? null),
-                ]);
-                // ---- END NEW ----
-
-                // =============================================
-                // CONSUME RESERVATIONS (atomic)
-                // =============================================
-                $consumed = $reservationService->consume($order->id);
-
-                if (!$consumed) {
-                    // Reservation expired / missing — payment late.
-                    foreach ($order->lines as $line) {
-                        if (!$reservationService->hasAvailability(
-                            $line->product_id,
-                            $line->quantity
-                        )) {
-                            $stockFailures[] = [
-                                'order_reference' => $order->order_reference,
-                                'product_id'      => $line->product_id,
-                                'product_name'    => $line->product?->name,
-                                'quantity'        => $line->quantity,
-                            ];
-                        }
-                    }
-
-                    // if (!empty($stockFailures)) {
-                    //     $updateData = [
-                    //         'status'                 => 'stock_unavailable',
-                    //         'payment_gateway'        => $gatewayData['gateway'] ?? $order->payment_gateway,
-                    //         'amount_paid'            => $order->total_payable,
-                    //     ];
-
-                    //     if ($this->isValidTransactionId($gatewayData['transaction_id'] ?? null)) {
-                    //         $updateData['gateway_transaction_id'] = $gatewayData['transaction_id'];
-                    //     }
-
-                    //     // ---- NEW: log the write ----
-                    //     Log::warning('confirmOrder: marking stock_unavailable', [
-                    //         'order_id'                => $order->id,
-                    //         'order_reference'         => $order->order_reference,
-                    //         'incoming_transaction_id' => $gatewayData['transaction_id'] ?? null,
-                    //         'will_write_transaction_id' => isset($updateData['gateway_transaction_id']),
-                    //         'update_data'             => $updateData,
-                    //     ]);
-                    //     // ---- END NEW ----
-
-                    //     $order->update($updateData);
-
-                    //     $this->logAudit(
-                    //         'order_confirm_failed_no_stock',
-                    //         'orders',
-                    //         ['order_reference' => $order->order_reference, 'status' => $oldStatus],
-                    //         ['failures' => $stockFailures, 'gateway' => $gatewayData],
-                    //         null,
-                    //         $this->getClientIp()
-                    //     );
-
-                    //     continue;
-                    // }
-
-                    // No reservation, but stock available → decrement directly
-                    foreach ($order->lines as $line) {
-                        DB::table('products')
-                            ->where('id', $line->product_id)
-                            ->whereRaw('(stock_quantity - reserved_inventory) >= ?', [$line->quantity])
-                            ->update(['stock_quantity' => DB::raw('stock_quantity - ' . $line->quantity)]);
-                    }
-                }
-
-                // =============================================
-                // UPDATE ORDER STATUS
-                // =============================================
-                $updateData = [
-                    'status'          => 'confirmed',
-                    'confirmed_at'    => now(),
-                    'payment_gateway' => $gatewayData['gateway'] ?? $order->payment_gateway,
-                    'amount_paid'     => $order->total_payable,
-                ];
-
-                if ($this->isValidTransactionId($gatewayData['transaction_id'] ?? null)) {
-                    $updateData['gateway_transaction_id'] = $gatewayData['transaction_id'];
-                }
-
-                // ---- NEW: log the confirmed write ----
-                Log::info('confirmOrder: marking confirmed', [
-                    'order_id'                  => $order->id,
-                    'order_reference'           => $order->order_reference,
-                    'incoming_transaction_id'   => $gatewayData['transaction_id'] ?? null,
-                    'incoming_prefix'           => $this->transactionIdPrefix($gatewayData['transaction_id'] ?? null),
-                    'will_write_transaction_id' => isset($updateData['gateway_transaction_id']),
-                    'update_data'               => $updateData,
-                ]);
-                // ---- END NEW ----
-
-                $order->update($updateData);
-
-                // =============================================
-                // COIN REDEMPTION (post-payment — actual Ignite call)
-                // =============================================
-                $pendingRedemption = CoinRedemption::where('order_id', $order->id)
-                    ->where('status', 'pending_payment')
-                    ->first();
-
-                if ($pendingRedemption) {
-                    $this->redeemCoinsOnIgnite($order, $pendingRedemption);
-                }
-
-                // =============================================
-                // COUPON USAGE
-                // =============================================
-                if ($order->coupon_code) {
-                    $coupon = Coupon::where('code', $order->coupon_code)->first();
-                    if ($coupon) {
-                        $existingUsage = CouponUsage::where('order_id', $order->id)->first();
-                        if (!$existingUsage) {
-                            CouponUsage::create([
-                                'coupon_id'       => $coupon->id,
-                                'user_id'         => $order->user_id,
-                                'order_id'        => $order->id,
-                                'discount_amount' => $order->coupon_discount,
-                            ]);
-                            $coupon->increment('used_count');
-                        }
-                    }
-                }
-
-                $lowStockAlerts = [];
-
-                // =============================================
-                // STOCK MOVEMENTS + LOW STOCK CHECK
-                // (stock already decremented by consume())
-                // =============================================
-                foreach ($order->lines as $line) {
-                    $product = Product::find($line->product_id);
-                    if ($product) {
-                        StockMovement::create([
-                            'product_id'               => $line->product_id,
-                            'item_reference_id'        => $line->item_reference_id,
-                            'quantity'                 => -$line->quantity,
-                            'available_quantity_after' => $product->stock_quantity,
-                            'reason'                   => 'Order confirmed: ' . $order->order_reference . ' [' . $line->item_reference_id . ']',
-                            'order_id'                 => $order->id,
-                        ]);
-
-                        if ($product->stock_quantity <= $product->low_stock_threshold) {
-                            $this->sendLowStockNotification($order, $line, 'product');
-                            $alert = [
-                                'product_id'        => $line->product_id,
-                                'item_reference_id' => $line->item_reference_id,
-                                'product_name'      => $product->name,
-                                'stock'             => $product->stock_quantity,
-                                'threshold'         => $product->low_stock_threshold,
-                                'alert_type'        => 'product_low_stock',
-                            ];
-                            $lowStockAlerts[]    = $alert;
-                            $allLowStockAlerts[] = $alert;
-                        }
-                    }
-
-                    $line->update(['delivery_status' => 'confirmed']);
-                }
-
-                // =============================================
-                // AUDIT LOG
-                // =============================================
-                $this->logAudit(
-                    'order_confirm',
-                    'orders',
-                    [
-                        'order_reference' => $order->order_reference,
-                        'status'          => $oldStatus,
-                        'total_amount'    => $order->total_payable,
-                        'user_id'         => $order->user_id ?? Auth::id(),
-                    ],
-                    [
-                        'order_reference'  => $order->order_reference,
-                        'status'           => 'confirmed',
-                        'confirmed_at'     => now()->toDateTimeString(),
-                        'payment_gateway'  => $gatewayData['gateway'] ?? null,
-                        'transaction_id'   => $gatewayData['transaction_id'] ?? null,
-                        'amount_paid'      => $order->total_payable,
-                        'low_stock_alerts' => $lowStockAlerts,
-                        'confirmed_by'     => $this->getAdminId(),
-                    ]
+                /** @var InventoryReservationService $reservationService */
+                $reservationService = app(
+                    InventoryReservationService::class
                 );
 
-                foreach ($lowStockAlerts as $alert) {
-                    $this->logAudit('low_stock_alert', 'inventory', null, $alert, null, $this->getClientIp());
+                $confirmedOrders = [];
+                $newlyConfirmedOrders = [];
+                $allLowStockAlerts = [];
+                $stockFailures = [];
+
+                foreach ($orders as $order) {
+
+                    // =============================================
+                    // PREVENT DUPLICATE CONFIRMATION
+                    // =============================================
+
+                    if (
+                        $order->status === 'confirmed' ||
+                        $order->confirmed_at !== null
+                    ) {
+
+                        Log::info(
+                            'confirmOrder: order already confirmed',
+                            [
+                                'order_id' => $order->id,
+                                'order_reference' => $order->order_reference,
+                                'status' => $order->status,
+                                'confirmed_at' => $order->confirmed_at,
+                            ]
+                        );
+
+                        $confirmedOrders[] = $order;
+
+                        continue;
+                    }
+
+                    // Only pending orders should be confirmed
+                    if ($order->status !== 'pending') {
+                        throw new \RuntimeException(
+                            "Order {$order->order_reference} cannot be confirmed "
+                            . "with status {$order->status}"
+                        );
+                    }
+
+                    $oldStatus = $order->status;
+
+                    Log::info('confirmOrder: processing order', [
+                        'order_id' => $order->id,
+                        'order_reference' => $order->order_reference,
+                        'old_status' => $oldStatus,
+                        'existing_gateway_transaction_id' =>
+                            $order->gateway_transaction_id,
+                        'incoming_transaction_id' =>
+                            $gatewayData['transaction_id'] ?? null,
+                        'incoming_prefix' => $this->transactionIdPrefix(
+                            $gatewayData['transaction_id'] ?? null
+                        ),
+                        'will_write_transaction_id' =>
+                            $this->isValidTransactionId(
+                                $gatewayData['transaction_id'] ?? null
+                            ),
+                    ]);
+
+                    // =============================================
+                    // CONSUME INVENTORY RESERVATIONS
+                    // =============================================
+                    //
+                    // During placeOrder():
+                    // stock_quantity     : 20 -> 19
+                    // reserved_inventory :  0 -> 1
+                    // warehouse quantity : 20 -> 19
+                    //
+                    // During confirmOrder():
+                    // stock_quantity     : 19 -> 19
+                    // reserved_inventory :  1 -> 0
+                    // warehouse quantity : 19 -> 19
+                    //
+                    // DO NOT DEDUCT STOCK AGAIN.
+                    // =============================================
+
+                    $consumed = $reservationService->consume(
+                        $order->id
+                    );
+
+                    if (!$consumed) {
+
+                        Log::error(
+                            'confirmOrder: inventory reservation unavailable',
+                            [
+                                'order_id' => $order->id,
+                                'order_reference' => $order->order_reference,
+                                'reservation_token' =>
+                                    $order->reservation_token,
+                                'reservation_expires_at' =>
+                                    $order->reservation_expires_at,
+                                'gateway' =>
+                                    $gatewayData['gateway'] ?? null,
+                                'transaction_id' =>
+                                    $gatewayData['transaction_id'] ?? null,
+                            ]
+                        );
+
+                        // No fallback stock deduction.
+                        // Expired/released reservations require reconciliation.
+
+                        throw new \RuntimeException(
+                            "Inventory reservation unavailable for order "
+                            . $order->order_reference
+                        );
+                    }
+
+                    Log::info(
+                        'confirmOrder: inventory consumed successfully',
+                        [
+                            'order_id' => $order->id,
+                            'order_reference' => $order->order_reference,
+                            'stock_quantity_deducted' => false,
+                            'warehouse_quantity_deducted' => false,
+                            'reserved_inventory_consumed' => true,
+                        ]
+                    );
+
+                    // =============================================
+                    // UPDATE ORDER STATUS
+                    // =============================================
+
+                    $updateData = [
+                        'status' => 'confirmed',
+                        'confirmed_at' => now(),
+                        'payment_gateway' =>
+                            $gatewayData['gateway']
+                            ?? $order->payment_gateway,
+                        'amount_paid' => $order->total_payable,
+                    ];
+
+                    if ($this->isValidTransactionId(
+                        $gatewayData['transaction_id'] ?? null
+                    )) {
+                        $updateData['gateway_transaction_id'] =
+                            $gatewayData['transaction_id'];
+                    }
+
+                    Log::info('confirmOrder: marking confirmed', [
+                        'order_id' => $order->id,
+                        'order_reference' => $order->order_reference,
+                        'incoming_transaction_id' =>
+                            $gatewayData['transaction_id'] ?? null,
+                        'incoming_prefix' => $this->transactionIdPrefix(
+                            $gatewayData['transaction_id'] ?? null
+                        ),
+                        'will_write_transaction_id' =>
+                            isset($updateData['gateway_transaction_id']),
+                        'update_data' => $updateData,
+                    ]);
+
+                    $order->update($updateData);
+
+                    // =============================================
+                    // COIN REDEMPTION
+                    // =============================================
+
+                    $pendingRedemption = CoinRedemption::where(
+                        'order_id',
+                        $order->id
+                    )
+                        ->where('status', 'pending_payment')
+                        ->first();
+
+                    if ($pendingRedemption) {
+                        $this->redeemCoinsOnIgnite(
+                            $order,
+                            $pendingRedemption
+                        );
+                    }
+
+                    // =============================================
+                    // COUPON USAGE
+                    // =============================================
+
+                    if ($order->coupon_code) {
+
+                        $coupon = Coupon::where(
+                            'code',
+                            $order->coupon_code
+                        )->first();
+
+                        if ($coupon) {
+
+                            $existingUsage = CouponUsage::where(
+                                'order_id',
+                                $order->id
+                            )->first();
+
+                            if (!$existingUsage) {
+
+                                CouponUsage::create([
+                                    'coupon_id' => $coupon->id,
+                                    'user_id' => $order->user_id,
+                                    'order_id' => $order->id,
+                                    'discount_amount' =>
+                                        $order->coupon_discount,
+                                ]);
+
+                                $coupon->increment('used_count');
+                            }
+                        }
+                    }
+
+                    $lowStockAlerts = [];
+
+                    // =============================================
+                    // STOCK MOVEMENTS + LOW STOCK CHECK
+                    // =============================================
+                    //
+                    // StockMovement is an audit record only.
+                    // No product or warehouse deduction here.
+                    // =============================================
+
+                    foreach ($order->lines as $line) {
+
+                        $product = Product::find(
+                            $line->product_id
+                        );
+
+                        if ($product) {
+
+                            // Prevent duplicate stock movement records
+                            $existingMovement = StockMovement::where(
+                                'order_id',
+                                $order->id
+                            )
+                                ->where(
+                                    'item_reference_id',
+                                    $line->item_reference_id
+                                )
+                                ->where(
+                                    'reason',
+                                    'Order confirmed: '
+                                    . $order->order_reference
+                                    . ' ['
+                                    . $line->item_reference_id
+                                    . ']'
+                                )
+                                ->first();
+
+                            if (!$existingMovement) {
+
+                                StockMovement::create([
+                                    'product_id' => $line->product_id,
+                                    'item_reference_id' =>
+                                        $line->item_reference_id,
+                                    'quantity' => -(int) $line->quantity,
+
+                                    // Stock is already deducted
+                                    // during reservation.
+                                    'available_quantity_after' =>
+                                        $product->stock_quantity,
+
+                                    'reason' =>
+                                        'Order confirmed: '
+                                        . $order->order_reference
+                                        . ' ['
+                                        . $line->item_reference_id
+                                        . ']',
+
+                                    'order_id' => $order->id,
+                                ]);
+                            }
+
+                            // Low stock notification
+                            if (
+                                $product->stock_quantity
+                                <= $product->low_stock_threshold
+                            ) {
+
+                                $this->sendLowStockNotification(
+                                    $order,
+                                    $line,
+                                    'product'
+                                );
+
+                                $alert = [
+                                    'product_id' => $line->product_id,
+                                    'item_reference_id' =>
+                                        $line->item_reference_id,
+                                    'product_name' => $product->name,
+                                    'stock' => $product->stock_quantity,
+                                    'threshold' =>
+                                        $product->low_stock_threshold,
+                                    'alert_type' => 'product_low_stock',
+                                ];
+
+                                $lowStockAlerts[] = $alert;
+                                $allLowStockAlerts[] = $alert;
+                            }
+                        }
+
+                        // Update order line delivery status
+                        $line->update([
+                            'delivery_status' => 'confirmed',
+                        ]);
+                    }
+
+                    // =============================================
+                    // AUDIT LOG
+                    // =============================================
+
+                    $this->logAudit(
+                        'order_confirm',
+                        'orders',
+                        [
+                            'order_reference' =>
+                                $order->order_reference,
+                            'status' => $oldStatus,
+                            'total_amount' =>
+                                $order->total_payable,
+                            'user_id' =>
+                                $order->user_id ?? Auth::id(),
+                        ],
+                        [
+                            'order_reference' =>
+                                $order->order_reference,
+                            'status' => 'confirmed',
+                            'confirmed_at' =>
+                                now()->toDateTimeString(),
+                            'payment_gateway' =>
+                                $gatewayData['gateway'] ?? null,
+                            'transaction_id' =>
+                                $gatewayData['transaction_id'] ?? null,
+                            'amount_paid' =>
+                                $order->total_payable,
+                            'low_stock_alerts' => $lowStockAlerts,
+                            'confirmed_by' => $this->getAdminId(),
+                        ]
+                    );
+
+                    foreach ($lowStockAlerts as $alert) {
+
+                        $this->logAudit(
+                            'low_stock_alert',
+                            'inventory',
+                            null,
+                            $alert,
+                            null,
+                            $this->getClientIp()
+                        );
+                    }
+
+                    // =============================================
+                    // COMMISSION PAYLOAD
+                    // =============================================
+
+                    $payload = $this->buildCommissionPayload(
+                        $order
+                    );
+
+                    // Prevent duplicate commission events
+                    $commissionEvent = CommissionApiEvent::where(
+                        'order_id',
+                        $order->id
+                    )
+                        ->where('event_type', 'order_post')
+                        ->first();
+
+                    if (!$commissionEvent) {
+
+                        CommissionApiEvent::create([
+                            'event_type' => 'order_post',
+                            'order_id' => $order->id,
+                            'payload' => $payload,
+                            'status' => 'pending',
+                            'retry_count' => 0,
+                            'max_retries' => 5,
+                            'last_attempt' => null,
+                            'error_message' => null,
+                            'response_data' => null,
+                        ]);
+                    }
+
+                    // =============================================
+                    // IGNITE ORDER POSTING
+                    // =============================================
+
+                    $orderIdForIgnite = $order->id;
+
+                    DB::afterCommit(function () use (
+                        $orderIdForIgnite
+                    ) {
+
+                        \App\Jobs\PostOrderToIgniteJob::dispatch(
+                            $orderIdForIgnite
+                        );
+                    });
+
+                    // =============================================
+                    // SEND CONFIRMATION SMS
+                    // =============================================
+
+                    $phone = $order->user?->phone;
+
+                    if ($phone) {
+
+                        $customerName =
+                            $order->user?->full_name
+                            ?? $order->user?->name
+                            ?? 'Customer';
+
+                        $message =
+                            "Hi {$customerName}! Your order "
+                            . "{$order->order_reference} "
+                            . "has been confirmed. Total: "
+                            . number_format(
+                                (float) $order->total_payable,
+                                2
+                            )
+                            . ". Thank you for your purchase!";
+
+                        DB::afterCommit(function () use (
+                            $phone,
+                            $message,
+                            $order
+                        ) {
+
+                            try {
+
+                                app(TwilioSmsService::class)->send(
+                                    $phone,
+                                    $message
+                                );
+
+                            } catch (\Throwable $e) {
+
+                                Log::error(
+                                    'Order confirmation SMS failed',
+                                    [
+                                        'order_reference' =>
+                                            $order->order_reference,
+                                        'error' => $e->getMessage(),
+                                    ]
+                                );
+                            }
+                        });
+                    }
+
+                    // =============================================
+                    // ORDER CONFIRMATION NOTIFICATION
+                    // =============================================
+
+                    DB::afterCommit(function () use (
+                        $order,
+                        $gatewayData
+                    ) {
+
+                        try {
+
+                            $this->sendOrderConfirmationNotification(
+                                $order,
+                                $gatewayData
+                            );
+
+                        } catch (\Throwable $e) {
+
+                            Log::error(
+                                'Order confirmation notification failed',
+                                [
+                                    'order_id' => $order->id,
+                                    'order_reference' =>
+                                        $order->order_reference,
+                                    'error' => $e->getMessage(),
+                                ]
+                            );
+                        }
+                    });
+
+                    // =============================================
+                    // INDIA POST NOTIFICATION
+                    // =============================================
+
+                    if (
+                        config(
+                            'services.indiapost_node.enabled',
+                            false
+                        )
+                    ) {
+
+                        $orderIdForIndiaPost = (int) $order->id;
+
+                        DB::afterCommit(function () use (
+                            $orderIdForIndiaPost
+                        ) {
+
+                            \App\Jobs\NotifyIndiaPostOrderConfirmed::dispatch(
+                                $orderIdForIndiaPost
+                            )
+                                ->onConnection('database')
+                                ->onQueue('indiapost');
+                        });
+                    }
+
+                    // =============================================
+                    // STORE CONFIRMED ORDER
+                    // =============================================
+
+                    $confirmedOrders[] = $order;
+                    $newlyConfirmedOrders[] = $order;
+
+                    Log::info('confirmOrder: completed successfully', [
+                        'order_id' => $order->id,
+                        'order_reference' => $order->order_reference,
+                        'status' => 'confirmed',
+                    ]);
                 }
 
                 // =============================================
-                // COMMISSION + SMS + NOTIFICATIONS
+                // DELETE CART
+                // Only for newly confirmed orders
                 // =============================================
-                $payload = $this->buildCommissionPayload($order);
 
-                $phone = $order->user?->phone;
-                if ($phone) {
-                    $message = "Hi {$order->user->name}! Your order {$order->order_reference} "
-                        . "has been confirmed. Total: " . number_format((float) $order->total_payable, 2)
-                        . ". Thank you for your purchase!";
-                    try {
-                        app(TwilioSmsService::class)->send($phone, $message);
-                    } catch (\Throwable $e) {
-                        Log::error('Order confirmation SMS failed', [
-                            'order_reference' => $order->order_reference,
-                            'error'           => $e->getMessage(),
-                        ]);
+                $cartUserIds = collect($newlyConfirmedOrders)
+                    ->filter(
+                        fn ($order) =>
+                            $order->checkout_type !== 'buy_now'
+                    )
+                    ->pluck('user_id')
+                    ->unique()
+                    ->values();
+
+                foreach ($cartUserIds as $cartUserId) {
+
+                    $cart = Cart::where(
+                        'user_id',
+                        $cartUserId
+                    )->first();
+
+                    if ($cart) {
+                        $cart->items()->delete();
+                        $cart->delete();
                     }
                 }
 
-                CommissionApiEvent::create([
-                    'event_type'    => 'order_post',
-                    'order_id'      => $order->id,
-                    'payload'       => $payload,
-                    'status'        => 'pending',
-                    'retry_count'   => 0,
-                    'max_retries'   => 5,
-                    'last_attempt'  => null,
-                    'error_message' => null,
-                    'response_data' => null,
-                ]);
+                // =============================================
+                // PROFORMA INVOICE
+                // Only for newly confirmed orders
+                // =============================================
 
-                $orderIdForIgnite = $order->id;
-                DB::afterCommit(function () use ($orderIdForIgnite) {
-                    \App\Jobs\PostOrderToIgniteJob::dispatch($orderIdForIgnite);
-                });
+                foreach (
+                    $newlyConfirmedOrders as $confirmedOrder
+                ) {
 
-                $this->sendOrderConfirmationNotification($order, $gatewayData);
+                    if (
+                        $confirmedOrder->user?->account_type
+                        === 'distributor'
+                    ) {
 
-                $confirmedOrders[] = $order;
-            }
-
-            // Notify India Post Node.js when payment/order is confirmed
-            if (config('services.indiapost_node.enabled', false)) {
-                $orderIdForIndiaPost = (int) $order->id;
-
-                DB::afterCommit(function () use ($orderIdForIndiaPost) {
-                    \App\Jobs\NotifyIndiaPostOrderConfirmed::dispatch(
-                        $orderIdForIndiaPost
-                    )
-                        ->onConnection('database')
-                        ->onQueue('indiapost');
-                });
-            }
-
-            // =============================================
-            // DELETE CART
-            // =============================================
-            $firstOrder = $confirmedOrders[0] ?? null;
-            if ($firstOrder && $firstOrder->checkout_type !== 'buy_now') {
-                $cart = Cart::where('user_id', $firstOrder->user_id)->first();
-                if ($cart) {
-                    $cart->items()->delete();
-                    $cart->delete();
+                        $this->proformaInvoiceService
+                            ->generateForOrder($confirmedOrder);
+                    }
                 }
-            }
 
-            // =============================================
-            // PROFORMA INVOICE
-            // =============================================
-            foreach ($confirmedOrders as $confirmedOrder) {
-                if ($confirmedOrder->user?->account_type === 'distributor') {
-                    $this->proformaInvoiceService->generateForOrder($confirmedOrder);
-                }
-            }
+                // =============================================
+                // FINAL RESPONSE
+                // =============================================
 
-            return [
-                'success'          => true,
-                'order_ids'        => array_map(fn($o) => $o->id, $confirmedOrders),
-                'order_references' => array_map(fn($o) => $o->order_reference, $confirmedOrders),
-                'total_orders'     => count($confirmedOrders),
-                'total_amount'     => round(collect($confirmedOrders)->sum('total_payable'), 2),
-                'status'           => 'confirmed',
-                'low_stock_alerts' => $allLowStockAlerts,
-                'invoice_number'   => null,
-                'stock_failures'   => $stockFailures,
-            ];
-        });
-    }
+                return [
+                    'success' => true,
+
+                    'message' => empty($newlyConfirmedOrders)
+                        ? 'Orders already confirmed'
+                        : 'Orders confirmed successfully',
+
+                    'order_ids' => array_map(
+                        fn ($order) => $order->id,
+                        $confirmedOrders
+                    ),
+
+                    'order_references' => array_map(
+                        fn ($order) => $order->order_reference,
+                        $confirmedOrders
+                    ),
+
+                    'total_orders' => count($confirmedOrders),
+
+                    'newly_confirmed_orders' =>
+                        count($newlyConfirmedOrders),
+
+                    'already_confirmed_orders' =>
+                        count($confirmedOrders)
+                        - count($newlyConfirmedOrders),
+
+                    'total_amount' => round(
+                        collect($confirmedOrders)
+                            ->sum('total_payable'),
+                        2
+                    ),
+
+                    'status' => 'confirmed',
+
+                    'low_stock_alerts' => $allLowStockAlerts,
+
+                    'invoice_number' => null,
+
+                    'stock_failures' => $stockFailures,
+                ];
+            });
+        }
 
     /**
      * Validate that a gateway transaction id is a real payment id.
