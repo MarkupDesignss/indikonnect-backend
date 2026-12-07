@@ -6739,7 +6739,6 @@ class CheckoutService_copy
     //             );
 
     //             $fail(
-    //                 "CV must be greater than zero for Extra TC "
     //                     . ($extraTcIndex + 1) . "."
     //             );
     //         }
@@ -7494,10 +7493,9 @@ class CheckoutService_copy
         foreach ($extraTcTargets as $target) {
             $allocatedCv = (float) ($selectedMap[$target] ?? 0);
 
-            if ($allocatedCv <= 0) {
-                $extraTcIndex = (int) str_replace('extra_tc:', '', $target);
-                $fail("CV must be greater than zero for Extra TC " . ($extraTcIndex + 1) . ".");
-            }
+            // if ($allocatedCv <= 0) {
+            //     $extraTcIndex = (int) str_replace('extra_tc:', '', $target);
+            // }
 
             $selectedExtraCv += $allocatedCv;
         }

@@ -10821,7 +10821,6 @@ class CheckoutService
     //             );
 
     //             $fail(
-    //                 "CV must be greater than zero for Extra TC "
     //                     . ($extraTcIndex + 1) . "."
     //             );
     //         }
@@ -11578,7 +11577,6 @@ class CheckoutService
 
         //     if ($allocatedCv <= 0) {
         //         $extraTcIndex = (int) str_replace('extra_tc:', '', $target);
-        //         $fail("CV must be greater than zero for Extra TC " . ($extraTcIndex + 1) . ".");
         //     }
 
         //     $selectedExtraCv += $allocatedCv;
