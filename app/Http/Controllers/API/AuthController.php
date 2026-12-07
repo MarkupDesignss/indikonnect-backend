@@ -2887,9 +2887,10 @@ class AuthController extends Controller
         */
 
             try {
-                $response = $this->ignite->validateSponsor(
-                    $sponsorValidationId
-                );
+                $response = $this->ignite->validateSponsor($sponsorValidationId);
+                if (in_array($response['code'] ?? null, [3001, 2001], true)) {
+                    $response = $this->ignite->validateSponsor($sponsorId);
+                }
             } catch (\Exception $e) {
                 Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
                     'user_id' => $user->id,
@@ -2972,11 +2973,7 @@ class AuthController extends Controller
                         ], 422);
                     }
                 } catch (\Illuminate\Validation\ValidationException $e) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => $e->getMessage(),
-                        'errors' => $e->errors(),
-                    ], 422);
+                    return $this->placementErrorResponse($e);
                 }
             }
 
@@ -5240,11 +5237,7 @@ class AuthController extends Controller
                             $user->preferred_placement_ba_id
                         );
                     } catch (\Illuminate\Validation\ValidationException $e) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => $e->getMessage(),
-                            'errors' => $e->errors(),
-                        ], 422);
+                        return $this->placementErrorResponse($e);
                     }
 
                     $selectedTc = collect($options['tracking_centres'])
@@ -6218,11 +6211,13 @@ class AuthController extends Controller
             ->value('value');
     }
 
+
     // public function profile()
     // {
     //     try {
 
-    //         $user = Auth::user();
+    //         //$user = Auth::user();
+    //         $user = auth('sanctum')->user();
 
     //         if (!$user) {
     //             return response()->json([
@@ -6254,6 +6249,12 @@ class AuthController extends Controller
     //             ->where('status', 'pending')
     //             ->latest('id')
     //             ->first();
+
+    //         // Get user beneficiaries
+    //         $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //             ->orderBy('created_at', 'desc')
+    //             ->get();
 
     //         // Auto-heal legacy email request (reason me email pada ho)
     //         if (
@@ -6367,7 +6368,7 @@ class AuthController extends Controller
     //             'user'    => $userArray,
     //             'extra'   => $extra,
     //             'can_buy' => $canBuy,
-
+    //             'beneficiaries' => $beneficiaries,
     //             // Correction rejection information
     //             'buyback_activate'          => $buybackActivate,
     //             'correction_rejection_days' => $rejectionDays,
@@ -6403,6 +6404,9 @@ class AuthController extends Controller
                     'message' => 'Unauthorized',
                 ], 401);
             }
+
+            // NEW: decide whether to show distributor price
+            $showDistributorPrice = $this->shouldShowDistributorPrice($user->id);
 
             // Load user relationships
             $user->load([
@@ -6517,8 +6521,18 @@ class AuthController extends Controller
             $extra = [];
 
             if ($user->account_type === 'distributor') {
-                $extra['distributor_link'] =
-                    'https://www.markupdesigns.net/indikonnect/distributor/'
+
+                // Base URL from env (fallback to old hardcoded value if env missing)
+                $distributorFrontendUrl = rtrim(
+                    config('app.distributor_frontend_url', env(
+                        'DISTRIBUTOR_FRONTEND_URL',
+                        ''
+                    )),
+                    '/'
+                );
+
+                $extra['distributor_link'] = $distributorFrontendUrl
+                    . '/'
                     . $user->distributor_id;
             }
 
@@ -6555,6 +6569,9 @@ class AuthController extends Controller
                     : null,
                 'can_resubmit_correction'   => $canResubmit,
 
+                // NEW
+                'show_distributor_price'    => $showDistributorPrice,
+
             ], 200);
         } catch (\Exception $e) {
 
@@ -6568,6 +6585,30 @@ class AuthController extends Controller
                 'message' => $e->getMessage(),
             ], 500);
         }
+    }
+    /**
+     * show_distributor_price = true ONLY if user has at least one order where:
+     *   - order.status NOT IN ('pending', 'payment_failed', 'cancelled', 'refunded')
+     *   - AND that order line's product has commission_value NOT IN (0, null, "", "0", "0.00")
+     */
+    protected function shouldShowDistributorPrice(?int $userId): bool
+    {
+        if (!$userId) {
+            return false;
+        }
+
+        return \DB::table('order_lines')
+            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+            ->join('products', 'products.id', '=', 'order_lines.product_id')
+            ->where('orders.user_id', $userId)
+            ->whereNull('orders.deleted_at')
+            ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+            ->whereNotNull('products.commission_value')
+            ->where('products.commission_value', '!=', '')
+            ->where('products.commission_value', '!=', 0)
+            ->where('products.commission_value', '!=', '0')
+            ->where('products.commission_value', '!=', '0.00')
+            ->exists();
     }
 
 
@@ -7418,12 +7459,80 @@ class AuthController extends Controller
         return response()->json($response);
     }
 
+    /**
+     * Verify the sponsor independently of placement selection.
+     */
+    public function verifySponsor(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'phone' => 'required|string|min:10|max:15',
+            'sponsor_id' => 'required|string|max:50',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        try {
+            $sponsorId = $this->placementMainBaId($request->sponsor_id);
+            $baseBaId = preg_replace('/-001$/', '', $sponsorId);
+
+            if ($baseBaId === '') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid sponsor ID.',
+                ], 422);
+            }
+
+            $response = $this->ignite->validateSponsor($baseBaId);
+            if (in_array($response['code'] ?? null, [3001, 2001], true)) {
+                $response = $this->ignite->validateSponsor($sponsorId);
+            }
+
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                return response()->json([
+                    'status' => false,
+                    'message' => $response['msg']
+                        ?? $response['message']
+                        ?? 'Invalid sponsor ID.',
+                    'code' => $response['code'] ?? null,
+                ], 422);
+            }
+
+            $data = $response['data'] ?? [];
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Sponsor verified successfully.',
+                'data' => [
+                    'sponsor_id' => $sponsorId,
+                    'ba_id' => $data['ba_id'] ?? $sponsorId,
+                    'member_id' => $data['member_id'] ?? null,
+                    'fullname_masked' => $data['fullname_masked'] ?? null,
+                ],
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('[Verify Sponsor] ' . $e->getMessage());
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to verify sponsor right now.',
+            ], 503);
+        }
+    }
+
     public function verifyPlacementDistributor(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'phone' => 'required|string|min:10|max:15',
             'sponsor_id' => 'required|string|max:50',
-            'preferred_placement_ba_id' => 'nullable|string|max:50',
+            'preferred_placement_ba_id' => 'required|string|max:50',
         ]);
 
         if ($validator->fails()) {
@@ -7439,7 +7548,7 @@ class AuthController extends Controller
             );
 
             $preferredId = $this->placementMainBaId(
-                $request->preferred_placement_ba_id ?: $sponsorId
+                $request->preferred_placement_ba_id
             );
 
             $data = $this->getRegistrationPlacementOptions(
@@ -7461,17 +7570,14 @@ class AuthController extends Controller
                 'data' => $data,
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage(),
-                'errors' => $e->errors(),
-            ], 422);
+            return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
             Log::error('[Verify Placement] ' . $e->getMessage());
 
             return response()->json([
                 'status' => false,
                 'message' => 'Unable to verify placement right now.',
+                'retryable' => true,
             ], 503);
         }
     }
@@ -7752,200 +7858,414 @@ class AuthController extends Controller
     // }
 
 
-    private function getRegistrationPlacementOptions(
-        string $sponsorId,
-        string $preferredId
-    ): array {
+    /**
+     * Read-only placement discovery. A successful read is not a reservation.
+     * Never infer a negative result from an unreadable or truncated branch.
+     */
+    private function placementProblem(string $field, string $message, int $status = 422): never
+    {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            $field => $message,
+        ])->status($status);
+    }
 
-        // Normalize both IDs for internal placement.
+    private function placementErrorResponse(\Illuminate\Validation\ValidationException $e): JsonResponse
+    {
+        return response()->json([
+            'status' => false,
+            'message' => $e->getMessage(),
+            'errors' => $e->errors(),
+            'retryable' => $e->status === 503,
+        ], $e->status);
+    }
+
+    private function placementNodeId(mixed $value): ?int
+    {
+        if ((!is_int($value) && !is_string($value)) ||
+            !ctype_digit((string) $value) || (int) $value <= 0
+        ) {
+            return null;
+        }
+        return (int) $value;
+    }
+
+    private function placementExactBaId(string $baId): string
+    {
+        $baId = strtoupper(trim($baId));
+        return preg_match('/-\d{3,}$/', $baId) ? $baId : $baId . '-001';
+    }
+
+    /** Preserve the existing base-ID compatibility, without treating API errors as not found. */
+    private function placementLookup(string $baId, callable $read, bool $sponsor = false): ?array
+    {
+        $baId = $this->placementExactBaId($baId);
+        $ids = [$baId];
+        if (str_ends_with($baId, '-001')) {
+            $base = substr($baId, 0, -4);
+            $ids = $sponsor ? [$base, $baId] : [$baId, $base];
+        }
+        $notFound = false;
+        foreach ($ids as $id) {
+            $response = $read($sponsor ? 'validateSponsor' : 'memberDetails', $id);
+            $code = $response['code'] ?? null;
+            if ($code === 0) {
+                $data = $response['data'] ?? null;
+                if (
+                    !is_array($data) || !$this->placementNodeId($data['member_id'] ?? null) ||
+                    !is_string($data['ba_id'] ?? null) ||
+                    $this->placementExactBaId($data['ba_id']) !== $baId
+                ) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent member identity.', 503);
+                }
+                return $data;
+            }
+            if ($code === 3001) {
+                $notFound = true;
+                continue;
+            }
+            if ($code === 2001) {
+                continue; // Try the other documented/legacy BA ID format.
+            }
+            $this->placementProblem('preferred_placement_ba_id', 'Ignite could not complete member verification.', 503);
+        }
+        if (!$notFound) {
+            $this->placementProblem('preferred_placement_ba_id', 'Ignite did not accept the BA ID format.', 409);
+        }
+        return null;
+    }
+
+    /** Walk upwards first; collect IDs that can bridge hidden cross-partner parents. */
+    private function placementAncestorProof(array $target, int $sponsorMemberId, callable $read): array
+    {
+        $ancestors = [];
+        $node = $target;
+        // A deep binary chain may contain multiple tracking centres per account.
+        // Prefer direct ancestry over a broad tree scan, while keeping a safety cap.
+        for ($hop = 0; $hop < 100; $hop++) {
+            $id = $this->placementNodeId($node['member_id'] ?? null);
+            if (!$id || isset($ancestors[$id])) {
+                return ['state' => null, 'ancestors' => $ancestors];
+            }
+            $ancestors[$id] = true;
+            if ($id === $sponsorMemberId) {
+                return ['state' => true, 'ancestors' => $ancestors];
+            }
+            if (!array_key_exists('binary_parent_id', $node)) {
+                break;
+            }
+            if ($node['binary_parent_id'] === null) {
+                return ['state' => false, 'ancestors' => $ancestors];
+            }
+            $parentId = $this->placementNodeId($node['binary_parent_id']);
+            if (!$parentId) {
+                break;
+            }
+            if ($parentId === $sponsorMemberId) {
+                return ['state' => true, 'ancestors' => $ancestors];
+            }
+            if (isset($ancestors[$parentId])) {
+                break;
+            }
+            $parentBa = $node['binary_parent_ba_id'] ?? null;
+            if (!is_string($parentBa) || trim($parentBa) === '') {
+                $ancestors[$parentId] = true;
+                break;
+            }
+            $parent = $this->placementLookup($parentBa, $read);
+            if (!$parent || $this->placementNodeId($parent['member_id']) !== $parentId) {
+                $ancestors[$parentId] = true;
+                break;
+            }
+            $node = $parent;
+        }
+        return ['state' => null, 'ancestors' => $ancestors];
+    }
+
+    /** Fetch a tree page and check the returned root matches the requested member. */
+    private function placementTreePage(string $baId, int $rootId, int $depth, callable $read): ?array
+    {
+        $ids = [$this->placementExactBaId($baId)];
+        if (str_ends_with($ids[0], '-001')) {
+            $ids[] = substr($ids[0], 0, -4);
+        }
+        foreach ($ids as $id) {
+            $res = $read('binaryTree', $id, $depth);
+            if (in_array($res['code'] ?? null, [3001, 2001], true)) {
+                continue;
+            }
+            if (($res['code'] ?? null) !== 0) {
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite could not read the binary network.', 503);
+            }
+            $rows = $res['data']['rows'] ?? null;
+            if (
+                !is_array($rows) || !$rows || !is_array($rows[0] ?? null) ||
+                $this->placementNodeId($rows[0]['member_id'] ?? null) !== $rootId ||
+                (int) ($rows[0]['level'] ?? -1) !== 0
+            ) {
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree root.', 503);
+            }
+            return $rows;
+        }
+        return null;
+    }
+
+    /** Search accessible branches, five levels per page. Unknown != outside network. */
+    private function placementNetworkProof(string $sponsorId, int $sponsorMemberId, array $ancestors, callable $read): array
+    {
+        $queue = [[$sponsorId, $sponsorMemberId]];
+        $visited = [];
+        $known = [];
+        $incomplete = false;
+        for ($index = 0; $index < count($queue); $index++) {
+            [$ba, $root] = $queue[$index];
+            if (isset($visited[$root])) {
+                continue;
+            }
+            $visited[$root] = true;
+            $rows = $this->placementTreePage($ba, $root, 5, $read);
+            if ($rows === null) {
+                $incomplete = true;
+                continue;
+            }
+            $page = [];
+            $children = [];
+            $match = false;
+            foreach ($rows as $row) {
+                $id = $this->placementNodeId($row['member_id'] ?? null);
+                $level = $row['level'] ?? null;
+                if (!$id || !is_numeric($level) || (int) $level < 0 || (int) $level > 5 || isset($page[$id])) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree page.', 503);
+                }
+                $page[$id] = $row;
+                $known[$id] = $row;
+                if (isset($ancestors[$id])) {
+                    $match = true;
+                }
+                foreach (['left', 'right'] as $direction) {
+                    $far = $this->placementNodeId($row['far_' . $direction . '_id'] ?? null);
+                    if ($far && isset($ancestors[$far])) {
+                        $match = true;
+                    }
+                }
+            }
+            foreach ($page as $id => $row) {
+                if ($id === $root) {
+                    continue;
+                }
+                $parent = $this->placementNodeId($row['binary_parent_id'] ?? null);
+                $side = (int) ($row['binary_side'] ?? 0);
+                if (
+                    !$parent || !isset($page[$parent]) || !in_array($side, [1, 2], true) ||
+                    (int) $page[$parent]['level'] + 1 !== (int) $row['level'] || isset($children[$parent][$side])
+                ) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned inconsistent binary links.', 503);
+                }
+                $children[$parent][$side] = $id;
+            }
+            if ($match) {
+                return ['state' => true, 'rows' => $known];
+            }
+            foreach ($page as $id => $row) {
+                // Only a boundary with no descendants is safely complete.
+                $hasUnread = false;
+                foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
+                    $key = 'far_' . $direction . '_id';
+                    if (
+                        !array_key_exists($key, $row) ||
+                        ($row[$key] !== null && !isset($children[$id][$side]))
+                    ) {
+                        $hasUnread = true;
+                    }
+                }
+                if (!$hasUnread) {
+                    continue;
+                }
+                $nodeBa = $row['ba_id'] ?? null;
+                if ($id === $root || (int) $row['level'] < 5 || !is_string($nodeBa) || trim($nodeBa) === '') {
+                    $incomplete = true;
+                    continue;
+                }
+                $queue[] = [$nodeBa, $id];
+            }
+        }
+        return ['state' => $incomplete ? null : false, 'rows' => $known];
+    }
+
+    private function getRegistrationPlacementOptions(string $sponsorId, string $preferredId): array
+    {
         $sponsorId = $this->placementMainBaId($sponsorId);
         $preferredId = $this->placementMainBaId($preferredId);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Validate Sponsor Without TC Suffix
-        |--------------------------------------------------------------------------
-        */
-
-        $sponsorValidationId = preg_replace(
-            '/-001$/',
-            '',
-            $sponsorId
-        );
-
-        $sponsorResponse = $this->ignite->validateSponsor(
-            $sponsorValidationId
-        );
-
-        if (
-            (string) ($sponsorResponse['code'] ?? '') !==
-            (string) ResultCode::OK->value
-        ) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'sponsor_id' => 'Unable to validate sponsor ID.',
-            ]);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Verify Preferred Distributor
-        |--------------------------------------------------------------------------
-        */
-
-        $preferredResponse = $this->getPlacementMemberDetails(
-            $preferredId
-        );
-
-        if (
-            (string) ($preferredResponse['code'] ?? '') !==
-            (string) ResultCode::OK->value
-            || empty($preferredResponse['data']['member_id'])
-        ) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'preferred_placement_ba_id' =>
-                'Unable to verify preferred distributor.',
-            ]);
-        }
-
-        $preferredMember = $preferredResponse['data'] ?? [];
-
-        /*
-        |--------------------------------------------------------------------------
-        | Verify Preferred Distributor Within Sponsor Network
-        |--------------------------------------------------------------------------
-        */
-
-        if ($preferredId !== $sponsorId) {
-
-            $treeResponse = $this->ignite->binaryTree(
-                $sponsorId,
-                5
-            );
-
-            if (
-                (string) ($treeResponse['code'] ?? '') !==
-                (string) ResultCode::OK->value
-            ) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'sponsor_id' =>
-                    'Unable to verify sponsor network.',
-                ]);
+        $calls = 0;
+        $start = microtime(true);
+        $memo = [];
+        $read = function (string $method, string $baId, ?int $depth = null) use (&$calls, &$memo, $start): array {
+            $key = $method . '|' . $baId . '|' . ($depth ?? '');
+            if (isset($memo[$key])) {
+                return $memo[$key];
             }
-
-            $isEligible = collect(
-                $treeResponse['data']['rows'] ?? []
-            )->contains(function ($row) use ($preferredMember) {
-
-                return !empty($preferredMember['member_id'])
-                    && (int) ($row['member_id'] ?? 0)
-                    === (int) $preferredMember['member_id'];
-            });
-
-            if (!$isEligible) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'preferred_placement_ba_id' =>
-                    'Distributor could not be verified within the sponsor network.',
+            // Check the budget before starting each upstream call. An in-flight
+            // Ignite request can still run until the SDK's own timeout.
+            if ($calls >= 160 || microtime(true) - $start >= 45) {
+                Log::warning('[Placement] Network search budget exhausted', [
+                    'calls' => $calls,
+                    'elapsed_seconds' => round(microtime(true) - $start, 2),
+                    'next_method' => $method,
                 ]);
+                $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Membership is not confirmed. Contact support to verify this placement.', 409);
             }
+            $calls++;
+            try {
+                return $memo[$key] = $depth === null
+                    ? $this->ignite->{$method}($baId)
+                    : $this->ignite->{$method}($baId, $depth);
+            } catch (\Throwable $e) {
+                Log::warning('[Placement] Ignite read failed', ['method' => $method]);
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite is temporarily unavailable. Please retry placement verification.', 503);
+            }
+        };
+
+        $sponsor = $this->placementLookup($sponsorId, $read, true);
+        if (!$sponsor) {
+            $this->placementProblem('sponsor_id', 'Invalid sponsor ID.');
+        }
+        $sponsorMemberId = (int) $sponsor['member_id'];
+        $preferred = $this->placementLookup($preferredId, $read);
+        // validateSponsor identifies outside-partner main accounts without granting tree access.
+        $identity = $preferred ?? ($preferredId === $sponsorId ? $sponsor : $this->placementLookup($preferredId, $read, true));
+        if (!$identity) {
+            $this->placementProblem('preferred_placement_ba_id', 'Preferred distributor could not be identified.');
+        }
+        $targetId = (int) $identity['member_id'];
+        $proof = $targetId === $sponsorMemberId
+            ? ['state' => true, 'ancestors' => [$targetId => true]]
+            : ($preferred ? $this->placementAncestorProof($preferred, $sponsorMemberId, $read) : ['state' => null, 'ancestors' => [$targetId => true]]);
+        $known = [];
+        if ($proof['state'] === null) {
+            $search = $this->placementNetworkProof($sponsorId, $sponsorMemberId, $proof['ancestors'], $read);
+            $proof['state'] = $search['state'];
+            $known = $search['rows'];
+        }
+        if ($proof['state'] === false) {
+            $this->placementProblem('preferred_placement_ba_id', 'Distributor is not within the sponsor binary network.');
+        }
+        if ($proof['state'] !== true) {
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership cannot be determined with the available Ignite access. Contact support.', 409);
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Get Available Tracking Centres
-        |--------------------------------------------------------------------------
-        */
-
-        $baseBaId = preg_replace('/-001$/', '', $preferredId);
+        // Discover TCs 001/002/003. The root's immediate children are 002/003,
+        // including external rows whose BA IDs are hidden by Ignite.
+        $tcRows = [];
+        $main = $preferred ?? ($known[$targetId] ?? null);
+        if ($main) {
+            $tcRows['001'] = $main;
+        }
+        $base = substr($preferredId, 0, -4);
+        $page = $preferred ? $this->placementTreePage($preferredId, $targetId, 1, $read) : null;
+        foreach (array_merge(array_values($known), $page ?? []) as $row) {
+            $id = $this->placementNodeId($row['member_id'] ?? null);
+            if ($id === $targetId) {
+                $tcRows['001'] = $row;
+            }
+            if ($this->placementNodeId($row['binary_parent_id'] ?? null) !== $targetId) {
+                continue;
+            }
+            $tc = match ((int) ($row['binary_side'] ?? 0)) {
+                1 => '002',
+                2 => '003',
+                default => null
+            };
+            if ($tc === null || !$id) {
+                continue;
+            }
+            if (!empty($row['ba_id']) && $this->placementExactBaId($row['ba_id']) !== $base . '-' . $tc) {
+                continue;
+            }
+            if (isset($tcRows[$tc]) && (int) $tcRows[$tc]['member_id'] !== $id) {
+                $this->placementProblem('preferred_placement_ba_id', 'Tracking centre changed during verification. Please retry.', 503);
+            }
+            $tcRows[$tc] = $row;
+        }
+        if ($preferred) {
+            foreach (['002' => 1, '003' => 2] as $tc => $side) {
+                if (isset($tcRows[$tc])) {
+                    continue;
+                }
+                $member = $this->placementLookup($base . '-' . $tc, $read);
+                if ($member && $this->placementNodeId($member['binary_parent_id'] ?? null) === $targetId && (int) ($member['binary_side'] ?? 0) === $side) {
+                    $tcRows[$tc] = $member;
+                }
+            }
+        }
 
         $trackingCentres = [];
-
         foreach (['001', '002', '003'] as $tc) {
-
-            $tcBaId = $baseBaId . '-' . $tc;
-
-            $response = $tc === '001'
-                ? $preferredResponse
-                : $this->getPlacementMemberDetails($tcBaId);
-
-            if (
-                (string) ($response['code'] ?? '') !==
-                (string) ResultCode::OK->value
-            ) {
+            if (!isset($tcRows[$tc])) {
                 continue;
             }
-
-            $member = $response['data'] ?? [];
-
-            if (empty($member['member_id'])) {
-                continue;
+            $member = $tcRows[$tc];
+            $memberId = $this->placementNodeId($member['member_id'] ?? null);
+            $sides = [];
+            foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
+                $key = 'far_' . $direction . '_id';
+                if (!array_key_exists($key, $member)) {
+                    continue; // Missing data is not a free slot.
+                }
+                $far = $member[$key];
+                $parentId = $this->placementNodeId($far);
+                $parentBa = $member['far_' . $direction . '_ba_id'] ?? null;
+                if ($far === null) {
+                    if ($tc === '001') {
+                        continue; // Main TC cannot directly accept new placements.
+                    }
+                    $parentId = $memberId;
+                    $parentBa = $member['ba_id'] ?? null;
+                }
+                if (
+                    !$parentId || ($tc === '001' && $parentId === $memberId) ||
+                    (is_string($parentBa) && str_ends_with($parentBa, '-001'))
+                ) {
+                    continue;
+                }
+                $sides[] = [
+                    'label' => ucfirst($direction),
+                    'value' => $direction,
+                    'side' => $side,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBa,
+                    'available' => true,
+                    'availability_status' => 'candidate',
+                ];
             }
-
-            $trackingCentres[] = [
-                'label' => 'TC-' . $tc,
-                'value' => $tc,
-                'ba_id' => $tcBaId,
-
-                'placement_sides' => [
-                    [
-                        'label' => 'Left',
-                        'value' => 'left',
-                        'side' => 1,
-                        'placement_member_id' =>
-                        (int) (
-                            $member['far_left_id']
-                            ?? $member['member_id']
-                        ),
-                    ],
-                    [
-                        'label' => 'Right',
-                        'value' => 'right',
-                        'side' => 2,
-                        'placement_member_id' =>
-                        (int) (
-                            $member['far_right_id']
-                            ?? $member['member_id']
-                        ),
-                    ],
-                ],
-            ];
+            if ($sides) {
+                $trackingCentres[] = [
+                    'label' => 'TC-' . $tc,
+                    'value' => $tc,
+                    'ba_id' => $base . '-' . $tc,
+                    'placement_sides' => $sides,
+                ];
+            }
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Distributor Information
-        |--------------------------------------------------------------------------
-        */
-
-        $distributor = User::where(
-            'distributor_id',
-            $preferredId
-        )->first();
-
-        $sponsorName =
-            $sponsorResponse['data']['fullname_masked'] ?? null;
-
-        $distributorName = $preferredId === $sponsorId
-            ? $sponsorName
-            : (
-                $preferredMember['fullname_masked']
-                ?? $distributor?->full_name
-            );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Final Response
-        |--------------------------------------------------------------------------
-        */
-
+        if (!$trackingCentres) {
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership verified, but no placement candidates could be confirmed. Contact support.', 409);
+        }
+        $sponsorName = $sponsor['fullname_masked'] ?? null;
+        $name = $preferredId === $sponsorId ? $sponsorName : ($identity['fullname_masked'] ?? null);
+        if (!$name) {
+            $local = User::whereIn('distributor_id', [$preferredId, $base])->first();
+            if ($local && $local->full_name) {
+                $name = implode(' ', array_map(static fn($part) => mb_substr($part, 0, 1) . '***', preg_split('/\s+/u', trim($local->full_name), -1, PREG_SPLIT_NO_EMPTY)));
+            }
+        }
         return [
             'sponsor_id' => $sponsorId,
             'preferred_placement_ba_id' => $preferredId,
             'fullname_masked' => $sponsorName,
-            'distributor_name' => $distributorName,
+            'distributor_name' => $name,
+            'is_in_sponsor_network' => true,
+            'placement_availability' => 'candidate',
             'tracking_centres' => $trackingCentres,
         ];
     }
-
 
     // private function deliverRegistrationSms(string $phone, string $otp): void
     // {
