@@ -3158,7 +3158,6 @@ class OrderController extends Controller
             $excludedStatuses = [
                 'processing',
                 'failed',
-                'payment_failed',
                 'n/a',
                 '',
                 'return_initiated',
