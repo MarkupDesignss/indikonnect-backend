@@ -10194,7 +10194,8 @@ class CheckoutService
         try {
             $planner = app(\App\Services\Ignite\CvAllocationPlanner::class);
             $plan = $this->restrictPlanToOriginalTcs(
-                $planner->planFromLines($user, $mainBaId, $lines, now())
+                $planner->planFromLines($user, $mainBaId, $lines, now()),
+                (string) $user->distributor_id
             );
 
             // If order exists, SAVE snapshot
@@ -10228,7 +10229,7 @@ class CheckoutService
      * Limit a successful planner result to the three original tracking centres.
      * Keep upstream blocking errors intact; never bypass catalog/SDK validation.
      */
-    private function restrictPlanToOriginalTcs(array $plan): array
+    private function restrictPlanToOriginalTcs(array $plan, ?string $ownerBaId = null): array
     {
         // Keep compatibility keys for checkout clients.
         $plan['extra_tcs'] = [];
@@ -10265,18 +10266,11 @@ class CheckoutService
             ]);
         }
 
-        $nodes = $plan['summary']['nodes'] ?? [];
-        $allowed = $this->originalIgniteTcIds((string) ($plan['main_ba_id'] ?? ''));
+        $ownerBaId ??= (string) ($plan['main_ba_id'] ?? '');
+        $verified = $this->verifiedOriginalIgniteTcIds($plan, $ownerBaId);
+        $allowed = array_keys($verified);
         $amounts = array_fill_keys($allowed, 0.0);
         $plannedTotal = 0.0;
-
-        foreach (['001', '002', '003'] as $index => $suffix) {
-            if (strtoupper(trim((string) ($nodes[$suffix]['ba_id'] ?? ''))) !== $allowed[$index]) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'allocations' => ['Unable to verify the three original tracking centres.'],
-                ]);
-            }
-        }
 
         foreach ($plan['allocations'] ?? [] as $row) {
             $cv = $row['cv'] ?? null;
@@ -10292,8 +10286,14 @@ class CheckoutService
             $plannedTotal += $cv;
             $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
 
-            if (!isset($row['extra_tc']) && array_key_exists($baId, $amounts)) {
-                $amounts[$baId] += $cv;
+            if (!isset($row['extra_tc'])) {
+                $key = $this->canonicalIgniteTcId($baId);
+                if (!array_key_exists($key, $amounts)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'allocations' => ['Invalid original TC returned by Ignite planner.'],
+                    ]);
+                }
+                $amounts[$key] += $cv;
             }
         }
 
@@ -10311,7 +10311,7 @@ class CheckoutService
         $plan['allocations'] = [];
         foreach ($amounts as $baId => $cv) {
             $plan['allocations'][] = [
-                'ba_id' => $baId,
+                'ba_id' => $verified[$baId],
                 'cv' => number_format($cv, 0, '.', ''),
             ];
         }
@@ -10336,6 +10336,47 @@ class CheckoutService
         }
 
         return [$base . '-001', $base . '-002', $base . '-003'];
+    }
+
+    /** Normalize the main BA / TC-001 aliases to the same ownership key. */
+    private function canonicalIgniteTcId(string $baId): string
+    {
+        $baId = strtoupper(trim($baId));
+        if ($baId !== '' && !preg_match('/-\d+$/', $baId)) {
+            return $baId . '-001';
+        }
+        return $baId;
+    }
+
+    /** Verify actual planner node IDs, preserving the SDK-facing spelling. */
+    private function verifiedOriginalIgniteTcIds(array $plan, string $ownerBaId): array
+    {
+        $allowed = $this->originalIgniteTcIds($ownerBaId);
+        $nodes = $plan['summary']['nodes'] ?? [];
+        $verified = [];
+
+        if ($this->originalIgniteTcIds((string) ($plan['main_ba_id'] ?? '')) !== $allowed) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'allocations' => ['Ignite planner BA ID does not match the distributor.'],
+            ]);
+        }
+
+        foreach (['001', '002', '003'] as $index => $suffix) {
+            $actual = strtoupper(trim((string) ($nodes[$suffix]['ba_id'] ?? '')));
+            if ($actual === '' || $this->canonicalIgniteTcId($actual) !== $allowed[$index]) {
+                Log::warning('Ignite original TC verification failed', [
+                    'tc' => $suffix,
+                    'expected_ba_id' => $allowed[$index],
+                    'actual_ba_id' => $actual,
+                    'node_keys' => array_keys($nodes),
+                ]);
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'allocations' => ["Unable to verify original tracking centre TC-{$suffix}."],
+                ]);
+            }
+            $verified[$allowed[$index]] = $actual;
+        }
+        return $verified;
     }
 
     public function saveManualCvAllocation(int $orderId, array $allocations, array $extraTcs = []): void
@@ -10382,21 +10423,22 @@ class CheckoutService
             $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
             $cv = $row['cv'] ?? null;
 
-            if (!preg_match('/^.+-(001|002|003)$/', $baId)) {
+            $key = $this->canonicalIgniteTcId($baId);
+            if (!preg_match('/^.+-(001|002|003)$/', $key)) {
                 $fail("Invalid tracking centre at allocation {$index}.");
             }
 
             // When no owner was passed, require every row to share one base ID.
             $allowed ??= $this->originalIgniteTcIds($baId);
 
-            if (!in_array($baId, $allowed, true)) {
+            if (!in_array($key, $allowed, true)) {
                 $fail("Invalid CV allocation target: {$baId}.");
             }
 
-            if (isset($seen[$baId])) {
+            if (isset($seen[$key])) {
                 $fail("Duplicate allocation target: {$baId}.");
             }
-            $seen[$baId] = true;
+            $seen[$key] = true;
 
             if (!is_numeric($cv) || !is_finite((float) $cv)
                 || (float) $cv < 0 || floor((float) $cv) !== (float) $cv) {
@@ -11297,7 +11339,10 @@ class CheckoutService
             \App\Services\Ignite\CvAllocationPlanner::class
         );
 
-        $plan = $this->restrictPlanToOriginalTcs($planner->plan($order));
+        $plan = $this->restrictPlanToOriginalTcs(
+            $planner->plan($order),
+            (string) ($order->user->distributor_id ?? '')
+        );
 
         if (!isset($plan['total_cv'])) {
             $fail('Unable to calculate order CV.');
@@ -11390,14 +11435,7 @@ class CheckoutService
 
         // Validate the selected allocation against the order and its owner.
         $ownerBaId = (string) ($order->user->distributor_id ?? '');
-        $allowed = $this->originalIgniteTcIds($ownerBaId);
-        $nodes = $plan['summary']['nodes'] ?? [];
-
-        foreach (['001', '002', '003'] as $index => $suffix) {
-            if (strtoupper(trim((string) ($nodes[$suffix]['ba_id'] ?? ''))) !== $allowed[$index]) {
-                $fail('Unable to verify original tracking centres for this distributor.');
-            }
-        }
+        $verified = $this->verifiedOriginalIgniteTcIds($plan, $ownerBaId);
 
         $expected = $this->normalizeIgniteAllocation(
             $plan['allocations'] ?? [],
@@ -11416,6 +11454,13 @@ class CheckoutService
         if (abs((float) $selected['total_cv'] - $totalCv) > 0.0001) {
             $fail("Allocated CV {$selected['total_cv']} does not match order CV {$totalCv}.");
         }
+
+        // Use the actual verified Ignite BA IDs even if the frontend sent
+        // a different spelling of TC-001.
+        foreach ($selected['allocations'] as &$allocation) {
+            $allocation['ba_id'] = $verified[$this->canonicalIgniteTcId($allocation['ba_id'])];
+        }
+        unset($allocation);
 
         $order->update([
             'ignite_cv_allocations' => [
