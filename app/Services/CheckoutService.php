@@ -6748,6 +6748,670 @@ class CheckoutService
     //         ];
     //     });
     // }
+
+    // public function confirmOrder(
+    //     string|array $orderReferences,
+    //     array $gatewayData
+    //     ): array {
+
+    //         if (is_string($orderReferences)) {
+    //             $orderReferences = array_filter(
+    //                 array_map('trim', explode(',', $orderReferences))
+    //             );
+    //         }
+
+    //         $orderReferences = array_values(
+    //             array_unique($orderReferences)
+    //         );
+
+    //         if (empty($orderReferences)) {
+    //             throw new Exception(
+    //                 'No order references provided for confirmation'
+    //             );
+    //         }
+
+    //         Log::info('confirmOrder called', [
+    //             'order_references' => $orderReferences,
+    //             'gateway' => $gatewayData['gateway'] ?? null,
+    //             'transaction_id' => $gatewayData['transaction_id'] ?? null,
+    //             'transaction_prefix' => $this->transactionIdPrefix(
+    //                 $gatewayData['transaction_id'] ?? null
+    //             ),
+    //             'amount' => $gatewayData['amount'] ?? null,
+    //             'method' => $gatewayData['method'] ?? null,
+    //             'status' => $gatewayData['status'] ?? null,
+    //         ]);
+
+    //         return DB::transaction(function () use (
+    //             $orderReferences,
+    //             $gatewayData
+    //         ) {
+
+    //             // =============================================
+    //             // FETCH ORDERS WITH DATABASE LOCK
+    //             // =============================================
+
+    //             $orders = Order::whereIn(
+    //                 'order_reference',
+    //                 $orderReferences
+    //             )
+    //                 ->with(['lines.product', 'user'])
+    //                 ->orderBy('id')
+    //                 ->lockForUpdate()
+    //                 ->get();
+
+    //             if ($orders->isEmpty()) {
+    //                 throw new Exception(
+    //                     'No orders found for the provided references'
+    //                 );
+    //             }
+
+    //             /** @var InventoryReservationService $reservationService */
+    //             $reservationService = app(
+    //                 InventoryReservationService::class
+    //             );
+
+    //             $confirmedOrders = [];
+    //             $newlyConfirmedOrders = [];
+    //             $allLowStockAlerts = [];
+    //             $stockFailures = [];
+
+    //             foreach ($orders as $order) {
+
+    //                 // =============================================
+    //                 // PREVENT DUPLICATE CONFIRMATION
+    //                 // =============================================
+
+    //                 if (
+    //                     $order->status === 'confirmed' ||
+    //                     $order->confirmed_at !== null
+    //                 ) {
+
+    //                     Log::info(
+    //                         'confirmOrder: order already confirmed',
+    //                         [
+    //                             'order_id' => $order->id,
+    //                             'order_reference' => $order->order_reference,
+    //                             'status' => $order->status,
+    //                             'confirmed_at' => $order->confirmed_at,
+    //                         ]
+    //                     );
+
+    //                     $confirmedOrders[] = $order;
+
+    //                     continue;
+    //                 }
+
+    //                 // Only pending orders should be confirmed
+    //                 if ($order->status !== 'pending') {
+    //                     throw new \RuntimeException(
+    //                         "Order {$order->order_reference} cannot be confirmed "
+    //                         . "with status {$order->status}"
+    //                     );
+    //                 }
+
+    //                 $oldStatus = $order->status;
+
+    //                 Log::info('confirmOrder: processing order', [
+    //                     'order_id' => $order->id,
+    //                     'order_reference' => $order->order_reference,
+    //                     'old_status' => $oldStatus,
+    //                     'existing_gateway_transaction_id' =>
+    //                         $order->gateway_transaction_id,
+    //                     'incoming_transaction_id' =>
+    //                         $gatewayData['transaction_id'] ?? null,
+    //                     'incoming_prefix' => $this->transactionIdPrefix(
+    //                         $gatewayData['transaction_id'] ?? null
+    //                     ),
+    //                     'will_write_transaction_id' =>
+    //                         $this->isValidTransactionId(
+    //                             $gatewayData['transaction_id'] ?? null
+    //                         ),
+    //                 ]);
+
+    //                 // =============================================
+    //                 // CONSUME INVENTORY RESERVATIONS
+    //                 // =============================================
+    //                 //
+    //                 // During placeOrder():
+    //                 // stock_quantity     : 20 -> 19
+    //                 // reserved_inventory :  0 -> 1
+    //                 // warehouse quantity : 20 -> 19
+    //                 //
+    //                 // During confirmOrder():
+    //                 // stock_quantity     : 19 -> 19
+    //                 // reserved_inventory :  1 -> 0
+    //                 // warehouse quantity : 19 -> 19
+    //                 //
+    //                 // DO NOT DEDUCT STOCK AGAIN.
+    //                 // =============================================
+
+    //                 $consumed = $reservationService->consume(
+    //                     $order->id
+    //                 );
+
+    //                 if (!$consumed) {
+
+    //                     Log::error(
+    //                         'confirmOrder: inventory reservation unavailable',
+    //                         [
+    //                             'order_id' => $order->id,
+    //                             'order_reference' => $order->order_reference,
+    //                             'reservation_token' =>
+    //                                 $order->reservation_token,
+    //                             'reservation_expires_at' =>
+    //                                 $order->reservation_expires_at,
+    //                             'gateway' =>
+    //                                 $gatewayData['gateway'] ?? null,
+    //                             'transaction_id' =>
+    //                                 $gatewayData['transaction_id'] ?? null,
+    //                         ]
+    //                     );
+
+    //                     // No fallback stock deduction.
+    //                     // Expired/released reservations require reconciliation.
+
+    //                     throw new \RuntimeException(
+    //                         "Inventory reservation unavailable for order "
+    //                         . $order->order_reference
+    //                     );
+    //                 }
+
+    //                 Log::info(
+    //                     'confirmOrder: inventory consumed successfully',
+    //                     [
+    //                         'order_id' => $order->id,
+    //                         'order_reference' => $order->order_reference,
+    //                         'stock_quantity_deducted' => false,
+    //                         'warehouse_quantity_deducted' => false,
+    //                         'reserved_inventory_consumed' => true,
+    //                     ]
+    //                 );
+
+    //                 // =============================================
+    //                 // UPDATE ORDER STATUS
+    //                 // =============================================
+
+    //                 $updateData = [
+    //                     'status' => 'confirmed',
+    //                     'confirmed_at' => now(),
+    //                     'payment_gateway' =>
+    //                         $gatewayData['gateway']
+    //                         ?? $order->payment_gateway,
+    //                     'amount_paid' => $order->total_payable,
+    //                 ];
+
+    //                 if ($this->isValidTransactionId(
+    //                     $gatewayData['transaction_id'] ?? null
+    //                 )) {
+    //                     $updateData['gateway_transaction_id'] =
+    //                         $gatewayData['transaction_id'];
+    //                 }
+
+    //                 Log::info('confirmOrder: marking confirmed', [
+    //                     'order_id' => $order->id,
+    //                     'order_reference' => $order->order_reference,
+    //                     'incoming_transaction_id' =>
+    //                         $gatewayData['transaction_id'] ?? null,
+    //                     'incoming_prefix' => $this->transactionIdPrefix(
+    //                         $gatewayData['transaction_id'] ?? null
+    //                     ),
+    //                     'will_write_transaction_id' =>
+    //                         isset($updateData['gateway_transaction_id']),
+    //                     'update_data' => $updateData,
+    //                 ]);
+
+    //                 $order->update($updateData);
+
+    //                 // =============================================
+    //                 // COIN REDEMPTION
+    //                 // =============================================
+
+    //                 $pendingRedemption = CoinRedemption::where(
+    //                     'order_id',
+    //                     $order->id
+    //                 )
+    //                     ->where('status', 'pending_payment')
+    //                     ->first();
+
+    //                 if ($pendingRedemption) {
+    //                     $this->redeemCoinsOnIgnite(
+    //                         $order,
+    //                         $pendingRedemption
+    //                     );
+    //                 }
+
+    //                 // =============================================
+    //                 // COUPON USAGE
+    //                 // =============================================
+
+    //                 if ($order->coupon_code) {
+
+    //                     $coupon = Coupon::where(
+    //                         'code',
+    //                         $order->coupon_code
+    //                     )->first();
+
+    //                     if ($coupon) {
+
+    //                         $existingUsage = CouponUsage::where(
+    //                             'order_id',
+    //                             $order->id
+    //                         )->first();
+
+    //                         if (!$existingUsage) {
+
+    //                             CouponUsage::create([
+    //                                 'coupon_id' => $coupon->id,
+    //                                 'user_id' => $order->user_id,
+    //                                 'order_id' => $order->id,
+    //                                 'discount_amount' =>
+    //                                     $order->coupon_discount,
+    //                             ]);
+
+    //                             $coupon->increment('used_count');
+    //                         }
+    //                     }
+    //                 }
+
+    //                 $lowStockAlerts = [];
+
+    //                 // =============================================
+    //                 // STOCK MOVEMENTS + LOW STOCK CHECK
+    //                 // =============================================
+    //                 //
+    //                 // StockMovement is an audit record only.
+    //                 // No product or warehouse deduction here.
+    //                 // =============================================
+
+    //                 foreach ($order->lines as $line) {
+
+    //                     $product = Product::find(
+    //                         $line->product_id
+    //                     );
+
+    //                     if ($product) {
+
+    //                         // Prevent duplicate stock movement records
+    //                         $existingMovement = StockMovement::where(
+    //                             'order_id',
+    //                             $order->id
+    //                         )
+    //                             ->where(
+    //                                 'item_reference_id',
+    //                                 $line->item_reference_id
+    //                             )
+    //                             ->where(
+    //                                 'reason',
+    //                                 'Order confirmed: '
+    //                                 . $order->order_reference
+    //                                 . ' ['
+    //                                 . $line->item_reference_id
+    //                                 . ']'
+    //                             )
+    //                             ->first();
+
+    //                         if (!$existingMovement) {
+
+    //                             StockMovement::create([
+    //                                 'product_id' => $line->product_id,
+    //                                 // 'item_reference_id' =>
+    //                                 //     $line->item_reference_id,
+    //                                 'quantity' => -(int) $line->quantity,
+
+    //                                 // Stock is already deducted
+    //                                 // during reservation.
+    //                                 'available_quantity_after' =>
+    //                                     $product->stock_quantity,
+
+    //                                 'reason' =>
+    //                                     'Order confirmed: '
+    //                                     . $order->order_reference
+    //                                     . ' ['
+    //                                     . $line->item_reference_id
+    //                                     . ']',
+
+    //                                 'order_id' => $order->id,
+    //                             ]);
+    //                         }
+
+    //                         // Low stock notification
+    //                         if (
+    //                             $product->stock_quantity
+    //                             <= $product->low_stock_threshold
+    //                         ) {
+
+    //                             $this->sendLowStockNotification(
+    //                                 $order,
+    //                                 $line,
+    //                                 'product'
+    //                             );
+
+    //                             $alert = [
+    //                                 'product_id' => $line->product_id,
+    //                                 'item_reference_id' =>
+    //                                     $line->item_reference_id,
+    //                                 'product_name' => $product->name,
+    //                                 'stock' => $product->stock_quantity,
+    //                                 'threshold' =>
+    //                                     $product->low_stock_threshold,
+    //                                 'alert_type' => 'product_low_stock',
+    //                             ];
+
+    //                             $lowStockAlerts[] = $alert;
+    //                             $allLowStockAlerts[] = $alert;
+    //                         }
+    //                     }
+
+    //                     // Update order line delivery status
+    //                     $line->update([
+    //                         'delivery_status' => 'confirmed',
+    //                     ]);
+    //                 }
+
+    //                 // =============================================
+    //                 // AUDIT LOG
+    //                 // =============================================
+
+    //                 $this->logAudit(
+    //                     'order_confirm',
+    //                     'orders',
+    //                     [
+    //                         'order_reference' =>
+    //                             $order->order_reference,
+    //                         'status' => $oldStatus,
+    //                         'total_amount' =>
+    //                             $order->total_payable,
+    //                         'user_id' =>
+    //                             $order->user_id ?? Auth::id(),
+    //                     ],
+    //                     [
+    //                         'order_reference' =>
+    //                             $order->order_reference,
+    //                         'status' => 'confirmed',
+    //                         'confirmed_at' =>
+    //                             now()->toDateTimeString(),
+    //                         'payment_gateway' =>
+    //                             $gatewayData['gateway'] ?? null,
+    //                         'transaction_id' =>
+    //                             $gatewayData['transaction_id'] ?? null,
+    //                         'amount_paid' =>
+    //                             $order->total_payable,
+    //                         'low_stock_alerts' => $lowStockAlerts,
+    //                         'confirmed_by' => $this->getAdminId(),
+    //                     ]
+    //                 );
+
+    //                 foreach ($lowStockAlerts as $alert) {
+
+    //                     $this->logAudit(
+    //                         'low_stock_alert',
+    //                         'inventory',
+    //                         null,
+    //                         $alert,
+    //                         null,
+    //                         $this->getClientIp()
+    //                     );
+    //                 }
+
+    //                 // =============================================
+    //                 // COMMISSION PAYLOAD
+    //                 // =============================================
+
+    //                 $payload = $this->buildCommissionPayload(
+    //                     $order
+    //                 );
+
+    //                 // Prevent duplicate commission events
+    //                 $commissionEvent = CommissionApiEvent::where(
+    //                     'order_id',
+    //                     $order->id
+    //                 )
+    //                     ->where('event_type', 'order_post')
+    //                     ->first();
+
+    //                 if (!$commissionEvent) {
+
+    //                     CommissionApiEvent::create([
+    //                         'event_type' => 'order_post',
+    //                         'order_id' => $order->id,
+    //                         'payload' => $payload,
+    //                         'status' => 'pending',
+    //                         'retry_count' => 0,
+    //                         'max_retries' => 5,
+    //                         'last_attempt' => null,
+    //                         'error_message' => null,
+    //                         'response_data' => null,
+    //                     ]);
+    //                 }
+
+    //                 // =============================================
+    //                 // IGNITE ORDER POSTING
+    //                 // =============================================
+
+    //                 $orderIdForIgnite = $order->id;
+
+    //                 DB::afterCommit(function () use (
+    //                     $orderIdForIgnite
+    //                 ) {
+
+    //                     \App\Jobs\PostOrderToIgniteJob::dispatch(
+    //                         $orderIdForIgnite
+    //                     );
+    //                 });
+
+    //                 // =============================================
+    //                 // SEND CONFIRMATION SMS
+    //                 // =============================================
+
+    //                 $phone = $order->user?->phone;
+
+    //                 if ($phone) {
+
+    //                     $customerName =
+    //                         $order->user?->full_name
+    //                         ?? $order->user?->name
+    //                         ?? 'Customer';
+
+    //                     $message =
+    //                         "Hi {$customerName}! Your order "
+    //                         . "{$order->order_reference} "
+    //                         . "has been confirmed. Total: "
+    //                         . number_format(
+    //                             (float) $order->total_payable,
+    //                             2
+    //                         )
+    //                         . ". Thank you for your purchase!";
+
+    //                     DB::afterCommit(function () use (
+    //                         $phone,
+    //                         $message,
+    //                         $order
+    //                     ) {
+
+    //                         try {
+
+    //                             app(TwilioSmsService::class)->send(
+    //                                 $phone,
+    //                                 $message
+    //                             );
+
+    //                         } catch (\Throwable $e) {
+
+    //                             Log::error(
+    //                                 'Order confirmation SMS failed',
+    //                                 [
+    //                                     'order_reference' =>
+    //                                         $order->order_reference,
+    //                                     'error' => $e->getMessage(),
+    //                                 ]
+    //                             );
+    //                         }
+    //                     });
+    //                 }
+
+    //                 // =============================================
+    //                 // ORDER CONFIRMATION NOTIFICATION
+    //                 // =============================================
+
+    //                 DB::afterCommit(function () use (
+    //                     $order,
+    //                     $gatewayData
+    //                 ) {
+
+    //                     try {
+
+    //                         $this->sendOrderConfirmationNotification(
+    //                             $order,
+    //                             $gatewayData
+    //                         );
+
+    //                     } catch (\Throwable $e) {
+
+    //                         Log::error(
+    //                             'Order confirmation notification failed',
+    //                             [
+    //                                 'order_id' => $order->id,
+    //                                 'order_reference' =>
+    //                                     $order->order_reference,
+    //                                 'error' => $e->getMessage(),
+    //                             ]
+    //                         );
+    //                     }
+    //                 });
+
+    //                 // =============================================
+    //                 // INDIA POST NOTIFICATION
+    //                 // =============================================
+
+    //                 if (
+    //                     config(
+    //                         'services.indiapost_node.enabled',
+    //                         false
+    //                     )
+    //                 ) {
+
+    //                     $orderIdForIndiaPost = (int) $order->id;
+
+    //                     DB::afterCommit(function () use (
+    //                         $orderIdForIndiaPost
+    //                     ) {
+
+    //                         \App\Jobs\NotifyIndiaPostOrderConfirmed::dispatch(
+    //                             $orderIdForIndiaPost
+    //                         )
+    //                             ->onConnection('database')
+    //                             ->onQueue('indiapost');
+    //                     });
+    //                 }
+
+    //                 // =============================================
+    //                 // STORE CONFIRMED ORDER
+    //                 // =============================================
+
+    //                 $confirmedOrders[] = $order;
+    //                 $newlyConfirmedOrders[] = $order;
+
+    //                 Log::info('confirmOrder: completed successfully', [
+    //                     'order_id' => $order->id,
+    //                     'order_reference' => $order->order_reference,
+    //                     'status' => 'confirmed',
+    //                 ]);
+    //             }
+
+    //             // =============================================
+    //             // DELETE CART
+    //             // Only for newly confirmed orders
+    //             // =============================================
+
+    //             $cartUserIds = collect($newlyConfirmedOrders)
+    //                 ->filter(
+    //                     fn ($order) =>
+    //                         $order->checkout_type !== 'buy_now'
+    //                 )
+    //                 ->pluck('user_id')
+    //                 ->unique()
+    //                 ->values();
+
+    //             foreach ($cartUserIds as $cartUserId) {
+
+    //                 $cart = Cart::where(
+    //                     'user_id',
+    //                     $cartUserId
+    //                 )->first();
+
+    //                 if ($cart) {
+    //                     $cart->items()->delete();
+    //                     $cart->delete();
+    //                 }
+    //             }
+
+    //             // =============================================
+    //             // PROFORMA INVOICE
+    //             // Only for newly confirmed orders
+    //             // =============================================
+
+    //             foreach (
+    //                 $newlyConfirmedOrders as $confirmedOrder
+    //             ) {
+
+    //                 if (
+    //                     $confirmedOrder->user?->account_type
+    //                     === 'distributor'
+    //                 ) {
+
+    //                     $this->proformaInvoiceService
+    //                         ->generateForOrder($confirmedOrder);
+    //                 }
+    //             }
+
+    //             // =============================================
+    //             // FINAL RESPONSE
+    //             // =============================================
+
+    //             return [
+    //                 'success' => true,
+
+    //                 'message' => empty($newlyConfirmedOrders)
+    //                     ? 'Orders already confirmed'
+    //                     : 'Orders confirmed successfully',
+
+    //                 'order_ids' => array_map(
+    //                     fn ($order) => $order->id,
+    //                     $confirmedOrders
+    //                 ),
+
+    //                 'order_references' => array_map(
+    //                     fn ($order) => $order->order_reference,
+    //                     $confirmedOrders
+    //                 ),
+
+    //                 'total_orders' => count($confirmedOrders),
+
+    //                 'newly_confirmed_orders' =>
+    //                     count($newlyConfirmedOrders),
+
+    //                 'already_confirmed_orders' =>
+    //                     count($confirmedOrders)
+    //                     - count($newlyConfirmedOrders),
+
+    //                 'total_amount' => round(
+    //                     collect($confirmedOrders)
+    //                         ->sum('total_payable'),
+    //                     2
+    //                 ),
+
+    //                 'status' => 'confirmed',
+
+    //                 'low_stock_alerts' => $allLowStockAlerts,
+
+    //                 'invoice_number' => null,
+
+    //                 'stock_failures' => $stockFailures,
+    //             ];
+    //         });
+    //     }
+
     public function confirmOrder(
         string|array $orderReferences,
         array $gatewayData
@@ -7032,45 +7696,25 @@ class CheckoutService
                         if ($product) {
 
                             // Prevent duplicate stock movement records
-                            $existingMovement = StockMovement::where(
-                                'order_id',
-                                $order->id
-                            )
-                                ->where(
-                                    'item_reference_id',
-                                    $line->item_reference_id
-                                )
-                                ->where(
-                                    'reason',
-                                    'Order confirmed: '
-                                    . $order->order_reference
-                                    . ' ['
-                                    . $line->item_reference_id
-                                    . ']'
-                                )
+                            $movementReason = 'Order confirmed: '
+                                . $order->order_reference
+                                . ' ['
+                                . $line->item_reference_id
+                                . ']';
+
+                            $existingMovement = StockMovement::where('order_id', $order->id)
+                                ->where('product_id', $line->product_id)
+                                ->where('reason', $movementReason)
                                 ->first();
 
                             if (!$existingMovement) {
-
                                 StockMovement::create([
-                                    'product_id' => $line->product_id,
-                                    'item_reference_id' =>
-                                        $line->item_reference_id,
-                                    'quantity' => -(int) $line->quantity,
-
-                                    // Stock is already deducted
-                                    // during reservation.
-                                    'available_quantity_after' =>
-                                        $product->stock_quantity,
-
-                                    'reason' =>
-                                        'Order confirmed: '
-                                        . $order->order_reference
-                                        . ' ['
-                                        . $line->item_reference_id
-                                        . ']',
-
-                                    'order_id' => $order->id,
+                                    'product_id'               => $line->product_id,
+                                    'variant_id'               => $line->variant_id ?? null,
+                                    'quantity'                 => -(int) $line->quantity,
+                                    'available_quantity_after' => $product->stock_quantity,
+                                    'reason'                   => $movementReason,
+                                    'order_id'                 => $order->id,
                                 ]);
                             }
 
