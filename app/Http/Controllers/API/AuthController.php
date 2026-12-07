@@ -6759,7 +6759,227 @@ class AuthController extends Controller
     //     }
     // }
 
-    public function profile()
+//     public function profile()
+// {
+//     try {
+
+//         $user = auth('sanctum')->user();
+
+//         if (!$user) {
+//             return response()->json([
+//                 'status'  => false,
+//                 'message' => 'Unauthorized',
+//             ], 401);
+//         }
+
+//         // Distributor pricing and Ignite membership details
+//         $pricingDetails = $this->getDistributorPricingDetails($user);
+
+//         $showDistributorPrice = $pricingDetails['show_distributor_price'];
+//         $qualifiedAt = $pricingDetails['qualified_at'];
+//         $membershipStatus = $pricingDetails['membership_status'];
+
+//         // Load user relationships
+//         $user->load([
+//             'roles',
+//             'latestCorrectionRequest',
+//         ]);
+
+//         // Latest pending PHONE request
+//         $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+//             ->where('type', 'phone_request')
+//             ->where('status', 'pending')
+//             ->latest('id')
+//             ->first();
+
+//         // Latest pending EMAIL request
+//         $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+//             ->where('type', 'email_request')
+//             ->where('status', 'pending')
+//             ->latest('id')
+//             ->first();
+
+//         // Get user beneficiaries
+//         $beneficiaries = Beneficiary::where('user_id', $user->id)
+//             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+//             ->orderBy('created_at', 'desc')
+//             ->get();
+
+//         // Auto-heal legacy email request
+//         if (
+//             $latestPendingEmailRequest &&
+//             empty($latestPendingEmailRequest->new_email) &&
+//             !empty($latestPendingEmailRequest->reason) &&
+//             filter_var(
+//                 $latestPendingEmailRequest->reason,
+//                 FILTER_VALIDATE_EMAIL
+//             )
+//         ) {
+//             $latestPendingEmailRequest->new_email =
+//                 $latestPendingEmailRequest->reason;
+
+//             $latestPendingEmailRequest->reason =
+//                 'Email change requested by user';
+//         }
+
+//         // Format DOB
+//         if ($user->date_of_birth) {
+//             $user->date_of_birth = Carbon::parse($user->date_of_birth)
+//                 ->format('Y-m-d');
+//         }
+
+//         // Check mandatory product purchase
+//         $hasPurchasedMandatoryProduct = DB::table('order_lines')
+//             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+//             ->where('orders.user_id', $user->id)
+//             ->where('order_lines.product_id', 32)
+//             ->whereIn('orders.status', [
+//                 'confirmed',
+//                 'dispatched',
+//                 'partial_dispatched',
+//                 'shipped',
+//                 'partial_shipped',
+//                 'partial_delivered',
+//                 'delivered',
+//             ])
+//             ->whereNull('orders.deleted_at')
+//             ->exists();
+
+//         // Check mandatory product in cart
+//         $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+//             ->whereHas('items', function ($query) {
+//                 $query->where('product_id', 32);
+//             })
+//             ->exists();
+
+//         $canBuy = (
+//             $hasPurchasedMandatoryProduct ||
+//             $hasMandatoryProductInCart
+//         ) ? 1 : 0;
+
+//         // Get rejection duration from settings
+//         $rejectionDays = $this->getCorrectionRejectionDays();
+
+//         $nextAllowedAt = null;
+//         $canResubmit = true;
+
+//         $latestCorrection = $user->latestCorrectionRequest;
+
+//         if (
+//             $latestCorrection &&
+//             $latestCorrection->status === 'rejected' &&
+//             $latestCorrection->rejected_at
+//         ) {
+//             $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+//                 ->addDays($rejectionDays);
+
+//             $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+//         }
+
+//         // Load distributor profile if distributor
+//         if ($user->account_type === 'distributor') {
+
+//             $user->load('distributorProfile');
+
+//             if (!empty($user->distributor_id)) {
+//                 $user->distributor_id = preg_replace(
+//                     '/-\d+$/',
+//                     '',
+//                     $user->distributor_id
+//                 );
+//             }
+//         }
+
+//         // Profile picture full URL
+//         if (!empty($user->profile_picture)) {
+//             $user->profile_picture = asset(
+//                 'storage/profile_pictures/' .
+//                 basename($user->profile_picture)
+//             );
+//         }
+
+//         // Extra distributor link
+//         $extra = [];
+
+//         if ($user->account_type === 'distributor') {
+
+//             $distributorFrontendUrl = rtrim(
+//                 config(
+//                     'app.distributor_frontend_url',
+//                     env('DISTRIBUTOR_FRONTEND_URL', '')
+//                 ),
+//                 '/'
+//             );
+
+//             $extra['distributor_link'] = $distributorFrontendUrl
+//                 . '/'
+//                 . $user->distributor_id;
+//         }
+
+//         // Buyback activation setting
+//         $buybackActivateRaw = DB::table('settings')
+//             ->where('key', 'buyback_activate')
+//             ->value('value');
+
+//         $buybackActivate = filter_var(
+//             $buybackActivateRaw,
+//             FILTER_VALIDATE_BOOLEAN,
+//             FILTER_NULL_ON_FAILURE
+//         );
+
+//         $buybackActivate = $buybackActivate ?? false;
+
+//         // Convert user into array
+//         $userArray = $user->toArray();
+
+//         // Override latest correction requests
+//         $userArray['latest_correction_request'] = [
+//             'phone' => $latestPendingPhoneRequest,
+//             'email' => $latestPendingEmailRequest,
+//         ];
+
+//         return response()->json([
+//             'status'        => true,
+//             'message'       => 'Profile fetched successfully',
+//             'user'          => $userArray,
+//             'extra'         => $extra,
+//             'can_buy'       => $canBuy,
+//             'beneficiaries' => $beneficiaries,
+
+//             // Correction rejection information
+//             'buyback_activate'          => $buybackActivate,
+//             'correction_rejection_days' => $rejectionDays,
+
+//             'next_allowed_at' => $nextAllowedAt
+//                 ? $nextAllowedAt->format('Y-m-d H:i:s')
+//                 : null,
+
+//             'can_resubmit_correction' => $canResubmit,
+
+//             // Distributor pricing
+//             'show_distributor_price' => (bool) $showDistributorPrice,
+
+//             // Ignite membership information
+//             'qualified_at'      => $qualifiedAt,
+//             'membership_status' => $membershipStatus,
+
+//         ], 200);
+
+//     } catch (\Exception $e) {
+
+//         Log::error('Profile API failed.', [
+//             'user_id' => auth('sanctum')->id(),
+//             'error'   => $e->getMessage(),
+//         ]);
+
+//         return response()->json([
+//             'status'  => false,
+//             'message' => 'Unable to fetch profile.',
+//         ], 500);
+//     }
+// }
+
+public function profile()
 {
     try {
 
@@ -6773,9 +6993,10 @@ class AuthController extends Controller
         }
 
         // Distributor pricing and Ignite membership details
+        // Fetch before modifying distributor_id
         $pricingDetails = $this->getDistributorPricingDetails($user);
 
-        $showDistributorPrice = $pricingDetails['show_distributor_price'];
+        $showDistributorPrice = (bool) $pricingDetails['show_distributor_price'];
         $qualifiedAt = $pricingDetails['qualified_at'];
         $membershipStatus = $pricingDetails['membership_status'];
 
@@ -6870,10 +7091,13 @@ class AuthController extends Controller
             $latestCorrection->status === 'rejected' &&
             $latestCorrection->rejected_at
         ) {
-            $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
-                ->addDays($rejectionDays);
+            $nextAllowedAt = Carbon::parse(
+                $latestCorrection->rejected_at
+            )->addDays($rejectionDays);
 
-            $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+            $canResubmit = now()->greaterThanOrEqualTo(
+                $nextAllowedAt
+            );
         }
 
         // Load distributor profile if distributor
@@ -6957,7 +7181,7 @@ class AuthController extends Controller
             'can_resubmit_correction' => $canResubmit,
 
             // Distributor pricing
-            'show_distributor_price' => (bool) $showDistributorPrice,
+            'show_distributor_price' => $showDistributorPrice,
 
             // Ignite membership information
             'qualified_at'      => $qualifiedAt,
@@ -6965,7 +7189,7 @@ class AuthController extends Controller
 
         ], 200);
 
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
 
         Log::error('Profile API failed.', [
             'user_id' => auth('sanctum')->id(),
@@ -7007,6 +7231,26 @@ class AuthController extends Controller
     /**
  * Check whether distributor price should be displayed.
  */
+// protected function shouldShowDistributorPrice(?int $userId): bool
+// {
+//     if (!$userId) {
+//         return false;
+//     }
+
+//     $user = User::find($userId);
+
+//     if (!$user) {
+//         return false;
+//     }
+
+//     $pricingDetails = $this->getDistributorPricingDetails($user);
+
+//     return (bool) $pricingDetails['show_distributor_price'];
+// }
+
+/**
+ * Check whether the user is eligible for distributor pricing.
+ */
 protected function shouldShowDistributorPrice(?int $userId): bool
 {
     if (!$userId) {
@@ -7027,6 +7271,170 @@ protected function shouldShowDistributorPrice(?int $userId): bool
 /**
  * Get BA pricing eligibility and Ignite membership details.
  */
+// protected function getDistributorPricingDetails(User $user): array
+// {
+//     $result = [
+//         'show_distributor_price' => false,
+//         'qualified_at'           => null,
+//         'membership_status'      => null,
+//     ];
+
+//     // Only registered distributors are eligible
+//     if (
+//         $user->account_type !== 'distributor' ||
+//         (int) $user->is_registered !== 1 ||
+//         empty($user->distributor_id)
+//     ) {
+//         return $result;
+//     }
+
+//     /*
+//     |--------------------------------------------------------------------------
+//     | STEP 1: Check first successful commissionable product purchase
+//     |--------------------------------------------------------------------------
+//     */
+
+//     $hasPurchasedProduct = DB::table('order_lines')
+//         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+//         ->join('products', 'products.id', '=', 'order_lines.product_id')
+//         ->where('orders.user_id', $user->id)
+//         ->whereNull('orders.deleted_at')
+//         ->whereIn('orders.status', [
+//             'confirmed',
+//             'dispatched',
+//             'partial_dispatched',
+//             'shipped',
+//             'partial_shipped',
+//             'partial_delivered',
+//             'delivered',
+//         ])
+//         ->whereNotNull('products.commission_value')
+//         ->where('products.commission_value', '>', 0)
+//         ->exists();
+
+//     $result['show_distributor_price'] = $hasPurchasedProduct;
+
+//     /*
+//     |--------------------------------------------------------------------------
+//     | STEP 2: Fetch Ignite membership details
+//     |--------------------------------------------------------------------------
+//     */
+
+//     try {
+
+//         // Normalize BA ID to TC-001
+//         $baId = preg_replace(
+//             '/(?:-\d{3,})+$/',
+//             '',
+//             strtoupper(trim($user->distributor_id))
+//         ) . '-001';
+
+//         $cacheKey = 'ignite_ba_pricing_details:' . $baId;
+
+//         // Check cached membership details
+//         $member = Cache::get($cacheKey);
+
+//         if (!is_array($member)) {
+
+//             // Use existing Ignite helper function
+//             $response = $this->getPlacementMemberDetails($baId);
+
+//             if (
+//                 (string) ($response['code'] ?? '') !==
+//                 (string) ResultCode::OK->value ||
+//                 empty($response['data']['member_id'])
+//             ) {
+//                 Log::warning('[Ignite] BA membership details failed', [
+//                     'user_id' => $user->id,
+//                     'ba_id'   => $baId,
+//                     'code'    => $response['code'] ?? null,
+//                     'message' => $response['msg']
+//                         ?? $response['message']
+//                         ?? null,
+//                 ]);
+
+//                 return $result;
+//             }
+
+//             $data = $response['data'] ?? [];
+
+//             $member = [
+//                 'qualified_at' => $data['qualified_at'] ?? null,
+
+//                 'membership_status' => $data['membership_status'] ?? null,
+//             ];
+
+//             // Cache Ignite membership details for 5 minutes
+//             Cache::put(
+//                 $cacheKey,
+//                 $member,
+//                 now()->addMinutes(5)
+//             );
+//         }
+
+//         /*
+//         |--------------------------------------------------------------------------
+//         | STEP 3: Set membership information
+//         |--------------------------------------------------------------------------
+//         */
+
+//         $result['qualified_at'] = $member['qualified_at'] ?? null;
+
+//         $result['membership_status'] = $member['membership_status'] ?? null;
+
+//         // Check whether BA is qualified
+//         $isQualified = !empty($result['qualified_at']);
+
+//         // Check whether BA is activated
+//         $isActivated = strtolower(
+//             trim((string) $result['membership_status'])
+//         ) === 'active';
+
+//         /*
+//         |--------------------------------------------------------------------------
+//         | STEP 4: Final distributor price eligibility
+//         |--------------------------------------------------------------------------
+//         |
+//         | BA Price = true when:
+//         |
+//         | 1. First eligible product purchased
+//         | OR
+//         | 2. BA is Qualified AND Activated
+//         |
+//         */
+
+//         $result['show_distributor_price'] = (
+//             $hasPurchasedProduct ||
+//             ($isQualified && $isActivated)
+//         );
+
+//         Log::info('[Ignite] BA pricing details', [
+//             'user_id'                => $user->id,
+//             'ba_id'                  => $baId,
+//             'has_purchased_product'  => $hasPurchasedProduct,
+//             'qualified_at'           => $result['qualified_at'],
+//             'membership_status'      => $result['membership_status'],
+//             'is_qualified'           => $isQualified,
+//             'is_activated'           => $isActivated,
+//             'show_distributor_price' => $result['show_distributor_price'],
+//         ]);
+
+//     } catch (\Throwable $e) {
+
+//         Log::error('[Ignite] BA pricing details error', [
+//             'user_id' => $user->id,
+//             'error'   => $e->getMessage(),
+//         ]);
+
+//         // Retain local purchase eligibility if Ignite fails
+//     }
+
+//     return $result;
+// }
+
+/**
+ * Get distributor pricing eligibility and Ignite membership details.
+ */
 protected function getDistributorPricingDetails(User $user): array
 {
     $result = [
@@ -7035,10 +7443,9 @@ protected function getDistributorPricingDetails(User $user): array
         'membership_status'      => null,
     ];
 
-    // Only registered distributors are eligible
+    // Same distributor condition as Dashboard API
     if (
-        $user->account_type !== 'distributor' ||
-        (int) $user->is_registered !== 1 ||
+        !$user->isDistributor() ||
         empty($user->distributor_id)
     ) {
         return $result;
@@ -7068,94 +7475,78 @@ protected function getDistributorPricingDetails(User $user): array
         ->where('products.commission_value', '>', 0)
         ->exists();
 
+    // Default eligibility based on successful local purchase
     $result['show_distributor_price'] = $hasPurchasedProduct;
 
     /*
     |--------------------------------------------------------------------------
-    | STEP 2: Fetch Ignite membership details
+    | STEP 2: Fetch Ignite member details
     |--------------------------------------------------------------------------
+    | Exactly the same SDK call as UserDashboardController.
+    | Do not modify BA ID or append -001.
     */
+
+    $baId = $user->distributor_id;
 
     try {
 
-        // Normalize BA ID to TC-001
-        $baId = preg_replace(
-            '/(?:-\d{3,})+$/',
-            '',
-            strtoupper(trim($user->distributor_id))
-        ) . '-001';
+        $response = $this->ignite->memberDetails($baId);
 
-        $cacheKey = 'ignite_ba_pricing_details:' . $baId;
+        if (
+            (string) ($response['code'] ?? '') !==
+            (string) ResultCode::OK->value
+        ) {
+            Log::warning('[Profile] Ignite memberDetails failed', [
+                'user_id' => $user->id,
+                'ba_id'   => $baId,
+                'code'    => $response['code'] ?? null,
+                'message' => $response['msg']
+                    ?? $response['message']
+                    ?? null,
+            ]);
 
-        // Check cached membership details
-        $member = Cache::get($cacheKey);
-
-        if (!is_array($member)) {
-
-            // Use existing Ignite helper function
-            $response = $this->getPlacementMemberDetails($baId);
-
-            if (
-                (string) ($response['code'] ?? '') !==
-                (string) ResultCode::OK->value ||
-                empty($response['data']['member_id'])
-            ) {
-                Log::warning('[Ignite] BA membership details failed', [
-                    'user_id' => $user->id,
-                    'ba_id'   => $baId,
-                    'code'    => $response['code'] ?? null,
-                    'message' => $response['msg']
-                        ?? $response['message']
-                        ?? null,
-                ]);
-
-                return $result;
-            }
-
-            $data = $response['data'] ?? [];
-
-            $member = [
-                'qualified_at' => $data['qualified_at'] ?? null,
-
-                'membership_status' => $data['membership_status'] ?? null,
-            ];
-
-            // Cache Ignite membership details for 5 minutes
-            Cache::put(
-                $cacheKey,
-                $member,
-                now()->addMinutes(5)
-            );
+            return $result;
         }
+
+        $data = $response['data'] ?? [];
 
         /*
         |--------------------------------------------------------------------------
-        | STEP 3: Set membership information
+        | STEP 3: Extract membership details
+        |--------------------------------------------------------------------------
+        | Same fields as Dashboard API.
+        */
+
+        $result['qualified_at'] =
+            $data['qualified_at'] ?? null;
+
+        $result['membership_status'] =
+            $data['membership_status'] ?? null;
+
+        /*
+        |--------------------------------------------------------------------------
+        | STEP 4: Check qualification and activation
         |--------------------------------------------------------------------------
         */
 
-        $result['qualified_at'] = $member['qualified_at'] ?? null;
-
-        $result['membership_status'] = $member['membership_status'] ?? null;
-
-        // Check whether BA is qualified
         $isQualified = !empty($result['qualified_at']);
 
-        // Check whether BA is activated
         $isActivated = strtolower(
             trim((string) $result['membership_status'])
         ) === 'active';
 
         /*
         |--------------------------------------------------------------------------
-        | STEP 4: Final distributor price eligibility
+        | STEP 5: Final BA pricing eligibility
         |--------------------------------------------------------------------------
         |
-        | BA Price = true when:
-        |
-        | 1. First eligible product purchased
+        | TRUE:
+        | - First successful commissionable product purchase
         | OR
-        | 2. BA is Qualified AND Activated
+        | - Existing Qualified AND Active BA
+        |
+        | FALSE:
+        | - No eligible purchase and not Qualified & Active
         |
         */
 
@@ -7164,12 +7555,12 @@ protected function getDistributorPricingDetails(User $user): array
             ($isQualified && $isActivated)
         );
 
-        Log::info('[Ignite] BA pricing details', [
+        Log::info('[Profile] Ignite membership details', [
             'user_id'                => $user->id,
             'ba_id'                  => $baId,
-            'has_purchased_product'  => $hasPurchasedProduct,
             'qualified_at'           => $result['qualified_at'],
             'membership_status'      => $result['membership_status'],
+            'has_purchased_product'  => $hasPurchasedProduct,
             'is_qualified'           => $isQualified,
             'is_activated'           => $isActivated,
             'show_distributor_price' => $result['show_distributor_price'],
@@ -7177,12 +7568,13 @@ protected function getDistributorPricingDetails(User $user): array
 
     } catch (\Throwable $e) {
 
-        Log::error('[Ignite] BA pricing details error', [
+        Log::error('[Profile] Ignite memberDetails exception', [
             'user_id' => $user->id,
+            'ba_id'   => $baId,
             'error'   => $e->getMessage(),
         ]);
 
-        // Retain local purchase eligibility if Ignite fails
+        // Retain local purchase eligibility if Ignite API fails
     }
 
     return $result;
