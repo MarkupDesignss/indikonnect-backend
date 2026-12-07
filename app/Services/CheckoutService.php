@@ -6606,7 +6606,7 @@ class CheckoutService
                     if ($product) {
                         StockMovement::create([
                             'product_id'               => $line->product_id,
-                            'item_reference_id'        => $line->item_reference_id,
+                           // 'item_reference_id'        => $line->item_reference_id,
                             'quantity'                 => -$line->quantity,
                             'available_quantity_after' => $product->stock_quantity,
                             'reason'                   => 'Order confirmed: ' . $order->order_reference . ' [' . $line->item_reference_id . ']',
