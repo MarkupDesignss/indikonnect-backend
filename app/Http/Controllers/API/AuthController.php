@@ -3415,11 +3415,16 @@ class AuthController extends Controller
                 */
 
                 // Send BA IDs without -001 suffix
+                // $placementValidationId = preg_replace(
+                //     '/-001$/',
+                //     '',
+                //     $preferredId
+                // );
                 $placementValidationId = preg_replace(
-                    '/-001$/',
+                    '/(?:-\d{3,})+$/',
                     '',
-                    $preferredId
-                );
+                    strtoupper(trim($preferredId))
+                ) . '-' . $trackingCentre;
 
                 // Left = 1, Right = 2
                 $side = $request->placement_leg === 'left' ? 1 : 2;
@@ -6415,10 +6420,16 @@ class AuthController extends Controller
                     ]);
 
                     // NEW: Validate placement directly from Ignite
+                    // $this->validateIgnitePlacement(
+                    //     $user->sponsor_id,
+                    //     $user->preferred_placement_ba_id,
+                    //     $user->placement_leg
+                    // );
                     $this->validateIgnitePlacement(
                         $user->sponsor_id,
                         $user->preferred_placement_ba_id,
-                        $user->placement_leg
+                        $user->placement_leg,
+                        (string) $user->placement_tracking_centre
                     );
 
                     $registrationLog('info', '[IGNITE][VALIDATE_PLACEMENT][SUCCESS]', [
@@ -10608,95 +10619,136 @@ class AuthController extends Controller
     }
 
     private function validateIgnitePlacement(
-        string $sponsorId,
-        string $preferredId,
-        string $placementLeg
-    ): array {
-        $startedAt = microtime(true);
-        $requestId = request()->attributes->get('registration_request_id')
-            ?? (string) Str::uuid();
+    string $sponsorId,
+    string $preferredId,
+    string $placementLeg,
+    string $trackingCentre
+): array {
 
-        // Remove TC suffix from BA IDs (existing normalization).
-        $sponsorBaId = preg_replace(
-            '/(?:-\d{3,})+$/', '', strtoupper(trim($sponsorId))
-        );
-        $placementBaId = preg_replace(
-            '/(?:-\d{3,})+$/', '', strtoupper(trim($preferredId))
-        );
+    $startedAt = microtime(true);
 
-        $side = match ($placementLeg) {
-            'left' => 1,
-            'right' => 2,
-            default => throw \Illuminate\Validation\ValidationException::withMessages([
+    $requestId = request()->attributes->get('registration_request_id')
+        ?? (string) Str::uuid();
+
+    // Sponsor BA ID without suffix
+    $sponsorBaId = preg_replace(
+        '/(?:-\d{3,})+$/',
+        '',
+        strtoupper(trim($sponsorId))
+    );
+
+    // Validate selected tracking centre
+    if (!in_array($trackingCentre, ['001', '002', '003'], true)) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'placement_tracking_centre' => 'Invalid tracking centre.',
+        ]);
+    }
+
+    // Placement BA ID with selected TC suffix
+    $placementBaId = preg_replace(
+        '/(?:-\d{3,})+$/',
+        '',
+        strtoupper(trim($preferredId))
+    ) . '-' . $trackingCentre;
+
+    // Left = 1, Right = 2
+    $side = match ($placementLeg) {
+        'left' => 1,
+        'right' => 2,
+
+        default => throw
+            \Illuminate\Validation\ValidationException::withMessages([
                 'placement_leg' => 'Invalid placement side.',
             ]),
-        };
+    };
 
-        $context = [
-            'request_id' => $requestId,
-            'endpoint' => '/members/validatePlacement',
-            'sponsor_ba_id' => $sponsorBaId,
-            'placement_ba_id' => $placementBaId,
-            'placement_leg' => $placementLeg,
-            'side' => $side,
-        ];
+    $context = [
+        'request_id' => $requestId,
+        'endpoint' => '/members/validatePlacement',
+        'sponsor_ba_id' => $sponsorBaId,
+        'placement_ba_id' => $placementBaId,
+        'placement_tracking_centre' => $trackingCentre,
+        'placement_leg' => $placementLeg,
+        'side' => $side,
+    ];
 
-        self::runLogSafely(fn () => Log::channel('registration')->info(
-            '[IGNITE][PLACEMENT_HELPER][REQUEST]', $context
+    self::runLogSafely(fn () => Log::channel('registration')->info(
+        '[IGNITE][PLACEMENT_HELPER][REQUEST]',
+        $context
+    ));
+
+    try {
+
+        $response = $this->ignite->validatePlacement(
+            $sponsorBaId,
+            $placementBaId,
+            $side
+        );
+
+    } catch (\Throwable $e) {
+
+        self::runLogSafely(fn () => Log::channel('registration')->error(
+            '[IGNITE][PLACEMENT_HELPER][EXCEPTION]',
+            array_merge($context, [
+                'exception_type' => get_class($e),
+                'http_status' => 503,
+                'duration_ms' => round(
+                    (microtime(true) - $startedAt) * 1000,
+                    2
+                ),
+            ])
         ));
 
-        try {
-            $response = $this->ignite->validatePlacement(
-                $sponsorBaId, $placementBaId, $side
-            );
-        } catch (\Throwable $e) {
-            self::runLogSafely(fn () => Log::channel('registration')->error(
-                '[IGNITE][PLACEMENT_HELPER][EXCEPTION]',
-                array_merge($context, [
-                    'exception_type' => get_class($e),
-                    'http_status' => 503,
-                    'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
-                ])
-            ));
-
-            $this->placementProblem(
-                'preferred_placement_ba_id',
-                'Unable to validate placement. Please try again.',
-                503
-            );
-        }
-
-        $code = $response['code'] ?? null;
-        $success = (string) ($code ?? '') === (string) ResultCode::OK->value;
-        $context['code'] = $code;
-        $context['success'] = $success;
-        $context['duration_ms'] = round((microtime(true) - $startedAt) * 1000, 2);
-
-        self::runLogSafely(fn () => Log::channel('registration')->log(
-            $success ? 'info' : 'warning',
-            '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
-            $context
-        ));
-
-        if (!$success) {
-            $serviceError = $code === null || in_array(
-                (string) $code, ['1001', '1002', '1003'], true
-            );
-            $status = $serviceError ? 503 : 422;
-
-            self::runLogSafely(fn () => Log::channel('registration')->warning(
-                '[IGNITE][PLACEMENT_HELPER][REJECTED]',
-                array_merge($context, ['http_status' => $status])
-            ));
-
-            $this->placementProblem(
-                'preferred_placement_ba_id',
-                ($response['msg'] ?? '') ?: 'Invalid placement selection.',
-                $status
-            );
-        }
-
-        return $response;
+        $this->placementProblem(
+            'preferred_placement_ba_id',
+            'Unable to validate placement. Please try again.',
+            503
+        );
     }
+
+    $code = $response['code'] ?? null;
+
+    $success = (string) ($code ?? '') ===
+        (string) ResultCode::OK->value;
+
+    $context['code'] = $code;
+    $context['success'] = $success;
+    $context['duration_ms'] = round(
+        (microtime(true) - $startedAt) * 1000,
+        2
+    );
+
+    self::runLogSafely(fn () => Log::channel('registration')->log(
+        $success ? 'info' : 'warning',
+        '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
+        $context
+    ));
+
+    if (!$success) {
+
+        $serviceError = $code === null || in_array(
+            (string) $code,
+            ['1001', '1002', '1003'],
+            true
+        );
+
+        $status = $serviceError ? 503 : 422;
+
+        self::runLogSafely(fn () => Log::channel('registration')->warning(
+            '[IGNITE][PLACEMENT_HELPER][REJECTED]',
+            array_merge($context, [
+                'http_status' => $status,
+            ])
+        ));
+
+        $this->placementProblem(
+            'preferred_placement_ba_id',
+            ($response['msg'] ?? '') ?: 'Invalid placement selection.',
+            $status
+        );
+    }
+
+    return $response;
+}
 
 }
