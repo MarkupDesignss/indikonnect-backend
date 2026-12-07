@@ -1159,608 +1159,1205 @@ class CheckoutService
     //     ];
     // }
 
-    public function calculateSummary(
-        int $userId,
-        ?int $addressId = null,
-        ?string $couponCode = null,
-        ?int $shippingMethodId = null,
-        ?int $redemptionId = null,
-        ?int $buyNowProductId = null,
-        ?int $buyNowVariantId = null,
-        ?int $buyNowQuantity = null
-    ): array {
-        // Fetch address if ID is provided
-        $address = null;
-        if ($addressId !== null) {
-            $address = Address::find($addressId);
-            if (!$address) {
-                throw new Exception('Invalid address ID');
-            }
+    // public function calculateSummary(
+    //     int $userId,
+    //     ?int $addressId = null,
+    //     ?string $couponCode = null,
+    //     ?int $shippingMethodId = null,
+    //     ?int $redemptionId = null,
+    //     ?int $buyNowProductId = null,
+    //     ?int $buyNowVariantId = null,
+    //     ?int $buyNowQuantity = null
+    // ): array {
+    //     // Fetch address if ID is provided
+    //     $address = null;
+    //     if ($addressId !== null) {
+    //         $address = Address::find($addressId);
+    //         if (!$address) {
+    //             throw new Exception('Invalid address ID');
+    //         }
+    //     }
+
+    //     $user = User::findOrFail($userId);
+
+    //     /*
+    // |--------------------------------------------------------------------------
+    // | Cart / Buy Now
+    // |--------------------------------------------------------------------------
+    // */
+
+    //     $isBuyNow = $buyNowProductId !== null || $buyNowVariantId !== null;
+
+    //     if ($isBuyNow) {
+    //         if (!$buyNowQuantity || $buyNowQuantity < 1) {
+    //             throw new Exception('Invalid product quantity');
+    //         }
+
+    //         $product = null;
+    //         $variant = null;
+    //         $variantAttributes = null;
+    //         $variantSku = null;
+    //         $variantId = null;
+
+    //         if ($buyNowVariantId) {
+    //             $variant = ProductVariant::with(['product.taxCategory', 'product.images', 'product.primaryImage'])
+    //                 ->findOrFail($buyNowVariantId);
+
+    //             $product = $variant->product;
+    //             $variantId = $variant->id;
+    //             $variantSku = $variant->sku;
+    //             $variantAttributes = $variant->attributes;
+    //         } else {
+    //             $product = Product::with(['taxCategory', 'images', 'primaryImage'])
+    //                 ->findOrFail($buyNowProductId);
+    //         }
+
+    //         $item = new \stdClass();
+    //         $item->product_id = $product->id;
+    //         $item->variant_id = $variantId;
+    //         $item->variant_sku = $variantSku;
+    //         $item->variant_attributes = $variantAttributes;
+    //         $item->quantity = $buyNowQuantity;
+    //         $item->product = $product;
+    //         $item->variant = $variant;
+
+    //         // $mandatoryItems = $this->buildMandatoryItemsForBuyNow($buyNowProductId, $buyNowVariantId);
+
+    //         // $cartItems = collect([$item])->merge($mandatoryItems);
+    //         $cartItems = collect([$item]);
+    //     } else {
+    //         $cart = Cart::with([
+    //             'items.product.taxCategory',
+    //             'items.product.images',
+    //             'items.product.primaryImage',
+    //             'items.variant',
+    //         ])
+    //             ->where('user_id', $userId)
+    //             ->first();
+
+    //         if (!$cart) {
+    //             $cart = Cart::create(['user_id' => $userId]);
+    //             $cart->load([
+    //                 'items.product.taxCategory',
+    //                 'items.product.images',
+    //                 'items.product.primaryImage',
+    //                 'items.variant',
+    //             ]);
+    //         }
+
+    //         // $this->ensureMandatoryProductsInCart($cart);
+
+    //         $cart->load([
+    //             'items.product.taxCategory',
+    //             'items.product.images',
+    //             'items.product.primaryImage',
+    //             'items.variant',
+    //         ]);
+
+    //         if ($cart->items->isEmpty()) {
+    //             throw new Exception('Cart is empty');
+    //         }
+
+    //         $cartItems = $cart->items;
+    //     }
+
+    //     $comboChildren = $this->buildComboChildrenMap(
+    //         collect($cartItems)->pluck('product')->filter()->unique('id')->values()
+    //     );
+
+    //     /*
+    // |--------------------------------------------------------------------------
+    // | Calculate Subtotal
+    // |--------------------------------------------------------------------------
+    // */
+
+    //     $subtotal = 0;
+    //     $productDetails = [];
+
+    //     foreach ($cartItems as $item) {
+    //         $hasVariant = isset($item->variant) && $item->variant !== null;
+
+    //         if ($hasVariant) {
+    //             $unitPrice = $user->isDistributor()
+    //                 ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+    //                 : $item->variant->retail_price;
+
+    //             // RECORD ONLY — tax category name & actual rate
+    //             $taxCategoryName = $item->product->taxCategory?->name ?? 'No Tax';
+    //             $taxCategoryRate = $item->product->taxCategory?->rate ?? 0;
+
+    //             // CALCULATION — forced to 0
+    //             $taxRate = 0;
+
+    //             $variantImages = [];
+    //             if ($item->variant->images) {
+    //                 foreach ($item->variant->images as $image) {
+    //                     $variantImages[] = [
+    //                         'id' => $image->id,
+    //                         'image' => $image->image,
+    //                         'image_url' => asset('storage/' . $image->image),
+    //                         'is_primary' => $image->is_primary,
+    //                         'sort_order' => $image->sort_order,
+    //                     ];
+    //                 }
+    //             }
+
+    //             $primaryImage = $item->variant->images->where('is_primary', true)->first()
+    //                 ?? $item->variant->images->first();
+
+    //             $primaryImageUrl = $primaryImage ? asset('storage/' . $primaryImage->image) : null;
+    //         } else {
+    //             $unitPrice = $user->isDistributor()
+    //                 ? ($item->product->distributor_price ?? $item->product->retail_price)
+    //                 : $item->product->retail_price;
+
+    //             // RECORD ONLY — tax category name & actual rate
+    //             $taxCategoryName = $item->product->taxCategory?->name ?? 'No Tax';
+    //             $taxCategoryRate = $item->product->taxCategory?->rate;
+    //             if ($taxCategoryRate === null && ($item->product->product_type ?? 'single') === 'combo') {
+    //                 $taxCategoryRate = $this->resolveComboTaxRate($item->product);
+    //             }
+    //             $taxCategoryRate = $taxCategoryRate ?? 0;
+
+    //             // CALCULATION — forced to 0
+    //             $taxRate = 0;
+
+    //             $variantImages = [];
+
+    //             $productImages = [];
+    //             if ($item->product->images) {
+    //                 foreach ($item->product->images as $image) {
+    //                     $productImages[] = [
+    //                         'id' => $image->id,
+    //                         'image' => $image->image,
+    //                         'image_url' => asset('storage/' . $image->image),
+    //                         'is_primary' => $image->is_primary,
+    //                         'sort_order' => $image->sort_order,
+    //                     ];
+    //                 }
+    //             }
+
+    //             $primaryImageUrl = $item->product->primaryImage
+    //                 ? asset('storage/' . $item->product->primaryImage->image)
+    //                 : null;
+    //         }
+
+    //         $lineTotal = $unitPrice * $item->quantity;
+    //         $subtotal += $lineTotal;
+
+    //         $productShippingCharge = $item->product->shipping_charge ?? 0;
+    //         $lineShippingCharge = $productShippingCharge * $item->quantity;
+
+    //         $productServiceCharge = $item->product->service_charge ?? 0;
+    //         $lineServiceCharge = $productServiceCharge !== null
+    //             ? ((float) $productServiceCharge * $item->quantity)
+    //             : 0;
+
+    //         $productDetails[] = [
+    //             'item' => $item,
+    //             'has_variant' => $hasVariant,
+    //             'variant_id' => $hasVariant ? $item->variant->id : null,
+    //             'variant_sku' => $hasVariant ? $item->variant->sku : null,
+    //             'variant_attributes' => $hasVariant ? $item->variant->attributes : null,
+    //             'unitPrice' => $unitPrice,
+    //             'lineTotal' => $lineTotal,
+    //             'taxRate' => $taxRate,                    // CALCULATION (0)
+    //             'taxCategoryRate' => $taxCategoryRate,    // RECORD ONLY
+    //             'taxCategoryName' => $taxCategoryName,    // RECORD ONLY
+    //             'images' => $hasVariant ? $variantImages : $productImages,
+    //             'primary_image' => $hasVariant ? $primaryImageUrl : $primaryImageUrl,
+    //             'product_shipping_charge' => $productShippingCharge,
+    //             'line_shipping_charge' => $lineShippingCharge,
+    //             'product_service_charge' => $productServiceCharge,
+    //             'line_service_charge' => $lineServiceCharge,
+    //             'product_type' => $item->product && $this->isComboProduct($item->product) ? 'combo' : 'single',
+    //             'combo_products' => $item->product && $this->isComboProduct($item->product)
+    //                 ? ($comboChildren[$item->product->id] ?? [])
+    //                 : [],
+    //         ];
+    //     }
+
+    //     /*
+    // |--------------------------------------------------------------------------
+    // | Coupon
+    // |--------------------------------------------------------------------------
+    // */
+
+    //     $couponDiscount = 0;
+    //     $couponData = null;
+
+    //     if ($couponCode) {
+    //         $coupon = Coupon::where('code', strtoupper($couponCode))->first();
+    //         $validationResult = $this->validateCouponForUser($coupon, $userId);
+
+    //         if ($validationResult !== true) {
+    //             throw new Exception($validationResult);
+    //         }
+
+    //         if ($coupon && $coupon->isValid() && $this->validateCouponForUser($coupon, $userId)) {
+    //             $couponDiscount = $this->calculateCouponDiscount($coupon, $subtotal);
+    //             $couponData = [
+    //                 'code' => $coupon->code,
+    //                 'title' => $coupon->title,
+    //                 'type' => $coupon->type,
+    //                 'value' => (string) $coupon->value,
+    //                 'discount_amount' => round($couponDiscount, 2),
+    //             ];
+    //         } else {
+    //             throw new Exception('Invalid coupon code');
+    //         }
+    //     }
+
+    //     $subtotalAfterDiscount = $subtotal - $couponDiscount;
+
+    //     /*
+    // |--------------------------------------------------------------------------
+    // | Shipping
+    // |--------------------------------------------------------------------------
+    // */
+
+    //     $shippingCost = 0;
+    //     $shippingData = null;
+    //     $shippingBreakdown = [];
+
+    //     $totalServiceCharge = 0;
+
+    //     foreach ($productDetails as $product) {
+    //         $unitShipping = $product['product_shipping_charge'];
+    //         $qty = $product['item']->quantity;
+    //         $lineShipping = $product['line_shipping_charge'];
+    //         $shippingCost += $lineShipping;
+
+    //         $totalServiceCharge += $product['line_service_charge'];
+
+    //         $shippingBreakdown[] = [
+    //             'product_id' => $product['item']->product_id,
+    //             'product_name' => $product['item']->product->name,
+    //             'variant_id' => $product['variant_id'] ?? null,
+    //             'variant_sku' => $product['variant_sku'] ?? null,
+    //             'quantity' => $qty,
+    //             'shipping_charge_per_unit' => round($unitShipping, 2),
+    //             'total_shipping_charge' => round($lineShipping, 2),
+    //             'service_charge_per_unit' => $product['product_service_charge'] !== null
+    //                 ? round((float) $product['product_service_charge'], 2)
+    //                 : null,
+    //             'total_service_charge' => $product['product_service_charge'] !== null
+    //                 ? round($product['line_service_charge'], 2)
+    //                 : null,
+    //             'product_type' => $product['product_type'] ?? 'single',
+    //             'combo_products' => $product['combo_products'] ?? [],
+    //         ];
+    //     }
+
+    //     if ($shippingCost > 0) {
+    //         $shippingData = [
+    //             'name' => 'Product Shipping',
+    //             'cost' => round($shippingCost, 2),
+    //         ];
+    //     }
+
+    //     /*
+    // |--------------------------------------------------------------------------
+    // | Tax Variables
+    // |--------------------------------------------------------------------------
+    // */
+
+    //     $productTaxTotal = 0;
+    //     $productGstTotal = 0;
+    //     $productOtherTaxTotal = 0;
+
+    //     $itemsWithTax = [];
+    //     $taxBreakdown = [];
+    //     $taxByCategory = [];
+    //     $productTaxBreakdown = [];
+
+    //     $supplierState = config('app.supplier_state', 'Punjab');
+    //     $deliveryState = $address ? $address->state : null;
+
+    //     foreach ($productDetails as $index => $product) {
+    //         $proportion = $subtotal > 0 ? $product['lineTotal'] / $subtotal : 0;
+    //         $discountedLineTotal = $product['lineTotal'] - ($couponDiscount * $proportion);
+
+    //         // CALCULATION — only taxRate (0) used
+    //         $taxRate = $product['taxRate'];
+    //         $taxAmount = ($discountedLineTotal * $taxRate) / 100;
+    //         $productTaxTotal += $taxAmount;
+
+    //         // RECORD ONLY — actual DB rate
+    //         $recordTaxRate = $product['taxCategoryRate'];
+
+    //         if ($taxRate == 18) {
+    //             $productGstTotal += $taxAmount;
+    //         } else {
+    //             $productOtherTaxTotal += $taxAmount;
+    //         }
+
+    //         $productName = $product['item']->product->name;
+    //         $allowed_purchsed = $product['item']->product->allowed_purchsed;
+    //         $productCommisionValue = $product['item']->product->commission_value;
+    //         $productQuantity = $product['item']->product->stock_quantity;
+    //         $productKey = 'product_' . ($index + 1) . '_' . str_replace(' ', '_', strtolower($productName));
+
+    //         $serviceChargePerUnit = $product['product_service_charge'] !== null
+    //             ? round((float) $product['product_service_charge'], 2)
+    //             : null;
+    //         $lineServiceChargeVal = $product['product_service_charge'] !== null
+    //             ? round($product['line_service_charge'], 2)
+    //             : null;
+
+    //         // Product Tax Breakdown — tax_category sirf record ke liye
+    //         $productTaxBreakdown[$productKey] = [
+    //             'product_id' => $product['item']->product_id,
+    //             'product_name' => $productName,
+    //             'allowed_purchsed' => $allowed_purchsed,
+    //             'commision_value' => $productCommisionValue,
+    //             'max_stock' => $productQuantity,
+    //             'product_code' => $product['item']->product->product_code,
+    //             'variant_id' => $product['variant_id'] ?? null,
+    //             'variant_sku' => $product['variant_sku'] ?? null,
+    //             'variant_attributes' => $product['variant_attributes'] ?? null,
+    //             'quantity' => $product['item']->quantity,
+    //             'unit_price' => round($product['unitPrice'], 2),
+    //             'tax_category' => $product['taxCategoryName'],   // record only
+    //             'tax_rate' => (string) $recordTaxRate . '%',     // actual DB rate
+    //             'taxable_value' => round($discountedLineTotal, 2),
+    //             'tax_amount' => round($taxAmount, 2),
+    //             'line_total_after_tax' => round($discountedLineTotal + $taxAmount, 2),
+    //             'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
+    //             'total_shipping_charge' => round($product['line_shipping_charge'], 2),
+    //             'service_charge_per_unit' => $serviceChargePerUnit,
+    //             'total_service_charge' => $lineServiceChargeVal,
+    //             'images' => $product['images'],
+    //             'primary_image' => $product['primary_image'],
+    //             'product_type' => $product['product_type'] ?? 'single',
+    //             'combo_products' => $product['combo_products'] ?? [],
+    //         ];
+
+    //         // CGST / SGST / IGST
+    //         $cgst = 0;
+    //         $sgst = 0;
+    //         $igst = 0;
+
+    //         if ($deliveryState) {
+    //             if (strtolower($deliveryState) === strtolower($supplierState)) {
+    //                 $cgst = $taxAmount / 2;
+    //                 $sgst = $taxAmount / 2;
+    //             } else {
+    //                 $igst = $taxAmount;
+    //             }
+    //         } else {
+    //             $igst = $taxAmount;
+    //         }
+
+    //         // Items With Tax — tax_category sirf record ke liye
+    //         $itemsWithTax[] = [
+    //             'product_id' => $product['item']->product_id,
+    //             'product_name' => $product['item']->product->name,
+    //             'product_code' => $product['item']->product->product_code,
+    //             'variant_id' => $product['variant_id'] ?? null,
+    //             'variant_sku' => $product['variant_sku'] ?? null,
+    //             'variant_attributes' => $product['variant_attributes'] ?? null,
+    //             'quantity' => $product['item']->quantity,
+    //             'unit_price' => round($product['unitPrice'], 2),
+    //             'tax_category' => $product['taxCategoryName'],   // record only
+    //             'tax_rate' => (string) $recordTaxRate . '%',     // actual DB rate
+    //             'taxable_value' => round($discountedLineTotal, 2),
+    //             'cgst' => round($cgst, 2),
+    //             'sgst' => round($sgst, 2),
+    //             'igst' => round($igst, 2),
+    //             'total_tax' => round($taxAmount, 2),
+    //             'line_total' => round($discountedLineTotal + $taxAmount, 2),
+    //             'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
+    //             'total_shipping_charge' => round($product['line_shipping_charge'], 2),
+    //             'service_charge_per_unit' => $serviceChargePerUnit,
+    //             'total_service_charge' => $lineServiceChargeVal,
+    //             'images' => $product['images'],
+    //             'primary_image' => $product['primary_image'],
+    //             'product_type' => $product['product_type'] ?? 'single',
+    //             'combo_products' => $product['combo_products'] ?? [],
+    //         ];
+
+    //         // Tax Breakdown — tax_category sirf record ke liye
+    //         $taxBreakdown[] = [
+    //             'product_name' => $product['item']->product->name,
+    //             'variant_sku' => $product['variant_sku'] ?? null,
+    //             'variant_attributes' => $product['variant_attributes'] ?? null,
+    //             'tax_category' => $product['taxCategoryName'],   // record only
+    //             'rate' => (string) $recordTaxRate . '%',         // actual DB rate
+    //             'cgst' => round($cgst, 2),
+    //             'sgst' => round($sgst, 2),
+    //             'igst' => round($igst, 2),
+    //             'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
+    //             'total_shipping_charge' => round($product['line_shipping_charge'], 2),
+    //             'service_charge_per_unit' => $serviceChargePerUnit,
+    //             'total_service_charge' => $lineServiceChargeVal,
+    //         ];
+
+    //         // Tax By Category
+    //         $categoryKey = $product['taxCategoryName'] . '_' . $recordTaxRate;
+
+    //         if (!isset($taxByCategory[$categoryKey])) {
+    //             $taxByCategory[$categoryKey] = [
+    //                 'category' => $product['taxCategoryName'],
+    //                 'rate' => (string) $recordTaxRate, // actual DB rate
+    //                 'taxable_amount' => 0,
+    //                 'tax_amount' => 0,
+    //                 'cgst' => 0,
+    //                 'sgst' => 0,
+    //                 'igst' => 0,
+    //                 'is_gst' => ($recordTaxRate == 18),
+    //             ];
+    //         }
+
+    //         $taxByCategory[$categoryKey]['taxable_amount'] += $discountedLineTotal;
+    //         $taxByCategory[$categoryKey]['tax_amount'] += $taxAmount;
+    //         $taxByCategory[$categoryKey]['cgst'] += $cgst;
+    //         $taxByCategory[$categoryKey]['sgst'] += $sgst;
+    //         $taxByCategory[$categoryKey]['igst'] += $igst;
+    //     }
+
+    //     $totalTax = $productTaxTotal;
+
+    //     $subtotalAfterDiscountAndTax = $subtotalAfterDiscount + $totalTax + $shippingCost + $totalServiceCharge;
+
+    //     /*
+    // |--------------------------------------------------------------------------
+    // | Coins
+    // |--------------------------------------------------------------------------
+    // */
+
+    //     $coinRedemptionData = null;
+    //     $coinsUsed          = 0;
+    //     $amountRedeemed     = 0;
+    //     $coinBalance        = 0;
+    //     $maxCoinsRedeemable = 0;
+    //     $coinBreakdown      = ['yellow' => 0, 'blue' => 0];
+
+    //     if ($user->isDistributor() && !empty($user->distributor_id)) {
+    //         $member = Cache::remember("ignite_member_{$user->distributor_id}", 60, function () use ($user) {
+    //             $resp = app(\App\Sdks\Partner\IgniteClient::class)->memberDetails($user->distributor_id);
+    //             if (($resp['code'] ?? null) !== \App\Sdks\Partner\ResultCode::OK->value) {
+    //                 return [];
+    //             }
+    //             return $resp['data'];
+    //         });
+
+    //         $yellowBal = (int) ($member['yellow_bal'] ?? 0);
+    //         $blueBal   = (int) ($member['blue_bal']   ?? 0);
+
+    //         $coinBreakdown = [
+    //             'yellow' => $yellowBal,
+    //             'blue'   => $blueBal,
+    //         ];
+
+    //         $coinBalance        = $yellowBal + $blueBal;
+    //         $maxCoinsRedeemable = $coinBalance;
+
+    //         if ($redemptionId !== null) {
+    //             $redemption = CoinRedemption::where('id', $redemptionId)
+    //                 ->where('user_id', $userId)
+    //                 ->first();
+
+    //             if (!$redemption) {
+    //                 throw new Exception('Invalid redemption ID');
+    //             }
+
+    //             if (strtolower($redemption->status) === 'authorized') {
+    //                 throw new Exception('This coin redemption has already been used.');
+    //             }
+
+    //             $coinsUsed      = (int) $redemption->coins_used;
+    //             $amountRedeemed = (float) $redemption->amount_redeemed;
+
+    //             if ($coinsUsed > $coinBalance) {
+    //                 throw new Exception(
+    //                     'Insufficient coin balance. Redemption requires ' .
+    //                         $coinsUsed . ' coins, available: ' . $coinBalance . '.'
+    //                 );
+    //             }
+
+    //             $coinRedemptionData = [
+    //                 'redemption_id'   => $redemption->id,
+    //                 'coins_used'      => $coinsUsed,
+    //                 'amount_redeemed' => round($amountRedeemed, 2),
+    //                 'point_type'      => $redemption->point_type,
+    //                 'status'          => $redemption->status,
+    //                 'remaining_coins' => $coinBalance - $coinsUsed,
+    //             ];
+    //         }
+    //     }
+
+    //     $grandTotal = round($subtotalAfterDiscountAndTax - $amountRedeemed, 2);
+
+    //     return [
+    //         'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+
+    //         'subtotal' => round($subtotal, 2),
+    //         'coupon_discount' => round($couponDiscount, 2),
+    //         'coupon' => $couponData,
+    //         'subtotal_after_discount' => round($subtotalAfterDiscount, 2),
+
+    //         'product_tax_breakdown' => $productTaxBreakdown,
+    //         'tax_summary' => [
+    //             'gst_18_percent' => round($productGstTotal, 2),
+    //             'other_tax' => round($productOtherTaxTotal, 2),
+    //             'total_product_tax' => round($productTaxTotal, 2),
+    //         ],
+    //         'total_tax' => round($totalTax, 2),
+    //         'tax_by_category' => array_values($taxByCategory),
+
+    //         'shipping_cost' => round($shippingCost, 2),
+    //         'shipping_method' => $shippingData,
+
+    //         'shipping_breakdown' => $shippingBreakdown,
+
+    //         'service_charge' => round($totalServiceCharge, 2),
+
+    //         'subtotal_after_discount_and_tax' => round($subtotalAfterDiscountAndTax, 2),
+
+    //         'coin_balance' => $coinBalance,
+    //         'coin_breakdown' => $coinBreakdown,
+    //         'max_coins_redeemable' => $maxCoinsRedeemable,
+    //         'coins_used' => $coinsUsed,
+    //         'amount_redeemed' => $amountRedeemed,
+    //         'coin_redemption' => $coinRedemptionData,
+
+    //         'grand_total' => $grandTotal,
+
+    //         'tax_breakdown' => $taxBreakdown,
+
+    //         'delivery_address' => $address ? [
+    //             'id' => $address->id,
+    //             'full_address' => $this->formatAddress($address),
+    //             'state' => $address->state,
+    //         ] : null,
+
+    //         'summary' => [
+    //             'subtotal' => round($subtotal, 2),
+    //             'less_coupon' => round($couponDiscount, 2),
+    //             'net_subtotal' => round($subtotalAfterDiscount, 2),
+    //             'product_gst_18' => round($productGstTotal, 2),
+    //             'product_other_tax' => round($productOtherTaxTotal, 2),
+    //             'total_tax' => round($totalTax, 2),
+    //             'plus_shipping' => round($shippingCost, 2),
+    //             'plus_service_charge' => round($totalServiceCharge, 2),
+    //             'less_coins' => round($amountRedeemed, 2),
+    //             'grand_total' => $grandTotal,
+    //             'coupon_code' => $couponData['code'] ?? null,
+    //             'tax_breakdown' => array_map(function ($item) {
+    //                 return [
+    //                     'product_name' => $item['product_name'],
+    //                     'variant_sku' => $item['variant_sku'] ?? null,
+    //                     'variant_attributes' => $item['variant_attributes'] ?? null,
+    //                     'tax_category' => $item['tax_category'],   // record only
+    //                     'rate' => (float) str_replace('%', '', $item['rate']),
+    //                     'shipping_charge_per_unit' => $item['shipping_charge_per_unit'] ?? 0,
+    //                     'total_shipping_charge' => $item['total_shipping_charge'] ?? 0,
+    //                     'service_charge_per_unit' => $item['service_charge_per_unit'] ?? null,
+    //                     'total_service_charge' => $item['total_service_charge'] ?? null,
+    //                 ];
+    //             }, $taxBreakdown),
+    //         ],
+    //     ];
+    // }
+
+        public function calculateSummary(
+    int $userId,
+    ?int $addressId = null,
+    ?string $couponCode = null,
+    ?int $shippingMethodId = null,
+    ?int $redemptionId = null,
+    ?int $buyNowProductId = null,
+    ?int $buyNowVariantId = null,
+    ?int $buyNowQuantity = null
+): array {
+    // Fetch address if ID is provided
+    $address = null;
+    if ($addressId !== null) {
+        $address = Address::find($addressId);
+        if (!$address) {
+            throw new Exception('Invalid address ID');
         }
+    }
 
-        $user = User::findOrFail($userId);
+    $user = User::findOrFail($userId);
 
-        /*
+    // NEW: decide distributor price visibility
+    $showDistributorPrice = (bool) $this->shouldShowDistributorPrice($user->id);
+
+    // Effective "use distributor price" flag
+    $useDistributorPrice = $user->isDistributor() && $showDistributorPrice;
+
+    /*
     |--------------------------------------------------------------------------
     | Cart / Buy Now
     |--------------------------------------------------------------------------
     */
 
-        $isBuyNow = $buyNowProductId !== null || $buyNowVariantId !== null;
+    $isBuyNow = $buyNowProductId !== null || $buyNowVariantId !== null;
 
-        if ($isBuyNow) {
-            if (!$buyNowQuantity || $buyNowQuantity < 1) {
-                throw new Exception('Invalid product quantity');
-            }
+    if ($isBuyNow) {
+        if (!$buyNowQuantity || $buyNowQuantity < 1) {
+            throw new Exception('Invalid product quantity');
+        }
 
-            $product = null;
-            $variant = null;
-            $variantAttributes = null;
-            $variantSku = null;
-            $variantId = null;
+        $product = null;
+        $variant = null;
+        $variantAttributes = null;
+        $variantSku = null;
+        $variantId = null;
 
-            if ($buyNowVariantId) {
-                $variant = ProductVariant::with(['product.taxCategory', 'product.images', 'product.primaryImage'])
-                    ->findOrFail($buyNowVariantId);
+        if ($buyNowVariantId) {
+            $variant = ProductVariant::with(['product.taxCategory', 'product.images', 'product.primaryImage'])
+                ->findOrFail($buyNowVariantId);
 
-                $product = $variant->product;
-                $variantId = $variant->id;
-                $variantSku = $variant->sku;
-                $variantAttributes = $variant->attributes;
-            } else {
-                $product = Product::with(['taxCategory', 'images', 'primaryImage'])
-                    ->findOrFail($buyNowProductId);
-            }
-
-            $item = new \stdClass();
-            $item->product_id = $product->id;
-            $item->variant_id = $variantId;
-            $item->variant_sku = $variantSku;
-            $item->variant_attributes = $variantAttributes;
-            $item->quantity = $buyNowQuantity;
-            $item->product = $product;
-            $item->variant = $variant;
-
-            // $mandatoryItems = $this->buildMandatoryItemsForBuyNow($buyNowProductId, $buyNowVariantId);
-
-            // $cartItems = collect([$item])->merge($mandatoryItems);
-            $cartItems = collect([$item]);
+            $product = $variant->product;
+            $variantId = $variant->id;
+            $variantSku = $variant->sku;
+            $variantAttributes = $variant->attributes;
         } else {
-            $cart = Cart::with([
-                'items.product.taxCategory',
-                'items.product.images',
-                'items.product.primaryImage',
-                'items.variant',
-            ])
-                ->where('user_id', $userId)
-                ->first();
+            $product = Product::with(['taxCategory', 'images', 'primaryImage'])
+                ->findOrFail($buyNowProductId);
+        }
 
-            if (!$cart) {
-                $cart = Cart::create(['user_id' => $userId]);
-                $cart->load([
-                    'items.product.taxCategory',
-                    'items.product.images',
-                    'items.product.primaryImage',
-                    'items.variant',
-                ]);
-            }
+        $item = new \stdClass();
+        $item->product_id = $product->id;
+        $item->variant_id = $variantId;
+        $item->variant_sku = $variantSku;
+        $item->variant_attributes = $variantAttributes;
+        $item->quantity = $buyNowQuantity;
+        $item->product = $product;
+        $item->variant = $variant;
 
-            // $this->ensureMandatoryProductsInCart($cart);
+        $cartItems = collect([$item]);
+    } else {
+        $cart = Cart::with([
+            'items.product.taxCategory',
+            'items.product.images',
+            'items.product.primaryImage',
+            'items.variant',
+        ])
+            ->where('user_id', $userId)
+            ->first();
 
+        if (!$cart) {
+            $cart = Cart::create(['user_id' => $userId]);
             $cart->load([
                 'items.product.taxCategory',
                 'items.product.images',
                 'items.product.primaryImage',
                 'items.variant',
             ]);
-
-            if ($cart->items->isEmpty()) {
-                throw new Exception('Cart is empty');
-            }
-
-            $cartItems = $cart->items;
         }
 
-        $comboChildren = $this->buildComboChildrenMap(
-            collect($cartItems)->pluck('product')->filter()->unique('id')->values()
-        );
+        $cart->load([
+            'items.product.taxCategory',
+            'items.product.images',
+            'items.product.primaryImage',
+            'items.variant',
+        ]);
 
-        /*
+        if ($cart->items->isEmpty()) {
+            throw new Exception('Cart is empty');
+        }
+
+        $cartItems = $cart->items;
+    }
+
+    $comboChildren = $this->buildComboChildrenMap(
+        collect($cartItems)->pluck('product')->filter()->unique('id')->values()
+    );
+
+    /*
     |--------------------------------------------------------------------------
     | Calculate Subtotal
     |--------------------------------------------------------------------------
     */
 
-        $subtotal = 0;
-        $productDetails = [];
+    $subtotal = 0;
+    $productDetails = [];
 
-        foreach ($cartItems as $item) {
-            $hasVariant = isset($item->variant) && $item->variant !== null;
+    foreach ($cartItems as $item) {
+        $hasVariant = isset($item->variant) && $item->variant !== null;
 
-            if ($hasVariant) {
-                $unitPrice = $user->isDistributor()
-                    ? ($item->variant->distributor_price ?? $item->variant->retail_price)
-                    : $item->variant->retail_price;
+        if ($hasVariant) {
+            // CHANGED: use $useDistributorPrice
+            $unitPrice = $useDistributorPrice
+                ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+                : $item->variant->retail_price;
 
-                // RECORD ONLY — tax category name & actual rate
-                $taxCategoryName = $item->product->taxCategory?->name ?? 'No Tax';
-                $taxCategoryRate = $item->product->taxCategory?->rate ?? 0;
+            $taxCategoryName = $item->product->taxCategory?->name ?? 'No Tax';
+            $taxCategoryRate = $item->product->taxCategory?->rate ?? 0;
 
-                // CALCULATION — forced to 0
-                $taxRate = 0;
+            $taxRate = 0;
 
-                $variantImages = [];
-                if ($item->variant->images) {
-                    foreach ($item->variant->images as $image) {
-                        $variantImages[] = [
-                            'id' => $image->id,
-                            'image' => $image->image,
-                            'image_url' => asset('storage/' . $image->image),
-                            'is_primary' => $image->is_primary,
-                            'sort_order' => $image->sort_order,
-                        ];
-                    }
+            $variantImages = [];
+            if ($item->variant->images) {
+                foreach ($item->variant->images as $image) {
+                    $variantImages[] = [
+                        'id' => $image->id,
+                        'image' => $image->image,
+                        'image_url' => asset('storage/' . $image->image),
+                        'is_primary' => $image->is_primary,
+                        'sort_order' => $image->sort_order,
+                    ];
                 }
-
-                $primaryImage = $item->variant->images->where('is_primary', true)->first()
-                    ?? $item->variant->images->first();
-
-                $primaryImageUrl = $primaryImage ? asset('storage/' . $primaryImage->image) : null;
-            } else {
-                $unitPrice = $user->isDistributor()
-                    ? ($item->product->distributor_price ?? $item->product->retail_price)
-                    : $item->product->retail_price;
-
-                // RECORD ONLY — tax category name & actual rate
-                $taxCategoryName = $item->product->taxCategory?->name ?? 'No Tax';
-                $taxCategoryRate = $item->product->taxCategory?->rate;
-                if ($taxCategoryRate === null && ($item->product->product_type ?? 'single') === 'combo') {
-                    $taxCategoryRate = $this->resolveComboTaxRate($item->product);
-                }
-                $taxCategoryRate = $taxCategoryRate ?? 0;
-
-                // CALCULATION — forced to 0
-                $taxRate = 0;
-
-                $variantImages = [];
-
-                $productImages = [];
-                if ($item->product->images) {
-                    foreach ($item->product->images as $image) {
-                        $productImages[] = [
-                            'id' => $image->id,
-                            'image' => $image->image,
-                            'image_url' => asset('storage/' . $image->image),
-                            'is_primary' => $image->is_primary,
-                            'sort_order' => $image->sort_order,
-                        ];
-                    }
-                }
-
-                $primaryImageUrl = $item->product->primaryImage
-                    ? asset('storage/' . $item->product->primaryImage->image)
-                    : null;
             }
 
-            $lineTotal = $unitPrice * $item->quantity;
-            $subtotal += $lineTotal;
+            $primaryImage = $item->variant->images->where('is_primary', true)->first()
+                ?? $item->variant->images->first();
 
-            $productShippingCharge = $item->product->shipping_charge ?? 0;
-            $lineShippingCharge = $productShippingCharge * $item->quantity;
+            $primaryImageUrl = $primaryImage ? asset('storage/' . $primaryImage->image) : null;
+        } else {
+            // CHANGED: use $useDistributorPrice
+            $unitPrice = $useDistributorPrice
+                ? ($item->product->distributor_price ?? $item->product->retail_price)
+                : $item->product->retail_price;
 
-            $productServiceCharge = $item->product->service_charge ?? 0;
-            $lineServiceCharge = $productServiceCharge !== null
-                ? ((float) $productServiceCharge * $item->quantity)
-                : 0;
+            $taxCategoryName = $item->product->taxCategory?->name ?? 'No Tax';
+            $taxCategoryRate = $item->product->taxCategory?->rate;
+            if ($taxCategoryRate === null && ($item->product->product_type ?? 'single') === 'combo') {
+                $taxCategoryRate = $this->resolveComboTaxRate($item->product);
+            }
+            $taxCategoryRate = $taxCategoryRate ?? 0;
 
-            $productDetails[] = [
-                'item' => $item,
-                'has_variant' => $hasVariant,
-                'variant_id' => $hasVariant ? $item->variant->id : null,
-                'variant_sku' => $hasVariant ? $item->variant->sku : null,
-                'variant_attributes' => $hasVariant ? $item->variant->attributes : null,
-                'unitPrice' => $unitPrice,
-                'lineTotal' => $lineTotal,
-                'taxRate' => $taxRate,                    // CALCULATION (0)
-                'taxCategoryRate' => $taxCategoryRate,    // RECORD ONLY
-                'taxCategoryName' => $taxCategoryName,    // RECORD ONLY
-                'images' => $hasVariant ? $variantImages : $productImages,
-                'primary_image' => $hasVariant ? $primaryImageUrl : $primaryImageUrl,
-                'product_shipping_charge' => $productShippingCharge,
-                'line_shipping_charge' => $lineShippingCharge,
-                'product_service_charge' => $productServiceCharge,
-                'line_service_charge' => $lineServiceCharge,
-                'product_type' => $item->product && $this->isComboProduct($item->product) ? 'combo' : 'single',
-                'combo_products' => $item->product && $this->isComboProduct($item->product)
-                    ? ($comboChildren[$item->product->id] ?? [])
-                    : [],
-            ];
+            $taxRate = 0;
+
+            $variantImages = [];
+
+            $productImages = [];
+            if ($item->product->images) {
+                foreach ($item->product->images as $image) {
+                    $productImages[] = [
+                        'id' => $image->id,
+                        'image' => $image->image,
+                        'image_url' => asset('storage/' . $image->image),
+                        'is_primary' => $image->is_primary,
+                        'sort_order' => $image->sort_order,
+                    ];
+                }
+            }
+
+            $primaryImageUrl = $item->product->primaryImage
+                ? asset('storage/' . $item->product->primaryImage->image)
+                : null;
         }
 
-        /*
+        $lineTotal = $unitPrice * $item->quantity;
+        $subtotal += $lineTotal;
+
+        $productShippingCharge = $item->product->shipping_charge ?? 0;
+        $lineShippingCharge = $productShippingCharge * $item->quantity;
+
+        $productServiceCharge = $item->product->service_charge ?? 0;
+        $lineServiceCharge = $productServiceCharge !== null
+            ? ((float) $productServiceCharge * $item->quantity)
+            : 0;
+
+        $productDetails[] = [
+            'item' => $item,
+            'has_variant' => $hasVariant,
+            'variant_id' => $hasVariant ? $item->variant->id : null,
+            'variant_sku' => $hasVariant ? $item->variant->sku : null,
+            'variant_attributes' => $hasVariant ? $item->variant->attributes : null,
+            'unitPrice' => $unitPrice,
+            'lineTotal' => $lineTotal,
+            'taxRate' => $taxRate,
+            'taxCategoryRate' => $taxCategoryRate,
+            'taxCategoryName' => $taxCategoryName,
+            'images' => $hasVariant ? $variantImages : $productImages,
+            'primary_image' => $hasVariant ? $primaryImageUrl : $primaryImageUrl,
+            'product_shipping_charge' => $productShippingCharge,
+            'line_shipping_charge' => $lineShippingCharge,
+            'product_service_charge' => $productServiceCharge,
+            'line_service_charge' => $lineServiceCharge,
+            'product_type' => $item->product && $this->isComboProduct($item->product) ? 'combo' : 'single',
+            'combo_products' => $item->product && $this->isComboProduct($item->product)
+                ? ($comboChildren[$item->product->id] ?? [])
+                : [],
+        ];
+    }
+
+    /*
     |--------------------------------------------------------------------------
     | Coupon
     |--------------------------------------------------------------------------
     */
 
-        $couponDiscount = 0;
-        $couponData = null;
+    $couponDiscount = 0;
+    $couponData = null;
 
-        if ($couponCode) {
-            $coupon = Coupon::where('code', strtoupper($couponCode))->first();
-            $validationResult = $this->validateCouponForUser($coupon, $userId);
+    if ($couponCode) {
+        $coupon = Coupon::where('code', strtoupper($couponCode))->first();
+        $validationResult = $this->validateCouponForUser($coupon, $userId);
 
-            if ($validationResult !== true) {
-                throw new Exception($validationResult);
-            }
-
-            if ($coupon && $coupon->isValid() && $this->validateCouponForUser($coupon, $userId)) {
-                $couponDiscount = $this->calculateCouponDiscount($coupon, $subtotal);
-                $couponData = [
-                    'code' => $coupon->code,
-                    'title' => $coupon->title,
-                    'type' => $coupon->type,
-                    'value' => (string) $coupon->value,
-                    'discount_amount' => round($couponDiscount, 2),
-                ];
-            } else {
-                throw new Exception('Invalid coupon code');
-            }
+        if ($validationResult !== true) {
+            throw new Exception($validationResult);
         }
 
-        $subtotalAfterDiscount = $subtotal - $couponDiscount;
+        if ($coupon && $coupon->isValid() && $this->validateCouponForUser($coupon, $userId)) {
+            $couponDiscount = $this->calculateCouponDiscount($coupon, $subtotal);
+            $couponData = [
+                'code' => $coupon->code,
+                'title' => $coupon->title,
+                'type' => $coupon->type,
+                'value' => (string) $coupon->value,
+                'discount_amount' => round($couponDiscount, 2),
+            ];
+        } else {
+            throw new Exception('Invalid coupon code');
+        }
+    }
 
-        /*
+    $subtotalAfterDiscount = $subtotal - $couponDiscount;
+
+    /*
     |--------------------------------------------------------------------------
     | Shipping
     |--------------------------------------------------------------------------
     */
 
-        $shippingCost = 0;
-        $shippingData = null;
-        $shippingBreakdown = [];
+    $shippingCost = 0;
+    $shippingData = null;
+    $shippingBreakdown = [];
 
-        $totalServiceCharge = 0;
+    $totalServiceCharge = 0;
 
-        foreach ($productDetails as $product) {
-            $unitShipping = $product['product_shipping_charge'];
-            $qty = $product['item']->quantity;
-            $lineShipping = $product['line_shipping_charge'];
-            $shippingCost += $lineShipping;
+    foreach ($productDetails as $product) {
+        $unitShipping = $product['product_shipping_charge'];
+        $qty = $product['item']->quantity;
+        $lineShipping = $product['line_shipping_charge'];
+        $shippingCost += $lineShipping;
 
-            $totalServiceCharge += $product['line_service_charge'];
+        $totalServiceCharge += $product['line_service_charge'];
 
-            $shippingBreakdown[] = [
-                'product_id' => $product['item']->product_id,
-                'product_name' => $product['item']->product->name,
-                'variant_id' => $product['variant_id'] ?? null,
-                'variant_sku' => $product['variant_sku'] ?? null,
-                'quantity' => $qty,
-                'shipping_charge_per_unit' => round($unitShipping, 2),
-                'total_shipping_charge' => round($lineShipping, 2),
-                'service_charge_per_unit' => $product['product_service_charge'] !== null
-                    ? round((float) $product['product_service_charge'], 2)
-                    : null,
-                'total_service_charge' => $product['product_service_charge'] !== null
-                    ? round($product['line_service_charge'], 2)
-                    : null,
-                'product_type' => $product['product_type'] ?? 'single',
-                'combo_products' => $product['combo_products'] ?? [],
-            ];
-        }
+        $shippingBreakdown[] = [
+            'product_id' => $product['item']->product_id,
+            'product_name' => $product['item']->product->name,
+            'variant_id' => $product['variant_id'] ?? null,
+            'variant_sku' => $product['variant_sku'] ?? null,
+            'quantity' => $qty,
+            'shipping_charge_per_unit' => round($unitShipping, 2),
+            'total_shipping_charge' => round($lineShipping, 2),
+            'service_charge_per_unit' => $product['product_service_charge'] !== null
+                ? round((float) $product['product_service_charge'], 2)
+                : null,
+            'total_service_charge' => $product['product_service_charge'] !== null
+                ? round($product['line_service_charge'], 2)
+                : null,
+            'product_type' => $product['product_type'] ?? 'single',
+            'combo_products' => $product['combo_products'] ?? [],
+        ];
+    }
 
-        if ($shippingCost > 0) {
-            $shippingData = [
-                'name' => 'Product Shipping',
-                'cost' => round($shippingCost, 2),
-            ];
-        }
+    if ($shippingCost > 0) {
+        $shippingData = [
+            'name' => 'Product Shipping',
+            'cost' => round($shippingCost, 2),
+        ];
+    }
 
-        /*
+    /*
     |--------------------------------------------------------------------------
     | Tax Variables
     |--------------------------------------------------------------------------
     */
 
-        $productTaxTotal = 0;
-        $productGstTotal = 0;
-        $productOtherTaxTotal = 0;
+    $productTaxTotal = 0;
+    $productGstTotal = 0;
+    $productOtherTaxTotal = 0;
 
-        $itemsWithTax = [];
-        $taxBreakdown = [];
-        $taxByCategory = [];
-        $productTaxBreakdown = [];
+    $itemsWithTax = [];
+    $taxBreakdown = [];
+    $taxByCategory = [];
+    $productTaxBreakdown = [];
 
-        $supplierState = config('app.supplier_state', 'Punjab');
-        $deliveryState = $address ? $address->state : null;
+    $supplierState = config('app.supplier_state', 'Punjab');
+    $deliveryState = $address ? $address->state : null;
 
-        foreach ($productDetails as $index => $product) {
-            $proportion = $subtotal > 0 ? $product['lineTotal'] / $subtotal : 0;
-            $discountedLineTotal = $product['lineTotal'] - ($couponDiscount * $proportion);
+    foreach ($productDetails as $index => $product) {
+        $proportion = $subtotal > 0 ? $product['lineTotal'] / $subtotal : 0;
+        $discountedLineTotal = $product['lineTotal'] - ($couponDiscount * $proportion);
 
-            // CALCULATION — only taxRate (0) used
-            $taxRate = $product['taxRate'];
-            $taxAmount = ($discountedLineTotal * $taxRate) / 100;
-            $productTaxTotal += $taxAmount;
+        $taxRate = $product['taxRate'];
+        $taxAmount = ($discountedLineTotal * $taxRate) / 100;
+        $productTaxTotal += $taxAmount;
 
-            // RECORD ONLY — actual DB rate
-            $recordTaxRate = $product['taxCategoryRate'];
+        $recordTaxRate = $product['taxCategoryRate'];
 
-            if ($taxRate == 18) {
-                $productGstTotal += $taxAmount;
-            } else {
-                $productOtherTaxTotal += $taxAmount;
-            }
+        if ($taxRate == 18) {
+            $productGstTotal += $taxAmount;
+        } else {
+            $productOtherTaxTotal += $taxAmount;
+        }
 
-            $productName = $product['item']->product->name;
-            $allowed_purchsed = $product['item']->product->allowed_purchsed;
-            $productCommisionValue = $product['item']->product->commission_value;
-            $productQuantity = $product['item']->product->stock_quantity;
-            $productKey = 'product_' . ($index + 1) . '_' . str_replace(' ', '_', strtolower($productName));
+        $productName = $product['item']->product->name;
+        $allowed_purchsed = $product['item']->product->allowed_purchsed;
+        $productCommisionValue = $product['item']->product->commission_value;
+        $productQuantity = $product['item']->product->stock_quantity;
+        $productKey = 'product_' . ($index + 1) . '_' . str_replace(' ', '_', strtolower($productName));
 
-            $serviceChargePerUnit = $product['product_service_charge'] !== null
-                ? round((float) $product['product_service_charge'], 2)
-                : null;
-            $lineServiceChargeVal = $product['product_service_charge'] !== null
-                ? round($product['line_service_charge'], 2)
-                : null;
+        $serviceChargePerUnit = $product['product_service_charge'] !== null
+            ? round((float) $product['product_service_charge'], 2)
+            : null;
+        $lineServiceChargeVal = $product['product_service_charge'] !== null
+            ? round($product['line_service_charge'], 2)
+            : null;
 
-            // Product Tax Breakdown — tax_category sirf record ke liye
-            $productTaxBreakdown[$productKey] = [
-                'product_id' => $product['item']->product_id,
-                'product_name' => $productName,
-                'allowed_purchsed' => $allowed_purchsed,
-                'commision_value' => $productCommisionValue,
-                'max_stock' => $productQuantity,
-                'product_code' => $product['item']->product->product_code,
-                'variant_id' => $product['variant_id'] ?? null,
-                'variant_sku' => $product['variant_sku'] ?? null,
-                'variant_attributes' => $product['variant_attributes'] ?? null,
-                'quantity' => $product['item']->quantity,
-                'unit_price' => round($product['unitPrice'], 2),
-                'tax_category' => $product['taxCategoryName'],   // record only
-                'tax_rate' => (string) $recordTaxRate . '%',     // actual DB rate
-                'taxable_value' => round($discountedLineTotal, 2),
-                'tax_amount' => round($taxAmount, 2),
-                'line_total_after_tax' => round($discountedLineTotal + $taxAmount, 2),
-                'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
-                'total_shipping_charge' => round($product['line_shipping_charge'], 2),
-                'service_charge_per_unit' => $serviceChargePerUnit,
-                'total_service_charge' => $lineServiceChargeVal,
-                'images' => $product['images'],
-                'primary_image' => $product['primary_image'],
-                'product_type' => $product['product_type'] ?? 'single',
-                'combo_products' => $product['combo_products'] ?? [],
-            ];
+        $productTaxBreakdown[$productKey] = [
+            'product_id' => $product['item']->product_id,
+            'product_name' => $productName,
+            'allowed_purchsed' => $allowed_purchsed,
+            'commision_value' => $productCommisionValue,
+            'max_stock' => $productQuantity,
+            'product_code' => $product['item']->product->product_code,
+            'variant_id' => $product['variant_id'] ?? null,
+            'variant_sku' => $product['variant_sku'] ?? null,
+            'variant_attributes' => $product['variant_attributes'] ?? null,
+            'quantity' => $product['item']->quantity,
+            'unit_price' => round($product['unitPrice'], 2),
+            'tax_category' => $product['taxCategoryName'],
+            'tax_rate' => (string) $recordTaxRate . '%',
+            'taxable_value' => round($discountedLineTotal, 2),
+            'tax_amount' => round($taxAmount, 2),
+            'line_total_after_tax' => round($discountedLineTotal + $taxAmount, 2),
+            'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
+            'total_shipping_charge' => round($product['line_shipping_charge'], 2),
+            'service_charge_per_unit' => $serviceChargePerUnit,
+            'total_service_charge' => $lineServiceChargeVal,
+            'images' => $product['images'],
+            'primary_image' => $product['primary_image'],
+            'product_type' => $product['product_type'] ?? 'single',
+            'combo_products' => $product['combo_products'] ?? [],
+        ];
 
-            // CGST / SGST / IGST
-            $cgst = 0;
-            $sgst = 0;
-            $igst = 0;
+        $cgst = 0;
+        $sgst = 0;
+        $igst = 0;
 
-            if ($deliveryState) {
-                if (strtolower($deliveryState) === strtolower($supplierState)) {
-                    $cgst = $taxAmount / 2;
-                    $sgst = $taxAmount / 2;
-                } else {
-                    $igst = $taxAmount;
-                }
+        if ($deliveryState) {
+            if (strtolower($deliveryState) === strtolower($supplierState)) {
+                $cgst = $taxAmount / 2;
+                $sgst = $taxAmount / 2;
             } else {
                 $igst = $taxAmount;
             }
-
-            // Items With Tax — tax_category sirf record ke liye
-            $itemsWithTax[] = [
-                'product_id' => $product['item']->product_id,
-                'product_name' => $product['item']->product->name,
-                'product_code' => $product['item']->product->product_code,
-                'variant_id' => $product['variant_id'] ?? null,
-                'variant_sku' => $product['variant_sku'] ?? null,
-                'variant_attributes' => $product['variant_attributes'] ?? null,
-                'quantity' => $product['item']->quantity,
-                'unit_price' => round($product['unitPrice'], 2),
-                'tax_category' => $product['taxCategoryName'],   // record only
-                'tax_rate' => (string) $recordTaxRate . '%',     // actual DB rate
-                'taxable_value' => round($discountedLineTotal, 2),
-                'cgst' => round($cgst, 2),
-                'sgst' => round($sgst, 2),
-                'igst' => round($igst, 2),
-                'total_tax' => round($taxAmount, 2),
-                'line_total' => round($discountedLineTotal + $taxAmount, 2),
-                'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
-                'total_shipping_charge' => round($product['line_shipping_charge'], 2),
-                'service_charge_per_unit' => $serviceChargePerUnit,
-                'total_service_charge' => $lineServiceChargeVal,
-                'images' => $product['images'],
-                'primary_image' => $product['primary_image'],
-                'product_type' => $product['product_type'] ?? 'single',
-                'combo_products' => $product['combo_products'] ?? [],
-            ];
-
-            // Tax Breakdown — tax_category sirf record ke liye
-            $taxBreakdown[] = [
-                'product_name' => $product['item']->product->name,
-                'variant_sku' => $product['variant_sku'] ?? null,
-                'variant_attributes' => $product['variant_attributes'] ?? null,
-                'tax_category' => $product['taxCategoryName'],   // record only
-                'rate' => (string) $recordTaxRate . '%',         // actual DB rate
-                'cgst' => round($cgst, 2),
-                'sgst' => round($sgst, 2),
-                'igst' => round($igst, 2),
-                'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
-                'total_shipping_charge' => round($product['line_shipping_charge'], 2),
-                'service_charge_per_unit' => $serviceChargePerUnit,
-                'total_service_charge' => $lineServiceChargeVal,
-            ];
-
-            // Tax By Category
-            $categoryKey = $product['taxCategoryName'] . '_' . $recordTaxRate;
-
-            if (!isset($taxByCategory[$categoryKey])) {
-                $taxByCategory[$categoryKey] = [
-                    'category' => $product['taxCategoryName'],
-                    'rate' => (string) $recordTaxRate, // actual DB rate
-                    'taxable_amount' => 0,
-                    'tax_amount' => 0,
-                    'cgst' => 0,
-                    'sgst' => 0,
-                    'igst' => 0,
-                    'is_gst' => ($recordTaxRate == 18),
-                ];
-            }
-
-            $taxByCategory[$categoryKey]['taxable_amount'] += $discountedLineTotal;
-            $taxByCategory[$categoryKey]['tax_amount'] += $taxAmount;
-            $taxByCategory[$categoryKey]['cgst'] += $cgst;
-            $taxByCategory[$categoryKey]['sgst'] += $sgst;
-            $taxByCategory[$categoryKey]['igst'] += $igst;
+        } else {
+            $igst = $taxAmount;
         }
 
-        $totalTax = $productTaxTotal;
+        $itemsWithTax[] = [
+            'product_id' => $product['item']->product_id,
+            'product_name' => $product['item']->product->name,
+            'product_code' => $product['item']->product->product_code,
+            'variant_id' => $product['variant_id'] ?? null,
+            'variant_sku' => $product['variant_sku'] ?? null,
+            'variant_attributes' => $product['variant_attributes'] ?? null,
+            'quantity' => $product['item']->quantity,
+            'unit_price' => round($product['unitPrice'], 2),
+            'tax_category' => $product['taxCategoryName'],
+            'tax_rate' => (string) $recordTaxRate . '%',
+            'taxable_value' => round($discountedLineTotal, 2),
+            'cgst' => round($cgst, 2),
+            'sgst' => round($sgst, 2),
+            'igst' => round($igst, 2),
+            'total_tax' => round($taxAmount, 2),
+            'line_total' => round($discountedLineTotal + $taxAmount, 2),
+            'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
+            'total_shipping_charge' => round($product['line_shipping_charge'], 2),
+            'service_charge_per_unit' => $serviceChargePerUnit,
+            'total_service_charge' => $lineServiceChargeVal,
+            'images' => $product['images'],
+            'primary_image' => $product['primary_image'],
+            'product_type' => $product['product_type'] ?? 'single',
+            'combo_products' => $product['combo_products'] ?? [],
+        ];
 
-        $subtotalAfterDiscountAndTax = $subtotalAfterDiscount + $totalTax + $shippingCost + $totalServiceCharge;
+        $taxBreakdown[] = [
+            'product_name' => $product['item']->product->name,
+            'variant_sku' => $product['variant_sku'] ?? null,
+            'variant_attributes' => $product['variant_attributes'] ?? null,
+            'tax_category' => $product['taxCategoryName'],
+            'rate' => (string) $recordTaxRate . '%',
+            'cgst' => round($cgst, 2),
+            'sgst' => round($sgst, 2),
+            'igst' => round($igst, 2),
+            'shipping_charge_per_unit' => round($product['product_shipping_charge'], 2),
+            'total_shipping_charge' => round($product['line_shipping_charge'], 2),
+            'service_charge_per_unit' => $serviceChargePerUnit,
+            'total_service_charge' => $lineServiceChargeVal,
+        ];
 
-        /*
+        $categoryKey = $product['taxCategoryName'] . '_' . $recordTaxRate;
+
+        if (!isset($taxByCategory[$categoryKey])) {
+            $taxByCategory[$categoryKey] = [
+                'category' => $product['taxCategoryName'],
+                'rate' => (string) $recordTaxRate,
+                'taxable_amount' => 0,
+                'tax_amount' => 0,
+                'cgst' => 0,
+                'sgst' => 0,
+                'igst' => 0,
+                'is_gst' => ($recordTaxRate == 18),
+            ];
+        }
+
+        $taxByCategory[$categoryKey]['taxable_amount'] += $discountedLineTotal;
+        $taxByCategory[$categoryKey]['tax_amount'] += $taxAmount;
+        $taxByCategory[$categoryKey]['cgst'] += $cgst;
+        $taxByCategory[$categoryKey]['sgst'] += $sgst;
+        $taxByCategory[$categoryKey]['igst'] += $igst;
+    }
+
+    $totalTax = $productTaxTotal;
+
+    $subtotalAfterDiscountAndTax = $subtotalAfterDiscount + $totalTax + $shippingCost + $totalServiceCharge;
+
+    /*
     |--------------------------------------------------------------------------
     | Coins
     |--------------------------------------------------------------------------
     */
 
-        $coinRedemptionData = null;
-        $coinsUsed          = 0;
-        $amountRedeemed     = 0;
-        $coinBalance        = 0;
-        $maxCoinsRedeemable = 0;
-        $coinBreakdown      = ['yellow' => 0, 'blue' => 0];
+    $coinRedemptionData = null;
+    $coinsUsed          = 0;
+    $amountRedeemed     = 0;
+    $coinBalance        = 0;
+    $maxCoinsRedeemable = 0;
+    $coinBreakdown      = ['yellow' => 0, 'blue' => 0];
 
-        if ($user->isDistributor() && !empty($user->distributor_id)) {
-            $member = Cache::remember("ignite_member_{$user->distributor_id}", 60, function () use ($user) {
-                $resp = app(\App\Sdks\Partner\IgniteClient::class)->memberDetails($user->distributor_id);
-                if (($resp['code'] ?? null) !== \App\Sdks\Partner\ResultCode::OK->value) {
-                    return [];
-                }
-                return $resp['data'];
-            });
-
-            $yellowBal = (int) ($member['yellow_bal'] ?? 0);
-            $blueBal   = (int) ($member['blue_bal']   ?? 0);
-
-            $coinBreakdown = [
-                'yellow' => $yellowBal,
-                'blue'   => $blueBal,
-            ];
-
-            $coinBalance        = $yellowBal + $blueBal;
-            $maxCoinsRedeemable = $coinBalance;
-
-            if ($redemptionId !== null) {
-                $redemption = CoinRedemption::where('id', $redemptionId)
-                    ->where('user_id', $userId)
-                    ->first();
-
-                if (!$redemption) {
-                    throw new Exception('Invalid redemption ID');
-                }
-
-                if (strtolower($redemption->status) === 'authorized') {
-                    throw new Exception('This coin redemption has already been used.');
-                }
-
-                $coinsUsed      = (int) $redemption->coins_used;
-                $amountRedeemed = (float) $redemption->amount_redeemed;
-
-                if ($coinsUsed > $coinBalance) {
-                    throw new Exception(
-                        'Insufficient coin balance. Redemption requires ' .
-                            $coinsUsed . ' coins, available: ' . $coinBalance . '.'
-                    );
-                }
-
-                $coinRedemptionData = [
-                    'redemption_id'   => $redemption->id,
-                    'coins_used'      => $coinsUsed,
-                    'amount_redeemed' => round($amountRedeemed, 2),
-                    'point_type'      => $redemption->point_type,
-                    'status'          => $redemption->status,
-                    'remaining_coins' => $coinBalance - $coinsUsed,
-                ];
+    if ($user->isDistributor() && !empty($user->distributor_id)) {
+        $member = Cache::remember("ignite_member_{$user->distributor_id}", 60, function () use ($user) {
+            $resp = app(\App\Sdks\Partner\IgniteClient::class)->memberDetails($user->distributor_id);
+            if (($resp['code'] ?? null) !== \App\Sdks\Partner\ResultCode::OK->value) {
+                return [];
             }
-        }
+            return $resp['data'];
+        });
 
-        $grandTotal = round($subtotalAfterDiscountAndTax - $amountRedeemed, 2);
+        $yellowBal = (int) ($member['yellow_bal'] ?? 0);
+        $blueBal   = (int) ($member['blue_bal']   ?? 0);
 
-        return [
-            'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
-
-            'subtotal' => round($subtotal, 2),
-            'coupon_discount' => round($couponDiscount, 2),
-            'coupon' => $couponData,
-            'subtotal_after_discount' => round($subtotalAfterDiscount, 2),
-
-            'product_tax_breakdown' => $productTaxBreakdown,
-            'tax_summary' => [
-                'gst_18_percent' => round($productGstTotal, 2),
-                'other_tax' => round($productOtherTaxTotal, 2),
-                'total_product_tax' => round($productTaxTotal, 2),
-            ],
-            'total_tax' => round($totalTax, 2),
-            'tax_by_category' => array_values($taxByCategory),
-
-            'shipping_cost' => round($shippingCost, 2),
-            'shipping_method' => $shippingData,
-
-            'shipping_breakdown' => $shippingBreakdown,
-
-            'service_charge' => round($totalServiceCharge, 2),
-
-            'subtotal_after_discount_and_tax' => round($subtotalAfterDiscountAndTax, 2),
-
-            'coin_balance' => $coinBalance,
-            'coin_breakdown' => $coinBreakdown,
-            'max_coins_redeemable' => $maxCoinsRedeemable,
-            'coins_used' => $coinsUsed,
-            'amount_redeemed' => $amountRedeemed,
-            'coin_redemption' => $coinRedemptionData,
-
-            'grand_total' => $grandTotal,
-
-            'tax_breakdown' => $taxBreakdown,
-
-            'delivery_address' => $address ? [
-                'id' => $address->id,
-                'full_address' => $this->formatAddress($address),
-                'state' => $address->state,
-            ] : null,
-
-            'summary' => [
-                'subtotal' => round($subtotal, 2),
-                'less_coupon' => round($couponDiscount, 2),
-                'net_subtotal' => round($subtotalAfterDiscount, 2),
-                'product_gst_18' => round($productGstTotal, 2),
-                'product_other_tax' => round($productOtherTaxTotal, 2),
-                'total_tax' => round($totalTax, 2),
-                'plus_shipping' => round($shippingCost, 2),
-                'plus_service_charge' => round($totalServiceCharge, 2),
-                'less_coins' => round($amountRedeemed, 2),
-                'grand_total' => $grandTotal,
-                'coupon_code' => $couponData['code'] ?? null,
-                'tax_breakdown' => array_map(function ($item) {
-                    return [
-                        'product_name' => $item['product_name'],
-                        'variant_sku' => $item['variant_sku'] ?? null,
-                        'variant_attributes' => $item['variant_attributes'] ?? null,
-                        'tax_category' => $item['tax_category'],   // record only
-                        'rate' => (float) str_replace('%', '', $item['rate']),
-                        'shipping_charge_per_unit' => $item['shipping_charge_per_unit'] ?? 0,
-                        'total_shipping_charge' => $item['total_shipping_charge'] ?? 0,
-                        'service_charge_per_unit' => $item['service_charge_per_unit'] ?? null,
-                        'total_service_charge' => $item['total_service_charge'] ?? null,
-                    ];
-                }, $taxBreakdown),
-            ],
+        $coinBreakdown = [
+            'yellow' => $yellowBal,
+            'blue'   => $blueBal,
         ];
+
+        $coinBalance        = $yellowBal + $blueBal;
+        $maxCoinsRedeemable = $coinBalance;
+
+        if ($redemptionId !== null) {
+            $redemption = CoinRedemption::where('id', $redemptionId)
+                ->where('user_id', $userId)
+                ->first();
+
+            if (!$redemption) {
+                throw new Exception('Invalid redemption ID');
+            }
+
+            if (strtolower($redemption->status) === 'authorized') {
+                throw new Exception('This coin redemption has already been used.');
+            }
+
+            $coinsUsed      = (int) $redemption->coins_used;
+            $amountRedeemed = (float) $redemption->amount_redeemed;
+
+            if ($coinsUsed > $coinBalance) {
+                throw new Exception(
+                    'Insufficient coin balance. Redemption requires ' .
+                        $coinsUsed . ' coins, available: ' . $coinBalance . '.'
+                );
+            }
+
+            $coinRedemptionData = [
+                'redemption_id'   => $redemption->id,
+                'coins_used'      => $coinsUsed,
+                'amount_redeemed' => round($amountRedeemed, 2),
+                'point_type'      => $redemption->point_type,
+                'status'          => $redemption->status,
+                'remaining_coins' => $coinBalance - $coinsUsed,
+            ];
+        }
     }
 
+    $grandTotal = round($subtotalAfterDiscountAndTax - $amountRedeemed, 2);
+
+    return [
+        'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+
+        // NEW: expose flag so frontend/placeOrder can also respect it
+        'show_distributor_price' => $showDistributorPrice,
+        'use_distributor_price'  => $useDistributorPrice,
+
+        'subtotal' => round($subtotal, 2),
+        'coupon_discount' => round($couponDiscount, 2),
+        'coupon' => $couponData,
+        'subtotal_after_discount' => round($subtotalAfterDiscount, 2),
+
+        'product_tax_breakdown' => $productTaxBreakdown,
+        'tax_summary' => [
+            'gst_18_percent' => round($productGstTotal, 2),
+            'other_tax' => round($productOtherTaxTotal, 2),
+            'total_product_tax' => round($productTaxTotal, 2),
+        ],
+        'total_tax' => round($totalTax, 2),
+        'tax_by_category' => array_values($taxByCategory),
+
+        'shipping_cost' => round($shippingCost, 2),
+        'shipping_method' => $shippingData,
+
+        'shipping_breakdown' => $shippingBreakdown,
+
+        'service_charge' => round($totalServiceCharge, 2),
+
+        'subtotal_after_discount_and_tax' => round($subtotalAfterDiscountAndTax, 2),
+
+        'coin_balance' => $coinBalance,
+        'coin_breakdown' => $coinBreakdown,
+        'max_coins_redeemable' => $maxCoinsRedeemable,
+        'coins_used' => $coinsUsed,
+        'amount_redeemed' => $amountRedeemed,
+        'coin_redemption' => $coinRedemptionData,
+
+        'grand_total' => $grandTotal,
+
+        'tax_breakdown' => $taxBreakdown,
+
+        'delivery_address' => $address ? [
+            'id' => $address->id,
+            'full_address' => $this->formatAddress($address),
+            'state' => $address->state,
+        ] : null,
+
+        'summary' => [
+            'subtotal' => round($subtotal, 2),
+            'less_coupon' => round($couponDiscount, 2),
+            'net_subtotal' => round($subtotalAfterDiscount, 2),
+            'product_gst_18' => round($productGstTotal, 2),
+            'product_other_tax' => round($productOtherTaxTotal, 2),
+            'total_tax' => round($totalTax, 2),
+            'plus_shipping' => round($shippingCost, 2),
+            'plus_service_charge' => round($totalServiceCharge, 2),
+            'less_coins' => round($amountRedeemed, 2),
+            'grand_total' => $grandTotal,
+            'coupon_code' => $couponData['code'] ?? null,
+            'tax_breakdown' => array_map(function ($item) {
+                return [
+                    'product_name' => $item['product_name'],
+                    'variant_sku' => $item['variant_sku'] ?? null,
+                    'variant_attributes' => $item['variant_attributes'] ?? null,
+                    'tax_category' => $item['tax_category'],
+                    'rate' => (float) str_replace('%', '', $item['rate']),
+                    'shipping_charge_per_unit' => $item['shipping_charge_per_unit'] ?? 0,
+                    'total_shipping_charge' => $item['total_shipping_charge'] ?? 0,
+                    'service_charge_per_unit' => $item['service_charge_per_unit'] ?? null,
+                    'total_service_charge' => $item['total_service_charge'] ?? null,
+                ];
+            }, $taxBreakdown),
+        ],
+    ];
+}
 
 
     /**
@@ -3385,643 +3982,1455 @@ class CheckoutService
     //     });
     // }
 
-    public function placeOrder(int $userId, array $data): array
-    {
-        $address = Address::findOrFail($data['address_id']);
-        $user = User::findOrFail($userId);
+    // public function placeOrder(int $userId, array $data): array
+    // {
+    //     $address = Address::findOrFail($data['address_id']);
+    //     $user = User::findOrFail($userId);
 
-        $summary = $data['summary_data'] ?? [];
-        $checkoutType = $data['checkout_type'] ?? 'cart';
-        $isDistributor = $user->isDistributor();
+    //     $summary = $data['summary_data'] ?? [];
+    //     $checkoutType = $data['checkout_type'] ?? 'cart';
+    //     $isDistributor = $user->isDistributor();
 
-        $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
-        $deliveryState = strtolower((string) $address->state);
+    //     $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
+    //     $deliveryState = strtolower((string) $address->state);
 
-        $cartItems = [];
-        $isBuyNow = $checkoutType === 'buy_now';
+    //     $cartItems = [];
+    //     $isBuyNow = $checkoutType === 'buy_now';
 
-        /** @var StockGuardService $stockGuard */
-        $stockGuard = app(StockGuardService::class);
+    //     /** @var StockGuardService $stockGuard */
+    //     $stockGuard = app(StockGuardService::class);
 
-        // ============================================================
-        // FETCH CART / BUY NOW ITEMS
-        // ============================================================
+    //     // ============================================================
+    //     // FETCH CART / BUY NOW ITEMS
+    //     // ============================================================
 
-        if ($isBuyNow) {
-            if (empty($summary['items'])) {
-                throw new Exception('No items found for Buy Now');
-            }
+    //     if ($isBuyNow) {
+    //         if (empty($summary['items'])) {
+    //             throw new Exception('No items found for Buy Now');
+    //         }
 
-            foreach ($summary['items'] as $itemData) {
-                $product = Product::with('taxCategory')->find($itemData['product_id']);
+    //         foreach ($summary['items'] as $itemData) {
+    //             $product = Product::with('taxCategory')->find($itemData['product_id']);
 
-                if (!$product) {
-                    throw new Exception("Product not found: {$itemData['product_id']}");
-                }
+    //             if (!$product) {
+    //                 throw new Exception("Product not found: {$itemData['product_id']}");
+    //             }
 
-                $variant = null;
+    //             $variant = null;
 
-                if (!empty($itemData['variant_id'])) {
-                    $variant = ProductVariant::find($itemData['variant_id']);
+    //             if (!empty($itemData['variant_id'])) {
+    //                 $variant = ProductVariant::find($itemData['variant_id']);
 
-                    if (!$variant) {
-                        throw new Exception("Variant not found: {$itemData['variant_id']}");
-                    }
-                }
+    //                 if (!$variant) {
+    //                     throw new Exception("Variant not found: {$itemData['variant_id']}");
+    //                 }
+    //             }
 
-                $stockGuard->assertCanAdd(
-                    $product,
-                    (int) $itemData['quantity'],
-                    0
-                );
+    //             $stockGuard->assertCanAdd(
+    //                 $product,
+    //                 (int) $itemData['quantity'],
+    //                 0
+    //             );
 
-                $cartItems[] = (object) [
-                    'product_id' => $product->id,
-                    'product'    => $product,
-                    'variant_id' => $variant?->id,
-                    'variant'    => $variant,
-                    'quantity'   => (int) $itemData['quantity'],
-                    'unit_price' => (float) ($itemData['unit_price'] ?? 0),
-                ];
-            }
-        } else {
-            $cart = Cart::with([
-                'items.product.taxCategory',
-                'items.variant'
-            ])->where('user_id', $userId)->firstOrFail();
+    //             $cartItems[] = (object) [
+    //                 'product_id' => $product->id,
+    //                 'product'    => $product,
+    //                 'variant_id' => $variant?->id,
+    //                 'variant'    => $variant,
+    //                 'quantity'   => (int) $itemData['quantity'],
+    //                 'unit_price' => (float) ($itemData['unit_price'] ?? 0),
+    //             ];
+    //         }
+    //     } else {
+    //         $cart = Cart::with([
+    //             'items.product.taxCategory',
+    //             'items.variant'
+    //         ])->where('user_id', $userId)->firstOrFail();
 
-            if ($cart->items->isEmpty()) {
-                throw new Exception('Cart is empty');
-            }
+    //         if ($cart->items->isEmpty()) {
+    //             throw new Exception('Cart is empty');
+    //         }
 
-            $cartItems = $cart->items;
+    //         $cartItems = $cart->items;
 
-            foreach ($cartItems as $item) {
-                $stockGuard->assertCanAdd(
-                    $item->product,
-                    (int) $item->quantity,
-                    0
-                );
-            }
+    //         foreach ($cartItems as $item) {
+    //             $stockGuard->assertCanAdd(
+    //                 $item->product,
+    //                 (int) $item->quantity,
+    //                 0
+    //             );
+    //         }
+    //     }
+
+    //     // ============================================================
+    //     // COIN REDEMPTION
+    //     // ============================================================
+
+    //     $coinRedemption = null;
+    //     $coinsUsed = 0;
+    //     $coinRedeemedAmount = 0;
+
+    //     if (isset($data['redemption_id'])) {
+    //         $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
+    //             ->where('user_id', $userId)
+    //             ->where('status', 'pending_payment')
+    //             ->first();
+
+    //         if (!$coinRedemption) {
+    //             throw new Exception('Invalid or expired coin redemption');
+    //         }
+
+    //         $coinsUsed = (int) ($coinRedemption->coins_used ?? 0);
+    //         $coinRedeemedAmount = (float) ($coinRedemption->amount_redeemed ?? 0);
+    //     }
+
+    //     $couponDiscount = (float) ($summary['coupon_discount'] ?? 0);
+    //     $couponCode = $summary['coupon_code'] ?? null;
+
+    //     return DB::transaction(function () use (
+    //         $user,
+    //         $isDistributor,
+    //         $address,
+    //         $coinRedemption,
+    //         $coinsUsed,
+    //         $coinRedeemedAmount,
+    //         $data,
+    //         $summary,
+    //         $cartItems,
+    //         $isBuyNow,
+    //         $supplierState,
+    //         $deliveryState,
+    //         $couponDiscount,
+    //         $couponCode
+    //     ) {
+
+    //         // ============================================================
+    //         // PASS 1: RESOLVE COMBO CHILDREN AND CALCULATE PRICES
+    //         // ============================================================
+
+    //         $itemsWithPrices = [];
+    //         $totalSubtotal = 0.0;
+
+    //         foreach ($cartItems as $item) {
+    //             $sourceProduct = $item->product;
+    //             $isCombo = $this->isComboProduct($sourceProduct);
+    //             $lineProducts = [];
+
+    //             if ($isCombo) {
+    //                 $childIds = collect(
+    //                     Product::normalizeComboGroups($sourceProduct->parent_combo_id)
+    //                 )
+    //                     ->flatten()
+    //                     ->map(fn($v) => (int) $v)
+    //                     ->unique()
+    //                     ->values()
+    //                     ->all();
+
+    //                 if (!empty($childIds)) {
+    //                     $children = Product::with('taxCategory')
+    //                         ->whereIn('id', $childIds)
+    //                         ->get()
+    //                         ->keyBy('id');
+
+    //                     foreach ($childIds as $childId) {
+    //                         $child = $children->get($childId);
+
+    //                         if ($child) {
+    //                             $lineProducts[] = $child;
+    //                         }
+    //                     }
+    //                 }
+
+    //                 if (empty($lineProducts)) {
+    //                     $lineProducts[] = $sourceProduct;
+    //                     $isCombo = false;
+    //                 }
+    //             } else {
+    //                 $lineProducts[] = $sourceProduct;
+    //             }
+
+    //             foreach ($lineProducts as $index => $lineProduct) {
+
+    //                 $hasVariant = !$isCombo
+    //                     && isset($item->variant)
+    //                     && $item->variant !== null;
+
+    //                 // Base unit price
+    //                 if ($hasVariant) {
+    //                     $baseUnitPrice = $isDistributor
+    //                         ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+    //                         : $item->variant->retail_price;
+    //                 } else {
+    //                     $baseUnitPrice = $isDistributor
+    //                         ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
+    //                         : $lineProduct->retail_price;
+    //                 }
+
+    //                 $baseUnitPrice = (float) $baseUnitPrice;
+
+    //                 // Combo discount
+    //                 $comboDiscount = 0.0;
+
+    //                 if ($isCombo) {
+    //                     $comboDiscount = $isDistributor
+    //                         ? (float) ($lineProduct->distributor_combo_discount ?? 0)
+    //                         : (float) ($lineProduct->retail_combo_discount ?? 0);
+    //                 }
+
+    //                 $comboDiscount = max(
+    //                     0,
+    //                     min($baseUnitPrice, $comboDiscount)
+    //                 );
+
+    //                 $unitPrice = round($baseUnitPrice - $comboDiscount, 2);
+    //                 $qty = (int) $item->quantity;
+
+    //                 // Product amount only
+    //                 $lineTotal = round($unitPrice * $qty, 2);
+
+    //                 $totalSubtotal += $lineTotal;
+
+    //                 // Shipping and service charges
+    //                 $productShippingCharge = (float) ($lineProduct->shipping_charge ?? 0);
+
+    //                 $productServiceCharge = (float) (
+    //                     $lineProduct->service_charge ?? 0
+    //                 );
+
+    //                 $lineShippingCharge = round(
+    //                     $productShippingCharge * $qty,
+    //                     2
+    //                 );
+
+    //                 $lineServiceCharge = round(
+    //                     $productServiceCharge * $qty,
+    //                     2
+    //                 );
+
+    //                 // Final line amount including shipping and service
+    //                 $lineTotalWithCharges = round(
+    //                     $lineTotal
+    //                         + $lineShippingCharge
+    //                         + $lineServiceCharge,
+    //                     2
+    //                 );
+
+    //                 $itemsWithPrices[] = [
+    //                     'product_id' => $lineProduct->id,
+    //                     'product' => $lineProduct,
+
+    //                     'variant_id' => $hasVariant ? $item->variant_id : null,
+    //                     'variant' => $hasVariant ? $item->variant : null,
+
+    //                     'quantity' => $qty,
+
+    //                     'base_unit_price' => $baseUnitPrice,
+    //                     'unit_price' => $unitPrice,
+
+    //                     'combo_discount' => $comboDiscount,
+    //                     'total_combo_discount' => round(
+    //                         $comboDiscount * $qty,
+    //                         2
+    //                     ),
+
+    //                     // Product amount only
+    //                     'line_total' => $lineTotal,
+
+    //                     // Product + shipping + service
+    //                     'line_total_with_charges' => $lineTotalWithCharges,
+
+    //                     'is_combo_child' => $isCombo,
+    //                     'source_id' => $sourceProduct->id,
+    //                     'source_product' => $sourceProduct,
+    //                     'is_first_child' => $index === 0,
+
+    //                     'product_shipping_charge' => $productShippingCharge,
+    //                     'line_shipping_charge' => $lineShippingCharge,
+
+    //                     'product_service_charge' => $productServiceCharge,
+    //                     'line_service_charge' => $lineServiceCharge,
+    //                 ];
+    //             }
+    //         }
+
+    //         $totalSubtotal = round($totalSubtotal, 2);
+
+    //         // ============================================================
+    //         // PASS 2: COUPON + TAX + SHIPPING + SERVICE
+    //         // ============================================================
+
+    //         $itemsWithTaxSplit = [];
+
+    //         $totals = [
+    //             'subtotal' => 0.0,
+    //             'combo_discount' => 0.0,
+    //             'coupon_discount' => 0.0,
+    //             'tax' => 0.0,
+    //             'cgst' => 0.0,
+    //             'sgst' => 0.0,
+    //             'igst' => 0.0,
+    //             'shipping' => 0.0,
+    //             'service_charge' => 0.0,
+    //         ];
+
+    //         foreach ($itemsWithPrices as $row) {
+
+    //             $product = $row['product'];
+    //             $unitPrice = (float) $row['unit_price'];
+    //             $lineTotal = (float) $row['line_total'];
+    //             $quantity = (int) $row['quantity'];
+
+    //             // Coupon distribution
+    //             $proportion = $totalSubtotal > 0
+    //                 ? $lineTotal / $totalSubtotal
+    //                 : 0;
+
+    //             $itemDiscount = round(
+    //                 $couponDiscount * $proportion,
+    //                 2
+    //             );
+
+    //             $discountedLineTotal = round(
+    //                 $lineTotal - $itemDiscount,
+    //                 2
+    //             );
+
+    //             // Tax category
+    //             $taxCategoryName = $product->taxCategory?->name ?? 'Default';
+    //             $taxCategoryRate = $product->taxCategory?->rate;
+
+    //             if (
+    //                 $taxCategoryRate === null
+    //                 && $this->isComboProduct($product)
+    //             ) {
+    //                 $taxCategoryRate = $this->resolveComboTaxRate($product);
+    //             }
+
+    //             $taxCategoryRate = (float) ($taxCategoryRate ?? 0);
+
+    //             // GST is recorded but not added to payable
+    //             $taxRate = 0;
+    //             $taxAmount = 0.0;
+
+    //             // Actual GST for database records
+    //             $recordTaxRate = $taxCategoryRate;
+
+    //             $recordTaxAmount = round(
+    //                 ($discountedLineTotal * $recordTaxRate) / 100,
+    //                 2
+    //             );
+
+    //             // State comparison
+    //             $supplierStateNorm = strtolower(trim((string) $supplierState));
+    //             $deliveryStateNorm = strtolower(trim((string) $deliveryState));
+
+    //             $isIntraState = $deliveryStateNorm === $supplierStateNorm;
+
+    //             $cgstRate = $sgstRate = $igstRate = 0.0;
+    //             $cgstAmount = $sgstAmount = $igstAmount = 0.0;
+
+    //             if ($isIntraState) {
+    //                 $cgstRate = $recordTaxRate / 2;
+    //                 $sgstRate = $recordTaxRate / 2;
+
+    //                 $cgstAmount = $recordTaxAmount / 2;
+    //                 $sgstAmount = $recordTaxAmount / 2;
+    //             } else {
+    //                 $igstRate = $recordTaxRate;
+    //                 $igstAmount = $recordTaxAmount;
+    //             }
+
+    //             // Shipping and service charges
+    //             $productShippingCharge = (float) $row['product_shipping_charge'];
+    //             $lineShippingCharge = (float) $row['line_shipping_charge'];
+
+    //             $productServiceCharge = (float) $row['product_service_charge'];
+    //             $lineServiceCharge = (float) $row['line_service_charge'];
+
+    //             // ========================================================
+    //             // IMPORTANT:
+    //             // Order line total includes shipping and service charges
+    //             // GST remains excluded from payable calculation
+    //             // ========================================================
+
+    //             $finalLineTotal = round(
+    //                 $discountedLineTotal
+    //                     + $taxAmount
+    //                     + $lineShippingCharge
+    //                     + $lineServiceCharge,
+    //                 2
+    //             );
+
+    //             // Update totals
+    //             $totals['subtotal'] += $lineTotal;
+
+    //             $totals['combo_discount'] += (float) $row['total_combo_discount'];
+
+    //             $totals['coupon_discount'] += $itemDiscount;
+
+    //             $totals['tax'] += $taxAmount;
+
+    //             $totals['cgst'] += $cgstAmount;
+    //             $totals['sgst'] += $sgstAmount;
+    //             $totals['igst'] += $igstAmount;
+
+    //             $totals['shipping'] += $lineShippingCharge;
+    //             $totals['service_charge'] += $lineServiceCharge;
+
+    //             $itemsWithTaxSplit[] = [
+    //                 'product_id' => $row['product_id'],
+    //                 'product' => $product,
+
+    //                 'variant_id' => $row['variant_id'],
+    //                 'variant' => $row['variant'],
+
+    //                 'quantity' => $quantity,
+
+    //                 'base_unit_price' => (float) $row['base_unit_price'],
+    //                 'unit_price' => $unitPrice,
+
+    //                 'combo_discount' => (float) $row['combo_discount'],
+
+    //                 'total_combo_discount' => (float) $row['total_combo_discount'],
+
+    //                 'line_total' => $lineTotal,
+    //                 'discounted_line_total' => $discountedLineTotal,
+    //                 'item_discount' => $itemDiscount,
+
+    //                 'tax_category' => $taxCategoryName,
+    //                 'tax_category_rate' => $taxCategoryRate,
+
+    //                 'tax_rate' => $taxRate,
+
+    //                 'cgst_rate' => $cgstRate,
+    //                 'sgst_rate' => $sgstRate,
+    //                 'igst_rate' => $igstRate,
+
+    //                 'cgst_amount' => $cgstAmount,
+    //                 'sgst_amount' => $sgstAmount,
+    //                 'igst_amount' => $igstAmount,
+
+    //                 'tax_amount' => $taxAmount,
+    //                 'record_tax_amount' => $recordTaxAmount,
+
+    //                 // Includes shipping and service
+    //                 'final_line_total' => $finalLineTotal,
+
+    //                 'product_shipping_charge' => $productShippingCharge,
+    //                 'line_shipping_charge' => $lineShippingCharge,
+
+    //                 'product_service_charge' => $productServiceCharge,
+    //                 'line_service_charge' => $lineServiceCharge,
+
+    //                 'variant_sku' => $row['variant']?->sku,
+    //                 'variant_attributes' => $row['variant']?->attributes,
+
+    //                 'is_combo_child' => $row['is_combo_child'],
+    //                 'source_id' => $row['source_id'],
+    //             ];
+    //         }
+
+    //         // Round totals
+    //         foreach ($totals as $key => $value) {
+    //             $totals[$key] = round((float) $value, 2);
+    //         }
+
+    //         // ============================================================
+    //         // GRAND TOTAL
+    //         // ============================================================
+
+    //         $grandTotal = round(
+    //             $totals['subtotal']
+    //                 - $totals['coupon_discount']
+    //                 + $totals['tax']
+    //                 + $totals['shipping']
+    //                 + $totals['service_charge']
+    //                 - $coinRedeemedAmount,
+    //             2
+    //         );
+
+    //         // ============================================================
+    //         // TAX BREAKDOWN
+    //         // ============================================================
+
+    //         $taxBreakdown = [
+    //             'items' => array_map(function ($row) {
+
+    //                 return [
+    //                     'product_id' => $row['product_id'],
+    //                     'product_name' => $row['product']->name,
+    //                     'product_code' => $row['product']->product_code ?? null,
+
+    //                     'variant_id' => $row['variant_id'],
+    //                     'variant_sku' => $row['variant_sku'],
+    //                     'variant_attributes' => $row['variant_attributes'],
+
+    //                     'quantity' => $row['quantity'],
+    //                     'unit_price' => $row['unit_price'],
+
+    //                     'combo_discount_per_unit' => round(
+    //                         (float) $row['combo_discount'],
+    //                         2
+    //                     ),
+
+    //                     'total_combo_discount' => round(
+    //                         (float) $row['total_combo_discount'],
+    //                         2
+    //                     ),
+
+    //                     'line_total_before_discount' => round(
+    //                         (float) $row['line_total'],
+    //                         2
+    //                     ),
+
+    //                     'line_total_after_discount' => round(
+    //                         (float) $row['discounted_line_total'],
+    //                         2
+    //                     ),
+
+    //                     'tax_category' => $row['tax_category'],
+    //                     'tax_rate' => $row['tax_category_rate'],
+
+    //                     'cgst_rate' => round((float) $row['cgst_rate'], 2),
+    //                     'sgst_rate' => round((float) $row['sgst_rate'], 2),
+    //                     'igst_rate' => round((float) $row['igst_rate'], 2),
+
+    //                     'cgst_amount' => round((float) $row['cgst_amount'], 2),
+    //                     'sgst_amount' => round((float) $row['sgst_amount'], 2),
+    //                     'igst_amount' => round((float) $row['igst_amount'], 2),
+
+    //                     'tax_amount' => round(
+    //                         (float) $row['record_tax_amount'],
+    //                         2
+    //                     ),
+
+    //                     'line_total_after_tax' => round(
+    //                         (float) $row['discounted_line_total']
+    //                             + (float) $row['tax_amount'],
+    //                         2
+    //                     ),
+
+    //                     'shipping_charge_per_unit' => round(
+    //                         (float) $row['product_shipping_charge'],
+    //                         2
+    //                     ),
+
+    //                     'shipping_charge' => round(
+    //                         (float) $row['line_shipping_charge'],
+    //                         2
+    //                     ),
+
+    //                     'service_charge_per_unit' => round(
+    //                         (float) $row['product_service_charge'],
+    //                         2
+    //                     ),
+
+    //                     'total_service_charge' => round(
+    //                         (float) $row['line_service_charge'],
+    //                         2
+    //                     ),
+
+    //                     // Final amount including shipping and service
+    //                     'line_total_including_charges' => round(
+    //                         (float) $row['final_line_total'],
+    //                         2
+    //                     ),
+
+    //                     'is_combo_child' => $row['is_combo_child'],
+    //                 ];
+    //             }, $itemsWithTaxSplit),
+
+    //             'summary' => [
+    //                 'subtotal' => round($totals['subtotal'], 2),
+
+    //                 'combo_discount' => round(
+    //                     $totals['combo_discount'],
+    //                     2
+    //                 ),
+
+    //                 'coupon_discount' => round(
+    //                     $totals['coupon_discount'],
+    //                     2
+    //                 ),
+
+    //                 'subtotal_after_discount' => round(
+    //                     $totals['subtotal'] - $totals['coupon_discount'],
+    //                     2
+    //                 ),
+
+    //                 'total_tax' => round(
+    //                     $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+    //                     2
+    //                 ),
+
+    //                 'total_cgst' => round($totals['cgst'], 2),
+    //                 'total_sgst' => round($totals['sgst'], 2),
+    //                 'total_igst' => round($totals['igst'], 2),
+
+    //                 'shipping_charge' => round($totals['shipping'], 2),
+
+    //                 'service_charge' => round(
+    //                     $totals['service_charge'],
+    //                     2
+    //                 ),
+
+    //                 'coin_redeemed' => $coinsUsed,
+
+    //                 'coin_redeemed_amount' => round(
+    //                     $coinRedeemedAmount,
+    //                     2
+    //                 ),
+
+    //                 'grand_total' => $grandTotal,
+    //             ],
+
+    //             'tax_by_category' => $this->calculateTaxByCategory(
+    //                 array_map(fn($r) => [
+    //                     'product_name' => $r['product']->name,
+    //                     'tax_category' => $r['tax_category'],
+    //                     'tax_rate' => $r['tax_category_rate'],
+    //                     'line_total_after_discount' => $r['discounted_line_total'],
+    //                     'tax_amount' => $r['record_tax_amount'],
+    //                     'cgst_amount' => $r['cgst_amount'],
+    //                     'sgst_amount' => $r['sgst_amount'],
+    //                     'igst_amount' => $r['igst_amount'],
+    //                 ], $itemsWithTaxSplit)
+    //             ),
+
+    //             'delivery_state' => $deliveryState,
+    //             'supplier_state' => $supplierState,
+    //         ];
+
+    //         // ============================================================
+    //         // CREATE ORDER
+    //         // ============================================================
+
+    //         $order = Order::create([
+    //             'order_reference' => 'ORD' . strtoupper(uniqid()),
+
+    //             'user_id' => $user->id,
+
+    //             'billing_address_id' => $data['address_id'],
+    //             'delivery_address_id' => $data['address_id'],
+
+    //             'order_type' => $isDistributor ? 'distributor' : 'retail',
+
+    //             // Product amount only
+    //             'subtotal' => round($totals['subtotal'], 2),
+
+    //             'total_gst' => round(
+    //                 $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+    //                 2
+    //             ),
+
+    //             'total_cgst' => round($totals['cgst'], 2),
+    //             'total_sgst' => round($totals['sgst'], 2),
+    //             'total_igst' => round($totals['igst'], 2),
+
+    //             'shipping_charge' => round($totals['shipping'], 2),
+
+    //             'shipping_method_id' => null,
+
+    //             'coupon_code' => $couponCode,
+
+    //             'coupon_discount' => round(
+    //                 $totals['coupon_discount'],
+    //                 2
+    //             ),
+
+    //             'coin_redeemed' => $coinsUsed,
+
+    //             'coin_redeemed_amount' => round(
+    //                 $coinRedeemedAmount,
+    //                 2
+    //             ),
+
+    //             // Product + shipping + service - coin redemption
+    //             'total_payable' => $grandTotal,
+
+    //             'amount_paid' => 0,
+
+    //             'status' => 'pending',
+
+    //             'tax_breakdown' => json_encode($taxBreakdown),
+    //             'summary_data' => json_encode($summary),
+
+    //             'payment_gateway' => $data['payment_gateway'] ?? null,
+
+    //             'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+    //         ]);
+
+    //         // ============================================================
+    //         // CREATE ORDER LINES
+    //         // ============================================================
+
+    //         foreach ($itemsWithTaxSplit as $row) {
+
+    //             OrderLine::create([
+    //                 'order_id' => $order->id,
+
+    //                 'item_reference_id' => $this->generateItemReference(),
+
+    //                 'product_id' => $row['product_id'],
+    //                 'variant_id' => $row['variant_id'],
+
+    //                 'quantity' => (int) $row['quantity'],
+
+    //                 'unit_price' => round(
+    //                     (float) $row['unit_price'],
+    //                     2
+    //                 ),
+
+    //                 // Per-unit shipping charge
+    //                 'shipping_charge' => round(
+    //                     (float) $row['product_shipping_charge'],
+    //                     2
+    //                 ),
+
+    //                 'gst_rate' => round(
+    //                     (float) $row['tax_category_rate'],
+    //                     2
+    //                 ),
+
+    //                 'cgst_rate' => round((float) $row['cgst_rate'], 2),
+    //                 'sgst_rate' => round((float) $row['sgst_rate'], 2),
+    //                 'igst_rate' => round((float) $row['igst_rate'], 2),
+
+    //                 'gst_amount' => round(
+    //                     (float) $row['record_tax_amount'],
+    //                     2
+    //                 ),
+
+    //                 'cgst_amount' => round((float) $row['cgst_amount'], 2),
+    //                 'sgst_amount' => round((float) $row['sgst_amount'], 2),
+    //                 'igst_amount' => round((float) $row['igst_amount'], 2),
+
+    //                 // IMPORTANT:
+    //                 // Includes product amount + shipping + service
+    //                 'line_total' => round(
+    //                     (float) $row['final_line_total'],
+    //                     2
+    //                 ),
+
+    //                 'commissionable_volume' => (float) (
+    //                     $row['product']->commissionable_volume ?? 0
+    //                 ),
+    //             ]);
+    //         }
+
+    //         // ============================================================
+    //         // IGNITE CV ALLOCATION
+    //         // ============================================================
+
+    //         if ($order->order_type === 'distributor') {
+
+    //             $cacheKey = "ignite_manual_alloc:{$order->user_id}";
+
+    //             $manualAllocation = Cache::get($cacheKey);
+
+    //             $this->saveValidatedIgniteAllocation(
+    //                 $order,
+    //                 $manualAllocation
+    //             );
+
+    //             DB::afterCommit(function () use ($cacheKey) {
+    //                 Cache::forget($cacheKey);
+    //             });
+    //         }
+
+    //     // ============================================================
+    //     // RESERVE INVENTORY
+    //     // ============================================================
+
+    //         /** @var InventoryReservationService $reservationService */
+    //         $reservationService = app(InventoryReservationService::class);
+
+    //         $reservationItems = [];
+
+    //         foreach ($order->lines()->get() as $line) {
+
+    //             $reservationItems[] = [
+    //                 'product_id' => $line->product_id,
+    //                 'variant_id' => $line->variant_id,
+    //                 'quantity' => (int) $line->quantity,
+    //                 'item_reference_id' => $line->item_reference_id,
+    //             ];
+    //         }
+
+    //         $reservation = $reservationService->reserve(
+    //             $order->id,
+    //             $reservationItems,
+    //             1
+    //         );
+
+    //         $order->update([
+    //             'reservation_token' => $reservation['token'],
+    //             'reservation_expires_at' => $reservation['expires_at'],
+    //         ]);
+
+    //         // ============================================================
+    //         // UPDATE COIN REDEMPTION
+    //         // ============================================================
+
+    //         if ($coinRedemption) {
+    //             $coinRedemption->update([
+    //                 'order_id' => $order->id
+    //             ]);
+    //         }
+
+    //         // ============================================================
+    //         // PAYMENT GATEWAY
+    //         // ============================================================
+
+    //         $gateway = $data['payment_gateway'] ?? null;
+
+    //         $gatewayPayload = [];
+
+    //         if ($gateway === 'razorpay') {
+
+    //             $razorpayService = app(
+    //                 \App\Services\PaymentGateway\RazorpayService::class
+    //             );
+
+    //             $razorpayOrder = $razorpayService->createOrder($order);
+
+    //             $gatewayPayload = [
+    //                 'razorpay_order_id' => $razorpayOrder['id'],
+    //                 'razorpay_key' => config('services.razorpay.key_id'),
+    //             ];
+    //         } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
+
+    //             $gatewayPayload = [
+    //                 'payment_status' => 'pending',
+    //                 'hdfc_gateway_key' => $gateway,
+    //                 'payment_initiation_required' => true,
+    //             ];
+    //         } elseif ($gateway === 'axispg') {
+
+    //             $axispg = new \App\Services\PaymentGateway\AxisPgService(
+    //                 config('services.axispg')
+    //             );
+
+    //             $checkoutData = $axispg->createCheckoutPayload($order);
+
+    //             $gatewayPayload = [
+    //                 'payment_status' => 'pending',
+    //                 'axispg_gateway_key' => 'axispg',
+    //                 'payment_initiation_required' => true,
+    //                 'axispg_checkout' => $checkoutData,
+    //             ];
+    //         } else {
+    //             throw new \Exception(
+    //                 'Unsupported payment gateway: ' . $gateway
+    //             );
+    //         }
+
+    //         // ============================================================
+    //         // RESPONSE
+    //         // ============================================================
+
+    //         return array_merge([
+
+    //             'order_id' => $order->id,
+
+    //             'order_reference' => $order->order_reference,
+
+    //             'total_items' => count($itemsWithTaxSplit),
+
+    //             'subtotal' => round($totals['subtotal'], 2),
+
+    //             'shipping_charge' => round(
+    //                 $totals['shipping'],
+    //                 2
+    //             ),
+
+    //             'service_charge' => round(
+    //                 $totals['service_charge'],
+    //                 2
+    //             ),
+
+    //             'total_amount' => $grandTotal,
+
+    //             'status' => 'pending',
+
+    //             'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+
+    //             'gateway' => $gateway,
+
+    //             'reservation_expires_at' => $reservation['expires_at']
+    //                 ->toIso8601String(),
+
+    //             'tax_split' => [
+    //                 'delivery_state' => $deliveryState,
+    //                 'supplier_state' => $supplierState,
+
+    //                 'total_cgst' => round($totals['cgst'], 2),
+    //                 'total_sgst' => round($totals['sgst'], 2),
+    //                 'total_igst' => round($totals['igst'], 2),
+    //             ],
+
+    //         ], $gatewayPayload);
+    //     });
+    // }
+
+        public function placeOrder(int $userId, array $data): array
+{
+    $address = Address::findOrFail($data['address_id']);
+    $user = User::findOrFail($userId);
+
+    $summary = $data['summary_data'] ?? [];
+    $checkoutType = $data['checkout_type'] ?? 'cart';
+
+    // NEW: decide distributor price visibility
+    $showDistributorPrice = (bool) $this->shouldShowDistributorPrice($user->id);
+
+    // Effective pricing flag — used everywhere below (replaces $user->isDistributor())
+    $useDistributorPrice = $user->isDistributor() && $showDistributorPrice;
+
+    $supplierState = strtolower(config('app.supplier_state', 'Maharashtra'));
+    $deliveryState = strtolower((string) $address->state);
+
+    $cartItems = [];
+    $isBuyNow = $checkoutType === 'buy_now';
+
+    /** @var StockGuardService $stockGuard */
+    $stockGuard = app(StockGuardService::class);
+
+    // ============================================================
+    // FETCH CART / BUY NOW ITEMS
+    // ============================================================
+
+    if ($isBuyNow) {
+        if (empty($summary['items'])) {
+            throw new Exception('No items found for Buy Now');
         }
 
-        // ============================================================
-        // COIN REDEMPTION
-        // ============================================================
+        foreach ($summary['items'] as $itemData) {
+            $product = Product::with('taxCategory')->find($itemData['product_id']);
 
-        $coinRedemption = null;
-        $coinsUsed = 0;
-        $coinRedeemedAmount = 0;
-
-        if (isset($data['redemption_id'])) {
-            $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
-                ->where('user_id', $userId)
-                ->where('status', 'pending_payment')
-                ->first();
-
-            if (!$coinRedemption) {
-                throw new Exception('Invalid or expired coin redemption');
+            if (!$product) {
+                throw new Exception("Product not found: {$itemData['product_id']}");
             }
 
-            $coinsUsed = (int) ($coinRedemption->coins_used ?? 0);
-            $coinRedeemedAmount = (float) ($coinRedemption->amount_redeemed ?? 0);
+            $variant = null;
+
+            if (!empty($itemData['variant_id'])) {
+                $variant = ProductVariant::find($itemData['variant_id']);
+
+                if (!$variant) {
+                    throw new Exception("Variant not found: {$itemData['variant_id']}");
+                }
+            }
+
+            $stockGuard->assertCanAdd(
+                $product,
+                (int) $itemData['quantity'],
+                0
+            );
+
+            $cartItems[] = (object) [
+                'product_id' => $product->id,
+                'product'    => $product,
+                'variant_id' => $variant?->id,
+                'variant'    => $variant,
+                'quantity'   => (int) $itemData['quantity'],
+                'unit_price' => (float) ($itemData['unit_price'] ?? 0),
+            ];
+        }
+    } else {
+        $cart = Cart::with([
+            'items.product.taxCategory',
+            'items.variant'
+        ])->where('user_id', $userId)->firstOrFail();
+
+        if ($cart->items->isEmpty()) {
+            throw new Exception('Cart is empty');
         }
 
-        $couponDiscount = (float) ($summary['coupon_discount'] ?? 0);
-        $couponCode = $summary['coupon_code'] ?? null;
+        $cartItems = $cart->items;
 
-        return DB::transaction(function () use (
-            $user,
-            $isDistributor,
-            $address,
-            $coinRedemption,
-            $coinsUsed,
-            $coinRedeemedAmount,
-            $data,
-            $summary,
-            $cartItems,
-            $isBuyNow,
-            $supplierState,
-            $deliveryState,
-            $couponDiscount,
-            $couponCode
-        ) {
+        foreach ($cartItems as $item) {
+            $stockGuard->assertCanAdd(
+                $item->product,
+                (int) $item->quantity,
+                0
+            );
+        }
+    }
 
-            // ============================================================
-            // PASS 1: RESOLVE COMBO CHILDREN AND CALCULATE PRICES
-            // ============================================================
+    // ============================================================
+    // COIN REDEMPTION
+    // ============================================================
 
-            $itemsWithPrices = [];
-            $totalSubtotal = 0.0;
+    $coinRedemption = null;
+    $coinsUsed = 0;
+    $coinRedeemedAmount = 0;
 
-            foreach ($cartItems as $item) {
-                $sourceProduct = $item->product;
-                $isCombo = $this->isComboProduct($sourceProduct);
-                $lineProducts = [];
+    if (isset($data['redemption_id'])) {
+        $coinRedemption = CoinRedemption::where('id', $data['redemption_id'])
+            ->where('user_id', $userId)
+            ->where('status', 'pending_payment')
+            ->first();
 
-                if ($isCombo) {
-                    $childIds = collect(
-                        Product::normalizeComboGroups($sourceProduct->parent_combo_id)
-                    )
-                        ->flatten()
-                        ->map(fn($v) => (int) $v)
-                        ->unique()
-                        ->values()
-                        ->all();
+        if (!$coinRedemption) {
+            throw new Exception('Invalid or expired coin redemption');
+        }
 
-                    if (!empty($childIds)) {
-                        $children = Product::with('taxCategory')
-                            ->whereIn('id', $childIds)
-                            ->get()
-                            ->keyBy('id');
+        $coinsUsed = (int) ($coinRedemption->coins_used ?? 0);
+        $coinRedeemedAmount = (float) ($coinRedemption->amount_redeemed ?? 0);
+    }
 
-                        foreach ($childIds as $childId) {
-                            $child = $children->get($childId);
+    $couponDiscount = (float) ($summary['coupon_discount'] ?? 0);
+    $couponCode = $summary['coupon_code'] ?? null;
 
-                            if ($child) {
-                                $lineProducts[] = $child;
-                            }
+    return DB::transaction(function () use (
+        $user,
+        $useDistributorPrice,
+        $address,
+        $coinRedemption,
+        $coinsUsed,
+        $coinRedeemedAmount,
+        $data,
+        $summary,
+        $cartItems,
+        $isBuyNow,
+        $supplierState,
+        $deliveryState,
+        $couponDiscount,
+        $couponCode,
+        $showDistributorPrice
+    ) {
+
+        // ============================================================
+        // PASS 1: RESOLVE COMBO CHILDREN AND CALCULATE PRICES
+        // ============================================================
+
+        $itemsWithPrices = [];
+        $totalSubtotal = 0.0;
+
+        foreach ($cartItems as $item) {
+            $sourceProduct = $item->product;
+            $isCombo = $this->isComboProduct($sourceProduct);
+            $lineProducts = [];
+
+            if ($isCombo) {
+                $childIds = collect(
+                    Product::normalizeComboGroups($sourceProduct->parent_combo_id)
+                )
+                    ->flatten()
+                    ->map(fn($v) => (int) $v)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                if (!empty($childIds)) {
+                    $children = Product::with('taxCategory')
+                        ->whereIn('id', $childIds)
+                        ->get()
+                        ->keyBy('id');
+
+                    foreach ($childIds as $childId) {
+                        $child = $children->get($childId);
+
+                        if ($child) {
+                            $lineProducts[] = $child;
                         }
                     }
+                }
 
-                    if (empty($lineProducts)) {
-                        $lineProducts[] = $sourceProduct;
-                        $isCombo = false;
-                    }
-                } else {
+                if (empty($lineProducts)) {
                     $lineProducts[] = $sourceProduct;
+                    $isCombo = false;
                 }
-
-                foreach ($lineProducts as $index => $lineProduct) {
-
-                    $hasVariant = !$isCombo
-                        && isset($item->variant)
-                        && $item->variant !== null;
-
-                    // Base unit price
-                    if ($hasVariant) {
-                        $baseUnitPrice = $isDistributor
-                            ? ($item->variant->distributor_price ?? $item->variant->retail_price)
-                            : $item->variant->retail_price;
-                    } else {
-                        $baseUnitPrice = $isDistributor
-                            ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
-                            : $lineProduct->retail_price;
-                    }
-
-                    $baseUnitPrice = (float) $baseUnitPrice;
-
-                    // Combo discount
-                    $comboDiscount = 0.0;
-
-                    if ($isCombo) {
-                        $comboDiscount = $isDistributor
-                            ? (float) ($lineProduct->distributor_combo_discount ?? 0)
-                            : (float) ($lineProduct->retail_combo_discount ?? 0);
-                    }
-
-                    $comboDiscount = max(
-                        0,
-                        min($baseUnitPrice, $comboDiscount)
-                    );
-
-                    $unitPrice = round($baseUnitPrice - $comboDiscount, 2);
-                    $qty = (int) $item->quantity;
-
-                    // Product amount only
-                    $lineTotal = round($unitPrice * $qty, 2);
-
-                    $totalSubtotal += $lineTotal;
-
-                    // Shipping and service charges
-                    $productShippingCharge = (float) ($lineProduct->shipping_charge ?? 0);
-
-                    $productServiceCharge = (float) (
-                        $lineProduct->service_charge ?? 0
-                    );
-
-                    $lineShippingCharge = round(
-                        $productShippingCharge * $qty,
-                        2
-                    );
-
-                    $lineServiceCharge = round(
-                        $productServiceCharge * $qty,
-                        2
-                    );
-
-                    // Final line amount including shipping and service
-                    $lineTotalWithCharges = round(
-                        $lineTotal
-                            + $lineShippingCharge
-                            + $lineServiceCharge,
-                        2
-                    );
-
-                    $itemsWithPrices[] = [
-                        'product_id' => $lineProduct->id,
-                        'product' => $lineProduct,
-
-                        'variant_id' => $hasVariant ? $item->variant_id : null,
-                        'variant' => $hasVariant ? $item->variant : null,
-
-                        'quantity' => $qty,
-
-                        'base_unit_price' => $baseUnitPrice,
-                        'unit_price' => $unitPrice,
-
-                        'combo_discount' => $comboDiscount,
-                        'total_combo_discount' => round(
-                            $comboDiscount * $qty,
-                            2
-                        ),
-
-                        // Product amount only
-                        'line_total' => $lineTotal,
-
-                        // Product + shipping + service
-                        'line_total_with_charges' => $lineTotalWithCharges,
-
-                        'is_combo_child' => $isCombo,
-                        'source_id' => $sourceProduct->id,
-                        'source_product' => $sourceProduct,
-                        'is_first_child' => $index === 0,
-
-                        'product_shipping_charge' => $productShippingCharge,
-                        'line_shipping_charge' => $lineShippingCharge,
-
-                        'product_service_charge' => $productServiceCharge,
-                        'line_service_charge' => $lineServiceCharge,
-                    ];
-                }
+            } else {
+                $lineProducts[] = $sourceProduct;
             }
 
-            $totalSubtotal = round($totalSubtotal, 2);
+            foreach ($lineProducts as $index => $lineProduct) {
 
-            // ============================================================
-            // PASS 2: COUPON + TAX + SHIPPING + SERVICE
-            // ============================================================
+                $hasVariant = !$isCombo
+                    && isset($item->variant)
+                    && $item->variant !== null;
 
-            $itemsWithTaxSplit = [];
-
-            $totals = [
-                'subtotal' => 0.0,
-                'combo_discount' => 0.0,
-                'coupon_discount' => 0.0,
-                'tax' => 0.0,
-                'cgst' => 0.0,
-                'sgst' => 0.0,
-                'igst' => 0.0,
-                'shipping' => 0.0,
-                'service_charge' => 0.0,
-            ];
-
-            foreach ($itemsWithPrices as $row) {
-
-                $product = $row['product'];
-                $unitPrice = (float) $row['unit_price'];
-                $lineTotal = (float) $row['line_total'];
-                $quantity = (int) $row['quantity'];
-
-                // Coupon distribution
-                $proportion = $totalSubtotal > 0
-                    ? $lineTotal / $totalSubtotal
-                    : 0;
-
-                $itemDiscount = round(
-                    $couponDiscount * $proportion,
-                    2
-                );
-
-                $discountedLineTotal = round(
-                    $lineTotal - $itemDiscount,
-                    2
-                );
-
-                // Tax category
-                $taxCategoryName = $product->taxCategory?->name ?? 'Default';
-                $taxCategoryRate = $product->taxCategory?->rate;
-
-                if (
-                    $taxCategoryRate === null
-                    && $this->isComboProduct($product)
-                ) {
-                    $taxCategoryRate = $this->resolveComboTaxRate($product);
-                }
-
-                $taxCategoryRate = (float) ($taxCategoryRate ?? 0);
-
-                // GST is recorded but not added to payable
-                $taxRate = 0;
-                $taxAmount = 0.0;
-
-                // Actual GST for database records
-                $recordTaxRate = $taxCategoryRate;
-
-                $recordTaxAmount = round(
-                    ($discountedLineTotal * $recordTaxRate) / 100,
-                    2
-                );
-
-                // State comparison
-                $supplierStateNorm = strtolower(trim((string) $supplierState));
-                $deliveryStateNorm = strtolower(trim((string) $deliveryState));
-
-                $isIntraState = $deliveryStateNorm === $supplierStateNorm;
-
-                $cgstRate = $sgstRate = $igstRate = 0.0;
-                $cgstAmount = $sgstAmount = $igstAmount = 0.0;
-
-                if ($isIntraState) {
-                    $cgstRate = $recordTaxRate / 2;
-                    $sgstRate = $recordTaxRate / 2;
-
-                    $cgstAmount = $recordTaxAmount / 2;
-                    $sgstAmount = $recordTaxAmount / 2;
+                // CHANGED: uses the same effective pricing flag as calculateSummary()
+                if ($hasVariant) {
+                    $baseUnitPrice = $useDistributorPrice
+                        ? ($item->variant->distributor_price ?? $item->variant->retail_price)
+                        : $item->variant->retail_price;
                 } else {
-                    $igstRate = $recordTaxRate;
-                    $igstAmount = $recordTaxAmount;
+                    $baseUnitPrice = $useDistributorPrice
+                        ? ($lineProduct->distributor_price ?? $lineProduct->retail_price)
+                        : $lineProduct->retail_price;
                 }
 
-                // Shipping and service charges
-                $productShippingCharge = (float) $row['product_shipping_charge'];
-                $lineShippingCharge = (float) $row['line_shipping_charge'];
+                $baseUnitPrice = (float) $baseUnitPrice;
 
-                $productServiceCharge = (float) $row['product_service_charge'];
-                $lineServiceCharge = (float) $row['line_service_charge'];
+                $comboDiscount = 0.0;
 
-                // ========================================================
-                // IMPORTANT:
-                // Order line total includes shipping and service charges
-                // GST remains excluded from payable calculation
-                // ========================================================
+                if ($isCombo) {
+                    $comboDiscount = $useDistributorPrice
+                        ? (float) ($lineProduct->distributor_combo_discount ?? 0)
+                        : (float) ($lineProduct->retail_combo_discount ?? 0);
+                }
 
-                $finalLineTotal = round(
-                    $discountedLineTotal
-                        + $taxAmount
+                $comboDiscount = max(
+                    0,
+                    min($baseUnitPrice, $comboDiscount)
+                );
+
+                $unitPrice = round($baseUnitPrice - $comboDiscount, 2);
+                $qty = (int) $item->quantity;
+
+                $lineTotal = round($unitPrice * $qty, 2);
+
+                $totalSubtotal += $lineTotal;
+
+                $productShippingCharge = (float) ($lineProduct->shipping_charge ?? 0);
+
+                $productServiceCharge = (float) (
+                    $lineProduct->service_charge ?? 0
+                );
+
+                $lineShippingCharge = round(
+                    $productShippingCharge * $qty,
+                    2
+                );
+
+                $lineServiceCharge = round(
+                    $productServiceCharge * $qty,
+                    2
+                );
+
+                $lineTotalWithCharges = round(
+                    $lineTotal
                         + $lineShippingCharge
                         + $lineServiceCharge,
                     2
                 );
 
-                // Update totals
-                $totals['subtotal'] += $lineTotal;
+                $itemsWithPrices[] = [
+                    'product_id' => $lineProduct->id,
+                    'product' => $lineProduct,
 
-                $totals['combo_discount'] += (float) $row['total_combo_discount'];
+                    'variant_id' => $hasVariant ? $item->variant_id : null,
+                    'variant' => $hasVariant ? $item->variant : null,
 
-                $totals['coupon_discount'] += $itemDiscount;
+                    'quantity' => $qty,
 
-                $totals['tax'] += $taxAmount;
-
-                $totals['cgst'] += $cgstAmount;
-                $totals['sgst'] += $sgstAmount;
-                $totals['igst'] += $igstAmount;
-
-                $totals['shipping'] += $lineShippingCharge;
-                $totals['service_charge'] += $lineServiceCharge;
-
-                $itemsWithTaxSplit[] = [
-                    'product_id' => $row['product_id'],
-                    'product' => $product,
-
-                    'variant_id' => $row['variant_id'],
-                    'variant' => $row['variant'],
-
-                    'quantity' => $quantity,
-
-                    'base_unit_price' => (float) $row['base_unit_price'],
+                    'base_unit_price' => $baseUnitPrice,
                     'unit_price' => $unitPrice,
 
-                    'combo_discount' => (float) $row['combo_discount'],
-
-                    'total_combo_discount' => (float) $row['total_combo_discount'],
+                    'combo_discount' => $comboDiscount,
+                    'total_combo_discount' => round(
+                        $comboDiscount * $qty,
+                        2
+                    ),
 
                     'line_total' => $lineTotal,
-                    'discounted_line_total' => $discountedLineTotal,
-                    'item_discount' => $itemDiscount,
 
-                    'tax_category' => $taxCategoryName,
-                    'tax_category_rate' => $taxCategoryRate,
+                    'line_total_with_charges' => $lineTotalWithCharges,
 
-                    'tax_rate' => $taxRate,
-
-                    'cgst_rate' => $cgstRate,
-                    'sgst_rate' => $sgstRate,
-                    'igst_rate' => $igstRate,
-
-                    'cgst_amount' => $cgstAmount,
-                    'sgst_amount' => $sgstAmount,
-                    'igst_amount' => $igstAmount,
-
-                    'tax_amount' => $taxAmount,
-                    'record_tax_amount' => $recordTaxAmount,
-
-                    // Includes shipping and service
-                    'final_line_total' => $finalLineTotal,
+                    'is_combo_child' => $isCombo,
+                    'source_id' => $sourceProduct->id,
+                    'source_product' => $sourceProduct,
+                    'is_first_child' => $index === 0,
 
                     'product_shipping_charge' => $productShippingCharge,
                     'line_shipping_charge' => $lineShippingCharge,
 
                     'product_service_charge' => $productServiceCharge,
                     'line_service_charge' => $lineServiceCharge,
-
-                    'variant_sku' => $row['variant']?->sku,
-                    'variant_attributes' => $row['variant']?->attributes,
-
-                    'is_combo_child' => $row['is_combo_child'],
-                    'source_id' => $row['source_id'],
                 ];
             }
+        }
 
-            // Round totals
-            foreach ($totals as $key => $value) {
-                $totals[$key] = round((float) $value, 2);
-            }
+        $totalSubtotal = round($totalSubtotal, 2);
 
-            // ============================================================
-            // GRAND TOTAL
-            // ============================================================
+        // ============================================================
+        // PASS 2: COUPON + TAX + SHIPPING + SERVICE
+        // ============================================================
 
-            $grandTotal = round(
-                $totals['subtotal']
-                    - $totals['coupon_discount']
-                    + $totals['tax']
-                    + $totals['shipping']
-                    + $totals['service_charge']
-                    - $coinRedeemedAmount,
+        $itemsWithTaxSplit = [];
+
+        $totals = [
+            'subtotal' => 0.0,
+            'combo_discount' => 0.0,
+            'coupon_discount' => 0.0,
+            'tax' => 0.0,
+            'cgst' => 0.0,
+            'sgst' => 0.0,
+            'igst' => 0.0,
+            'shipping' => 0.0,
+            'service_charge' => 0.0,
+        ];
+
+        foreach ($itemsWithPrices as $row) {
+
+            $product = $row['product'];
+            $unitPrice = (float) $row['unit_price'];
+            $lineTotal = (float) $row['line_total'];
+            $quantity = (int) $row['quantity'];
+
+            $proportion = $totalSubtotal > 0
+                ? $lineTotal / $totalSubtotal
+                : 0;
+
+            $itemDiscount = round(
+                $couponDiscount * $proportion,
                 2
             );
 
-            // ============================================================
-            // TAX BREAKDOWN
-            // ============================================================
+            $discountedLineTotal = round(
+                $lineTotal - $itemDiscount,
+                2
+            );
 
-            $taxBreakdown = [
-                'items' => array_map(function ($row) {
+            $taxCategoryName = $product->taxCategory?->name ?? 'Default';
+            $taxCategoryRate = $product->taxCategory?->rate;
 
-                    return [
-                        'product_id' => $row['product_id'],
-                        'product_name' => $row['product']->name,
-                        'product_code' => $row['product']->product_code ?? null,
+            if (
+                $taxCategoryRate === null
+                && $this->isComboProduct($product)
+            ) {
+                $taxCategoryRate = $this->resolveComboTaxRate($product);
+            }
 
-                        'variant_id' => $row['variant_id'],
-                        'variant_sku' => $row['variant_sku'],
-                        'variant_attributes' => $row['variant_attributes'],
+            $taxCategoryRate = (float) ($taxCategoryRate ?? 0);
 
-                        'quantity' => $row['quantity'],
-                        'unit_price' => $row['unit_price'],
+            $taxRate = 0;
+            $taxAmount = 0.0;
 
-                        'combo_discount_per_unit' => round(
-                            (float) $row['combo_discount'],
-                            2
-                        ),
+            $recordTaxRate = $taxCategoryRate;
 
-                        'total_combo_discount' => round(
-                            (float) $row['total_combo_discount'],
-                            2
-                        ),
+            $recordTaxAmount = round(
+                ($discountedLineTotal * $recordTaxRate) / 100,
+                2
+            );
 
-                        'line_total_before_discount' => round(
-                            (float) $row['line_total'],
-                            2
-                        ),
+            $supplierStateNorm = strtolower(trim((string) $supplierState));
+            $deliveryStateNorm = strtolower(trim((string) $deliveryState));
 
-                        'line_total_after_discount' => round(
-                            (float) $row['discounted_line_total'],
-                            2
-                        ),
+            $isIntraState = $deliveryStateNorm === $supplierStateNorm;
 
-                        'tax_category' => $row['tax_category'],
-                        'tax_rate' => $row['tax_category_rate'],
+            $cgstRate = $sgstRate = $igstRate = 0.0;
+            $cgstAmount = $sgstAmount = $igstAmount = 0.0;
 
-                        'cgst_rate' => round((float) $row['cgst_rate'], 2),
-                        'sgst_rate' => round((float) $row['sgst_rate'], 2),
-                        'igst_rate' => round((float) $row['igst_rate'], 2),
+            if ($isIntraState) {
+                $cgstRate = $recordTaxRate / 2;
+                $sgstRate = $recordTaxRate / 2;
 
-                        'cgst_amount' => round((float) $row['cgst_amount'], 2),
-                        'sgst_amount' => round((float) $row['sgst_amount'], 2),
-                        'igst_amount' => round((float) $row['igst_amount'], 2),
+                $cgstAmount = $recordTaxAmount / 2;
+                $sgstAmount = $recordTaxAmount / 2;
+            } else {
+                $igstRate = $recordTaxRate;
+                $igstAmount = $recordTaxAmount;
+            }
 
-                        'tax_amount' => round(
-                            (float) $row['record_tax_amount'],
-                            2
-                        ),
+            $productShippingCharge = (float) $row['product_shipping_charge'];
+            $lineShippingCharge = (float) $row['line_shipping_charge'];
 
-                        'line_total_after_tax' => round(
-                            (float) $row['discounted_line_total']
-                                + (float) $row['tax_amount'],
-                            2
-                        ),
+            $productServiceCharge = (float) $row['product_service_charge'];
+            $lineServiceCharge = (float) $row['line_service_charge'];
 
-                        'shipping_charge_per_unit' => round(
-                            (float) $row['product_shipping_charge'],
-                            2
-                        ),
+            $finalLineTotal = round(
+                $discountedLineTotal
+                    + $taxAmount
+                    + $lineShippingCharge
+                    + $lineServiceCharge,
+                2
+            );
 
-                        'shipping_charge' => round(
-                            (float) $row['line_shipping_charge'],
-                            2
-                        ),
+            $totals['subtotal'] += $lineTotal;
+            $totals['combo_discount'] += (float) $row['total_combo_discount'];
+            $totals['coupon_discount'] += $itemDiscount;
 
-                        'service_charge_per_unit' => round(
-                            (float) $row['product_service_charge'],
-                            2
-                        ),
+            $totals['tax'] += $taxAmount;
 
-                        'total_service_charge' => round(
-                            (float) $row['line_service_charge'],
-                            2
-                        ),
+            $totals['cgst'] += $cgstAmount;
+            $totals['sgst'] += $sgstAmount;
+            $totals['igst'] += $igstAmount;
 
-                        // Final amount including shipping and service
-                        'line_total_including_charges' => round(
-                            (float) $row['final_line_total'],
-                            2
-                        ),
+            $totals['shipping'] += $lineShippingCharge;
+            $totals['service_charge'] += $lineServiceCharge;
 
-                        'is_combo_child' => $row['is_combo_child'],
-                    ];
-                }, $itemsWithTaxSplit),
+            $itemsWithTaxSplit[] = [
+                'product_id' => $row['product_id'],
+                'product' => $product,
 
-                'summary' => [
-                    'subtotal' => round($totals['subtotal'], 2),
+                'variant_id' => $row['variant_id'],
+                'variant' => $row['variant'],
 
-                    'combo_discount' => round(
-                        $totals['combo_discount'],
-                        2
-                    ),
+                'quantity' => $quantity,
 
-                    'coupon_discount' => round(
-                        $totals['coupon_discount'],
-                        2
-                    ),
+                'base_unit_price' => (float) $row['base_unit_price'],
+                'unit_price' => $unitPrice,
 
-                    'subtotal_after_discount' => round(
-                        $totals['subtotal'] - $totals['coupon_discount'],
-                        2
-                    ),
+                'combo_discount' => (float) $row['combo_discount'],
+                'total_combo_discount' => (float) $row['total_combo_discount'],
 
-                    'total_tax' => round(
-                        $totals['cgst'] + $totals['sgst'] + $totals['igst'],
-                        2
-                    ),
+                'line_total' => $lineTotal,
+                'discounted_line_total' => $discountedLineTotal,
+                'item_discount' => $itemDiscount,
 
-                    'total_cgst' => round($totals['cgst'], 2),
-                    'total_sgst' => round($totals['sgst'], 2),
-                    'total_igst' => round($totals['igst'], 2),
+                'tax_category' => $taxCategoryName,
+                'tax_category_rate' => $taxCategoryRate,
 
-                    'shipping_charge' => round($totals['shipping'], 2),
+                'tax_rate' => $taxRate,
 
-                    'service_charge' => round(
-                        $totals['service_charge'],
-                        2
-                    ),
+                'cgst_rate' => $cgstRate,
+                'sgst_rate' => $sgstRate,
+                'igst_rate' => $igstRate,
 
-                    'coin_redeemed' => $coinsUsed,
+                'cgst_amount' => $cgstAmount,
+                'sgst_amount' => $sgstAmount,
+                'igst_amount' => $igstAmount,
 
-                    'coin_redeemed_amount' => round(
-                        $coinRedeemedAmount,
-                        2
-                    ),
+                'tax_amount' => $taxAmount,
+                'record_tax_amount' => $recordTaxAmount,
 
-                    'grand_total' => $grandTotal,
-                ],
+                'final_line_total' => $finalLineTotal,
 
-                'tax_by_category' => $this->calculateTaxByCategory(
-                    array_map(fn($r) => [
-                        'product_name' => $r['product']->name,
-                        'tax_category' => $r['tax_category'],
-                        'tax_rate' => $r['tax_category_rate'],
-                        'line_total_after_discount' => $r['discounted_line_total'],
-                        'tax_amount' => $r['record_tax_amount'],
-                        'cgst_amount' => $r['cgst_amount'],
-                        'sgst_amount' => $r['sgst_amount'],
-                        'igst_amount' => $r['igst_amount'],
-                    ], $itemsWithTaxSplit)
-                ),
+                'product_shipping_charge' => $productShippingCharge,
+                'line_shipping_charge' => $lineShippingCharge,
 
-                'delivery_state' => $deliveryState,
-                'supplier_state' => $supplierState,
+                'product_service_charge' => $productServiceCharge,
+                'line_service_charge' => $lineServiceCharge,
+
+                'variant_sku' => $row['variant']?->sku,
+                'variant_attributes' => $row['variant']?->attributes,
+
+                'is_combo_child' => $row['is_combo_child'],
+                'source_id' => $row['source_id'],
             ];
+        }
 
-            // ============================================================
-            // CREATE ORDER
-            // ============================================================
+        foreach ($totals as $key => $value) {
+            $totals[$key] = round((float) $value, 2);
+        }
 
-            $order = Order::create([
-                'order_reference' => 'ORD' . strtoupper(uniqid()),
+        // ============================================================
+        // GRAND TOTAL
+        // ============================================================
 
-                'user_id' => $user->id,
+        $grandTotal = round(
+            $totals['subtotal']
+                - $totals['coupon_discount']
+                + $totals['tax']
+                + $totals['shipping']
+                + $totals['service_charge']
+                - $coinRedeemedAmount,
+            2
+        );
 
-                'billing_address_id' => $data['address_id'],
-                'delivery_address_id' => $data['address_id'],
+        // ============================================================
+        // TAX BREAKDOWN
+        // ============================================================
 
-                'order_type' => $isDistributor ? 'distributor' : 'retail',
+        $taxBreakdown = [
+            'items' => array_map(function ($row) {
 
-                // Product amount only
+                return [
+                    'product_id' => $row['product_id'],
+                    'product_name' => $row['product']->name,
+                    'product_code' => $row['product']->product_code ?? null,
+
+                    'variant_id' => $row['variant_id'],
+                    'variant_sku' => $row['variant_sku'],
+                    'variant_attributes' => $row['variant_attributes'],
+
+                    'quantity' => $row['quantity'],
+                    'unit_price' => $row['unit_price'],
+
+                    'combo_discount_per_unit' => round(
+                        (float) $row['combo_discount'],
+                        2
+                    ),
+
+                    'total_combo_discount' => round(
+                        (float) $row['total_combo_discount'],
+                        2
+                    ),
+
+                    'line_total_before_discount' => round(
+                        (float) $row['line_total'],
+                        2
+                    ),
+
+                    'line_total_after_discount' => round(
+                        (float) $row['discounted_line_total'],
+                        2
+                    ),
+
+                    'tax_category' => $row['tax_category'],
+                    'tax_rate' => $row['tax_category_rate'],
+
+                    'cgst_rate' => round((float) $row['cgst_rate'], 2),
+                    'sgst_rate' => round((float) $row['sgst_rate'], 2),
+                    'igst_rate' => round((float) $row['igst_rate'], 2),
+
+                    'cgst_amount' => round((float) $row['cgst_amount'], 2),
+                    'sgst_amount' => round((float) $row['sgst_amount'], 2),
+                    'igst_amount' => round((float) $row['igst_amount'], 2),
+
+                    'tax_amount' => round(
+                        (float) $row['record_tax_amount'],
+                        2
+                    ),
+
+                    'line_total_after_tax' => round(
+                        (float) $row['discounted_line_total']
+                            + (float) $row['tax_amount'],
+                        2
+                    ),
+
+                    'shipping_charge_per_unit' => round(
+                        (float) $row['product_shipping_charge'],
+                        2
+                    ),
+
+                    'shipping_charge' => round(
+                        (float) $row['line_shipping_charge'],
+                        2
+                    ),
+
+                    'service_charge_per_unit' => round(
+                        (float) $row['product_service_charge'],
+                        2
+                    ),
+
+                    'total_service_charge' => round(
+                        (float) $row['line_service_charge'],
+                        2
+                    ),
+
+                    'line_total_including_charges' => round(
+                        (float) $row['final_line_total'],
+                        2
+                    ),
+
+                    'is_combo_child' => $row['is_combo_child'],
+                ];
+            }, $itemsWithTaxSplit),
+
+            'summary' => [
                 'subtotal' => round($totals['subtotal'], 2),
 
-                'total_gst' => round(
+                'combo_discount' => round(
+                    $totals['combo_discount'],
+                    2
+                ),
+
+                'coupon_discount' => round(
+                    $totals['coupon_discount'],
+                    2
+                ),
+
+                'subtotal_after_discount' => round(
+                    $totals['subtotal'] - $totals['coupon_discount'],
+                    2
+                ),
+
+                'total_tax' => round(
                     $totals['cgst'] + $totals['sgst'] + $totals['igst'],
                     2
                 ),
@@ -4032,12 +5441,8 @@ class CheckoutService
 
                 'shipping_charge' => round($totals['shipping'], 2),
 
-                'shipping_method_id' => null,
-
-                'coupon_code' => $couponCode,
-
-                'coupon_discount' => round(
-                    $totals['coupon_discount'],
+                'service_charge' => round(
+                    $totals['service_charge'],
                     2
                 ),
 
@@ -4048,232 +5453,315 @@ class CheckoutService
                     2
                 ),
 
-                // Product + shipping + service - coin redemption
-                'total_payable' => $grandTotal,
+                'grand_total' => $grandTotal,
+            ],
 
-                'amount_paid' => 0,
+            'tax_by_category' => $this->calculateTaxByCategory(
+                array_map(fn($r) => [
+                    'product_name' => $r['product']->name,
+                    'tax_category' => $r['tax_category'],
+                    'tax_rate' => $r['tax_category_rate'],
+                    'line_total_after_discount' => $r['discounted_line_total'],
+                    'tax_amount' => $r['record_tax_amount'],
+                    'cgst_amount' => $r['cgst_amount'],
+                    'sgst_amount' => $r['sgst_amount'],
+                    'igst_amount' => $r['igst_amount'],
+                ], $itemsWithTaxSplit)
+            ),
 
-                'status' => 'pending',
+            'delivery_state' => $deliveryState,
+            'supplier_state' => $supplierState,
+        ];
 
-                'tax_breakdown' => json_encode($taxBreakdown),
-                'summary_data' => json_encode($summary),
+        // ============================================================
+        // CREATE ORDER
+        // ============================================================
 
-                'payment_gateway' => $data['payment_gateway'] ?? null,
+        $order = Order::create([
+            'order_reference' => 'ORD' . strtoupper(uniqid()),
 
-                'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+            'user_id' => $user->id,
+
+            'billing_address_id' => $data['address_id'],
+            'delivery_address_id' => $data['address_id'],
+
+            'order_type' => $useDistributorPrice ? 'distributor' : 'retail',
+
+            'subtotal' => round($totals['subtotal'], 2),
+
+            'total_gst' => round(
+                $totals['cgst'] + $totals['sgst'] + $totals['igst'],
+                2
+            ),
+
+            'total_cgst' => round($totals['cgst'], 2),
+            'total_sgst' => round($totals['sgst'], 2),
+            'total_igst' => round($totals['igst'], 2),
+
+            'shipping_charge' => round($totals['shipping'], 2),
+
+            'shipping_method_id' => null,
+
+            'coupon_code' => $couponCode,
+
+            'coupon_discount' => round(
+                $totals['coupon_discount'],
+                2
+            ),
+
+            'coin_redeemed' => $coinsUsed,
+
+            'coin_redeemed_amount' => round(
+                $coinRedeemedAmount,
+                2
+            ),
+
+            'total_payable' => $grandTotal,
+
+            'amount_paid' => 0,
+
+            'status' => 'pending',
+
+            'tax_breakdown' => json_encode($taxBreakdown),
+            'summary_data' => json_encode($summary),
+
+            'payment_gateway' => $data['payment_gateway'] ?? null,
+
+            'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
+        ]);
+
+        // ============================================================
+        // CREATE ORDER LINES
+        // ============================================================
+
+        foreach ($itemsWithTaxSplit as $row) {
+
+            OrderLine::create([
+                'order_id' => $order->id,
+
+                'item_reference_id' => $this->generateItemReference(),
+
+                'product_id' => $row['product_id'],
+                'variant_id' => $row['variant_id'],
+
+                'quantity' => (int) $row['quantity'],
+
+                'unit_price' => round(
+                    (float) $row['unit_price'],
+                    2
+                ),
+
+                'shipping_charge' => round(
+                    (float) $row['product_shipping_charge'],
+                    2
+                ),
+
+                'gst_rate' => round(
+                    (float) $row['tax_category_rate'],
+                    2
+                ),
+
+                'cgst_rate' => round((float) $row['cgst_rate'], 2),
+                'sgst_rate' => round((float) $row['sgst_rate'], 2),
+                'igst_rate' => round((float) $row['igst_rate'], 2),
+
+                'gst_amount' => round(
+                    (float) $row['record_tax_amount'],
+                    2
+                ),
+
+                'cgst_amount' => round((float) $row['cgst_amount'], 2),
+                'sgst_amount' => round((float) $row['sgst_amount'], 2),
+                'igst_amount' => round((float) $row['igst_amount'], 2),
+
+                'line_total' => round(
+                    (float) $row['final_line_total'],
+                    2
+                ),
+
+                'commissionable_volume' => (float) (
+                    $row['product']->commissionable_volume ?? 0
+                ),
             ]);
+        }
 
-            // ============================================================
-            // CREATE ORDER LINES
-            // ============================================================
+        // ============================================================
+        // IGNITE CV ALLOCATION
+        // ============================================================
 
-            foreach ($itemsWithTaxSplit as $row) {
+        if ($order->order_type === 'distributor') {
 
-                OrderLine::create([
-                    'order_id' => $order->id,
+            $cacheKey = "ignite_manual_alloc:{$order->user_id}";
 
-                    'item_reference_id' => $this->generateItemReference(),
+            $manualAllocation = Cache::get($cacheKey);
 
-                    'product_id' => $row['product_id'],
-                    'variant_id' => $row['variant_id'],
+            $this->saveValidatedIgniteAllocation(
+                $order,
+                $manualAllocation
+            );
 
-                    'quantity' => (int) $row['quantity'],
-
-                    'unit_price' => round(
-                        (float) $row['unit_price'],
-                        2
-                    ),
-
-                    // Per-unit shipping charge
-                    'shipping_charge' => round(
-                        (float) $row['product_shipping_charge'],
-                        2
-                    ),
-
-                    'gst_rate' => round(
-                        (float) $row['tax_category_rate'],
-                        2
-                    ),
-
-                    'cgst_rate' => round((float) $row['cgst_rate'], 2),
-                    'sgst_rate' => round((float) $row['sgst_rate'], 2),
-                    'igst_rate' => round((float) $row['igst_rate'], 2),
-
-                    'gst_amount' => round(
-                        (float) $row['record_tax_amount'],
-                        2
-                    ),
-
-                    'cgst_amount' => round((float) $row['cgst_amount'], 2),
-                    'sgst_amount' => round((float) $row['sgst_amount'], 2),
-                    'igst_amount' => round((float) $row['igst_amount'], 2),
-
-                    // IMPORTANT:
-                    // Includes product amount + shipping + service
-                    'line_total' => round(
-                        (float) $row['final_line_total'],
-                        2
-                    ),
-
-                    'commissionable_volume' => (float) (
-                        $row['product']->commissionable_volume ?? 0
-                    ),
-                ]);
-            }
-
-            // ============================================================
-            // IGNITE CV ALLOCATION
-            // ============================================================
-
-            if ($order->order_type === 'distributor') {
-
-                $cacheKey = "ignite_manual_alloc:{$order->user_id}";
-
-                $manualAllocation = Cache::get($cacheKey);
-
-                $this->saveValidatedIgniteAllocation(
-                    $order,
-                    $manualAllocation
-                );
-
-                DB::afterCommit(function () use ($cacheKey) {
-                    Cache::forget($cacheKey);
-                });
-            }
+            DB::afterCommit(function () use ($cacheKey) {
+                Cache::forget($cacheKey);
+            });
+        }
 
         // ============================================================
         // RESERVE INVENTORY
         // ============================================================
 
-            /** @var InventoryReservationService $reservationService */
-            $reservationService = app(InventoryReservationService::class);
+        /** @var InventoryReservationService $reservationService */
+        $reservationService = app(InventoryReservationService::class);
 
-            $reservationItems = [];
+        $reservationItems = [];
 
-            foreach ($order->lines()->get() as $line) {
+        foreach ($order->lines()->get() as $line) {
 
-                $reservationItems[] = [
-                    'product_id' => $line->product_id,
-                    'variant_id' => $line->variant_id,
-                    'quantity' => (int) $line->quantity,
-                    'item_reference_id' => $line->item_reference_id,
-                ];
-            }
+            $reservationItems[] = [
+                'product_id' => $line->product_id,
+                'variant_id' => $line->variant_id,
+                'quantity' => (int) $line->quantity,
+                'item_reference_id' => $line->item_reference_id,
+            ];
+        }
 
-            $reservation = $reservationService->reserve(
-                $order->id,
-                $reservationItems,
-                1
+        $reservation = $reservationService->reserve(
+            $order->id,
+            $reservationItems,
+            1
+        );
+
+        $order->update([
+            'reservation_token' => $reservation['token'],
+            'reservation_expires_at' => $reservation['expires_at'],
+        ]);
+
+        // ============================================================
+        // UPDATE COIN REDEMPTION
+        // ============================================================
+
+        if ($coinRedemption) {
+            $coinRedemption->update([
+                'order_id' => $order->id
+            ]);
+        }
+
+        // ============================================================
+        // PAYMENT GATEWAY
+        // ============================================================
+
+        $gateway = $data['payment_gateway'] ?? null;
+
+        $gatewayPayload = [];
+
+        if ($gateway === 'razorpay') {
+
+            $razorpayService = app(
+                \App\Services\PaymentGateway\RazorpayService::class
             );
 
-            $order->update([
-                'reservation_token' => $reservation['token'],
-                'reservation_expires_at' => $reservation['expires_at'],
-            ]);
+            $razorpayOrder = $razorpayService->createOrder($order);
 
-            // ============================================================
-            // UPDATE COIN REDEMPTION
-            // ============================================================
+            $gatewayPayload = [
+                'razorpay_order_id' => $razorpayOrder['id'],
+                'razorpay_key' => config('services.razorpay.key_id'),
+            ];
+        } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
 
-            if ($coinRedemption) {
-                $coinRedemption->update([
-                    'order_id' => $order->id
-                ]);
-            }
+            $gatewayPayload = [
+                'payment_status' => 'pending',
+                'hdfc_gateway_key' => $gateway,
+                'payment_initiation_required' => true,
+            ];
+        } elseif ($gateway === 'axispg') {
 
-            // ============================================================
-            // PAYMENT GATEWAY
-            // ============================================================
+            $axispg = new \App\Services\PaymentGateway\AxisPgService(
+                config('services.axispg')
+            );
 
-            $gateway = $data['payment_gateway'] ?? null;
+            $checkoutData = $axispg->createCheckoutPayload($order);
 
-            $gatewayPayload = [];
+            $gatewayPayload = [
+                'payment_status' => 'pending',
+                'axispg_gateway_key' => 'axispg',
+                'payment_initiation_required' => true,
+                'axispg_checkout' => $checkoutData,
+            ];
+        } else {
+            throw new \Exception(
+                'Unsupported payment gateway: ' . $gateway
+            );
+        }
 
-            if ($gateway === 'razorpay') {
+        // ============================================================
+        // RESPONSE
+        // ============================================================
 
-                $razorpayService = app(
-                    \App\Services\PaymentGateway\RazorpayService::class
-                );
+        return array_merge([
 
-                $razorpayOrder = $razorpayService->createOrder($order);
+            'order_id' => $order->id,
 
-                $gatewayPayload = [
-                    'razorpay_order_id' => $razorpayOrder['id'],
-                    'razorpay_key' => config('services.razorpay.key_id'),
-                ];
-            } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
+            'order_reference' => $order->order_reference,
 
-                $gatewayPayload = [
-                    'payment_status' => 'pending',
-                    'hdfc_gateway_key' => $gateway,
-                    'payment_initiation_required' => true,
-                ];
-            } elseif ($gateway === 'axispg') {
+            'total_items' => count($itemsWithTaxSplit),
 
-                $axispg = new \App\Services\PaymentGateway\AxisPgService(
-                    config('services.axispg')
-                );
+            'subtotal' => round($totals['subtotal'], 2),
 
-                $checkoutData = $axispg->createCheckoutPayload($order);
+            'shipping_charge' => round(
+                $totals['shipping'],
+                2
+            ),
 
-                $gatewayPayload = [
-                    'payment_status' => 'pending',
-                    'axispg_gateway_key' => 'axispg',
-                    'payment_initiation_required' => true,
-                    'axispg_checkout' => $checkoutData,
-                ];
-            } else {
-                throw new \Exception(
-                    'Unsupported payment gateway: ' . $gateway
-                );
-            }
+            'service_charge' => round(
+                $totals['service_charge'],
+                2
+            ),
 
-            // ============================================================
-            // RESPONSE
-            // ============================================================
+            'total_amount' => $grandTotal,
 
-            return array_merge([
+            'status' => 'pending',
 
-                'order_id' => $order->id,
+            'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
 
-                'order_reference' => $order->order_reference,
+            'gateway' => $gateway,
 
-                'total_items' => count($itemsWithTaxSplit),
+            'reservation_expires_at' => $reservation['expires_at']
+                ->toIso8601String(),
 
-                'subtotal' => round($totals['subtotal'], 2),
+            'tax_split' => [
+                'delivery_state' => $deliveryState,
+                'supplier_state' => $supplierState,
 
-                'shipping_charge' => round(
-                    $totals['shipping'],
-                    2
-                ),
+                'total_cgst' => round($totals['cgst'], 2),
+                'total_sgst' => round($totals['sgst'], 2),
+                'total_igst' => round($totals['igst'], 2),
+            ],
 
-                'service_charge' => round(
-                    $totals['service_charge'],
-                    2
-                ),
+            // NEW: expose for transparency
+            'show_distributor_price' => $showDistributorPrice,
+            'use_distributor_price'  => $useDistributorPrice,
 
-                'total_amount' => $grandTotal,
+        ], $gatewayPayload);
+    });
+}
 
-                'status' => 'pending',
+    protected function shouldShowDistributorPrice(?int $userId): bool
+    {
+        if (!$userId) {
+            return false;
+        }
 
-                'checkout_type' => $isBuyNow ? 'buy_now' : 'cart',
-
-                'gateway' => $gateway,
-
-                'reservation_expires_at' => $reservation['expires_at']
-                    ->toIso8601String(),
-
-                'tax_split' => [
-                    'delivery_state' => $deliveryState,
-                    'supplier_state' => $supplierState,
-
-                    'total_cgst' => round($totals['cgst'], 2),
-                    'total_sgst' => round($totals['sgst'], 2),
-                    'total_igst' => round($totals['igst'], 2),
-                ],
-
-            ], $gatewayPayload);
-        });
+        return \DB::table('order_lines')
+            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+            ->join('products', 'products.id', '=', 'order_lines.product_id')
+            ->where('orders.user_id', $userId)
+            ->whereNull('orders.deleted_at')
+            ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+            ->whereNotNull('products.commission_value')
+            ->where('products.commission_value', '!=', '')
+            ->where('products.commission_value', '!=', 0)
+            ->where('products.commission_value', '!=', '0')
+            ->where('products.commission_value', '!=', '0.00')
+            ->exists();
     }
 
 
