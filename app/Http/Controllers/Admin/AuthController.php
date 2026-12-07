@@ -1506,8 +1506,10 @@ class AuthController extends Controller
             // =========================================================
             // 2. Base query
             // =========================================================
-            $query = User::with('role', 'distributorProfile');
+            // $query = User::with('role', 'distributorProfile');
 
+            $query = User::with('role', 'distributorProfile')
+                ->where('is_registered', true);
             // =========================================================
             // 3. SEARCH (name, email, phone, distributor_id, gst_in)
             // =========================================================
