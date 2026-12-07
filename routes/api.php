@@ -850,6 +850,10 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'admin'])->group(function ()
     Route::get('/credit-notes/export', [CreditNoteController::class, 'export']);
 
     Route::post('/users', [AdminUserController::class, 'store']);
+    Route::post(
+        '/users/verify-placement',
+        [AdminUserController::class, 'verifyPlacementDistributor']
+    );
 });
 
 // Public (no auth) — HQ team

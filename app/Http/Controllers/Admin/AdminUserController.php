@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\OrderLine;
 use App\Models\UserNotificationSetting;
 use Illuminate\Http\Request;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -98,704 +99,232 @@ class AdminUserController extends Controller
             ], 503);
         }
     }
-    // public function store(Request $request)
-    // {
-    //     $validator = Validator::make($request->all(), [
-    //         // ===== Step 1: Personal Info =====
-    //         'full_name'         => 'required|string|max:255',
-
-    //         'email' => [
-    //             'required',
-    //             'email',
-    //             function ($attribute, $value, $fail) {
-    //                 $exists = \App\Models\User::where('email', $value)
-    //                     ->where('is_registered', 1)
-    //                     ->exists();
-    //                 if ($exists) {
-    //                     $fail('The email has already been taken.');
-    //                 }
-    //             },
-    //         ],
-
-    //         'phone' => [
-    //             'required',
-    //             'min:10',
-    //             'max:15',
-    //             function ($attribute, $value, $fail) {
-    //                 $exists = \App\Models\User::where('phone', $value)
-    //                     ->where('is_registered', 1)
-    //                     ->exists();
-    //                 if ($exists) {
-    //                     $fail('The phone has already been taken.');
-    //                 }
-    //             },
-    //         ],
-
-    //         'country'           => 'nullable|string|max:255',
-    //         'password'          => 'required|string|min:8|confirmed',
-    //         'date_of_birth'     => 'nullable|date|before:-18 years',
-    //         'terms_condition'   => 'nullable|in:0,1',
-
-    //         // ===== Step 2: Sponsor =====
-    //         'sponsor_id'        => 'nullable|string|max:20',
-    //         'distributor_id'    => 'nullable|string|max:20',
-    //         'placement_leg'     => 'nullable|in:left,right',
-
-    //         // ===== Step 3: Aadhaar =====
-    //         'encrypted_aadhaar' => 'nullable|string|size:12',
-    //         'aadhaar_consent'   => 'nullable|in:0,1',
-
-    //         // ===== Step 4: PAN =====
-    //         'encrypted_pan'     => 'nullable|string|size:10',
-    //         'gst_in'     => 'nullable|string',
-    //         'company_name'     => 'nullable|string',
-
-    //         // ===== Step 5: Bank =====
-    //         'bank_holder_name'  => 'nullable|string|max:255',
-    //         'bank_name'         => 'nullable|string|max:255',
-    //         'title'             => 'nullable|string|max:255',
-    //         'type_of_entity'    => 'nullable|string|max:255',
-    //         'branch_name'       => 'nullable|string|max:255',
-    //         'encrypted_bank_account' => 'nullable|string|max:50',
-    //         'confirm_account_number' => 'nullable|string|max:50',
-    //         'bank_ifsc'         => 'nullable|string|max:20',
-    //         'account_type'      => 'nullable|in:current,savings',
-
-    //         // ===== Step 6: Location Consent (latitude/longitude only) =====
-    //         'location_consent'  => 'nullable|in:0,1',
-    //         'latitude'          => 'nullable|numeric',
-    //         'longitude'         => 'nullable|numeric',
-
-    //         // ===== Step 7: Acceptances =====
-    //         'accept_terms'            => 'nullable|in:0,1',
-    //         'accept_agreement'        => 'nullable|in:0,1',
-    //         'accept_code_of_conduct'  => 'nullable|in:0,1',
-
-    //         // ===== Admin control =====
-    //         'distributor_status' => 'nullable|in:active,pending,suspended',
-    //     ]);
-
-    //     if ($validator->fails()) {
-    //         return response()->json(['status' => false, 'errors' => $validator->errors()], 422);
-    //     }
-
-    //     // Check bank account confirmation
-    //     if (
-    //         $request->filled('encrypted_bank_account') &&
-    //         $request->encrypted_bank_account !== $request->confirm_account_number
-    //     ) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'Account numbers do not match.'
-    //         ], 422);
-    //     }
-
-    //     DB::beginTransaction();
-    //     try {
-    //         // Check if an unregistered user exists with same email or phone
-    //         $existingUser = User::where(function ($q) use ($request) {
-    //             $q->where('email', $request->email)
-    //                 ->orWhere('phone', $request->phone);
-    //         })
-    //             ->where('is_registered', 0)
-    //             ->first();
-
-    //         $userData = [
-    //             'full_name'          => $request->full_name,
-    //             'email'              => $request->email,
-    //             'phone'              => $request->phone,
-    //             'distributor_id'              => $request->distributor_id,
-    //             'complete_pan_card'              => $request->encrypted_pan ?? null,
-    //             'complete_aadhar_card'              => $request->encrypted_aadhaar,
-    //             'country'            => $request->country,
-    //             'password'           => Hash::make($request->password),
-    //             'date_of_birth'      => $request->date_of_birth,
-    //             'account_type'       => 'distributor',
-    //             'is_registered'      => 1,
-    //             'distributor_status' => $request->distributor_status ?? 'active',
-    //             'registration_step'  => 7,
-    //             'registration_completed_at' => now(),
-    //             'sponsor_id'         => $request->sponsor_id,
-    //             'placement_leg'      => $request->placement_leg,
-    //             'terms_condition'    => $request->terms_condition ?? 1,
-    //             'location_consent_given' => $request->location_consent ?? 0,
-    //             'accept_terms'       => $request->accept_terms ?? 1,
-    //             'accept_agreement'   => $request->accept_agreement ?? 1,
-    //             'accept_code_of_conduct' => $request->accept_code_of_conduct ?? 1,
-    //         ];
-
-    //         if ($existingUser) {
-    //             // Update the existing unregistered entry instead of creating a new one
-    //             $existingUser->update($userData);
-    //             $user = $existingUser->fresh();
-    //         } else {
-    //             $user = User::create($userData);
-    //         }
-
-    //         // Save last 4 digits
-    //         if ($request->filled('encrypted_aadhaar')) {
-    //             $user->update(['aadhaar_last4' => substr($request->encrypted_aadhaar, -4)]);
-    //         }
-    //         if ($request->filled('encrypted_pan')) {
-    //             $user->update(['pan_last4' => substr($request->encrypted_pan, -4)]);
-    //         }
-    //         if ($request->filled('encrypted_bank_account')) {
-    //             $user->update(['account_last4' => substr($request->encrypted_bank_account, -4)]);
-    //         }
-
-    //         // ----- Create/Update BusinessProfile (without city/address) -----
-    //         $profileData = [
-    //             'user_id'            => $user->id,
-    //             'kyc_status'         => 'verified',
-    //             'application_status' => 'approved',
-    //             'submitted_at'       => now(),
-    //             'terms_accepted_at'  => now(),
-    //             'registration_completed' => 1,
-    //             // Location consent (only latitude/longitude)
-    //             'gst_in'           => $request->gst_in ?? 'URP',
-    //             'company_name'       => $request->company_name,
-    //             'latitude'           => $request->latitude,
-    //             'longitude'          => $request->longitude,
-    //             'location_consent'   => $request->location_consent ?? 0,
-    //             'location_consent_at' => $request->location_consent == 1 ? now() : null,
-    //             // Bank fields
-    //             'title'              => $request->title,
-    //             'type_of_entity'     => $request->type_of_entity,
-    //             'branch_name'        => $request->branch_name,
-    //             'bank_holder_name'   => $request->bank_holder_name,
-    //             'bank_name'          => $request->bank_name,
-    //             'bank_ifsc'          => $request->bank_ifsc,
-    //             'account_type'       => $request->account_type,
-    //             'bank_verified'      => $request->filled('encrypted_bank_account') ? 1 : 0,
-    //             'aadhaar_consent'    => $request->aadhaar_consent ?? 0,
-    //         ];
-
-    //         // Encrypt sensitive KYC
-    //         if ($request->filled('encrypted_aadhaar')) {
-    //             $profileData['encrypted_aadhaar'] = encrypt($request->encrypted_aadhaar);
-    //             $profileData['aadhaar_verified'] = 1;
-    //             $profileData['aadhaar_verified_at'] = now();
-    //         }
-    //         if ($request->filled('encrypted_pan')) {
-    //             $profileData['encrypted_pan'] = encrypt($request->encrypted_pan);
-    //             $profileData['pan_verified'] = 1;
-    //             $profileData['pan_verified_at'] = now();
-    //         }
-    //         if ($request->filled('encrypted_bank_account')) {
-    //             $profileData['encrypted_bank_account'] = encrypt($request->encrypted_bank_account);
-    //         }
-
-    //         $businessProfile = DistributorProfile::updateOrCreate(
-    //             ['user_id' => $user->id],
-    //             $profileData
-    //         );
-
-    //         // ----- Notification Settings -----
-    //         UserNotificationSetting::updateOrCreate(
-    //             ['user_id' => $user->id],
-    //             [
-    //                 'email_notifications' => true,
-    //                 'order_updates'       => true,
-    //                 'payment_alerts'      => true,
-    //                 'promotional_emails'  => true,
-    //                 'security_alerts'     => true,
-    //             ]
-    //         );
-
-    //         // (Optional) Send welcome email
-    //         // Mail::to($user->email)->send(new DistributorWelcomeMail($user, $request->password));
-
-    //         DB::commit();
-
-    //         return response()->json([
-    //             'status'  => true,
-    //             'message' => 'Distributor account created successfully.',
-    //             'user'    => $user->load('distributorProfile'),
-    //         ], 201);
-    //     } catch (\Exception $e) {
-    //         DB::rollBack();
-    //         Log::error('Admin distributor creation error: ' . $e->getMessage());
-    //         return response()->json([
-    //             'status'  => false,
-    //             'message' => 'Failed to create distributor. ' . $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
     public function store(Request $request)
     {
+        // This endpoint must remain behind authenticated admin authorization.
+        $request->merge([
+            'email' => strtolower(trim((string) $request->email)),
+            'phone' => trim((string) $request->phone),
+            'distributor_id' => $request->input('distributor_id') ?: $request->input('ba_id'),
+        ]);
         $validator = Validator::make($request->all(), [
-            // ===== Step 1: Personal Info =====
             'full_name' => 'required|string|max:255',
-
-            'email' => [
-                'required',
-                'email',
-                function ($attribute, $value, $fail) {
-                    $exists = User::where('email', $value)
-                        ->where('is_registered', 1)
-                        ->exists();
-
-                    if ($exists) {
-                        $fail('The email has already been taken.');
-                    }
-                },
-            ],
-
-            'phone' => [
-                'required',
-                'regex:/^[0-9]{10,15}$/',
-                'min:10',
-                'max:15',
-                function ($attribute, $value, $fail) {
-                    $exists = User::where('phone', $value)
-                        ->where('is_registered', 1)
-                        ->exists();
-
-                    if ($exists) {
-                        $fail('The phone has already been taken.');
-                    }
-                },
-            ],
-
+            'email' => 'required|email|max:191',
+            'phone' => 'required|regex:/^[0-9]{10,15}$/',
             'country' => 'nullable|string|max:255',
             'password' => 'required|string|min:8|confirmed',
-            'date_of_birth' => 'nullable|date|before:-18 years',
-            'terms_condition' => 'nullable|in:0,1',
-
-            // ===== Step 2: Sponsor & Placement =====
-            'sponsor_id' => 'nullable|string|max:20',
-            'distributor_id' => 'nullable|string|max:20',
-
-            'preferred_placement_ba_id' => 'nullable|string|max:50',
-            'placement_tracking_centre' => 'nullable|in:001,002,003',
-            'placement_leg' => 'nullable|in:left,right',
-
-            // ===== Step 3: Aadhaar =====
-            'encrypted_aadhaar' => 'nullable|string|size:12',
-            'aadhaar_consent' => 'nullable|in:0,1',
-
-            // ===== Step 4: PAN =====
-            'encrypted_pan' => 'nullable|string|size:10',
-            'gst_in' => 'nullable|string',
-            'company_name' => 'nullable|string',
-
-            // ===== Step 5: Bank =====
-            'bank_holder_name' => 'nullable|string|max:255',
-            'bank_name' => 'nullable|string|max:255',
-            'title' => 'nullable|string|max:255',
-            'type_of_entity' => 'nullable|string|max:255',
-            'branch_name' => 'nullable|string|max:255',
-            'encrypted_bank_account' => 'nullable|string|max:50',
-            'confirm_account_number' => 'nullable|string|max:50',
-            'bank_ifsc' => 'nullable|string|max:20',
-            'account_type' => 'nullable|in:current,savings',
-
-            // ===== Step 6: Location Consent =====
-            'location_consent' => 'nullable|in:0,1',
-            'latitude' => 'nullable|numeric',
-            'longitude' => 'nullable|numeric',
-
-            // ===== Step 7: Acceptances =====
-            'accept_terms' => 'nullable|in:0,1',
-            'accept_agreement' => 'nullable|in:0,1',
-            'accept_code_of_conduct' => 'nullable|in:0,1',
-
-            // ===== Admin control =====
-            'distributor_status' => 'nullable|in:active,pending,suspended',
+            'date_of_birth' => 'required|date_format:Y-m-d|before_or_equal:-18 years',
+            'terms_condition' => 'required|in:1',
+            'sponsor_id' => 'required|string|max:50',
+            'distributor_id' => 'nullable|string|max:50',
+            'preferred_placement_ba_id' => 'required_without:distributor_id|nullable|string|max:50',
+            'placement_tracking_centre' => 'required_without:distributor_id|nullable|in:001,002,003',
+            'placement_leg' => 'required_without:distributor_id|nullable|in:left,right',
+            'encrypted_aadhaar' => 'required|digits:12',
+            'aadhaar_consent' => 'required|in:1',
+            'encrypted_pan' => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
+            'gst_in' => 'nullable|string|max:15',
+            'company_name' => 'nullable|string|max:255',
+            'bank_holder_name' => 'required|string|max:255',
+            'bank_name' => 'required|string|max:255',
+            'title' => 'required|string|max:255',
+            'type_of_entity' => 'required|string|max:255',
+            'branch_name' => 'required|string|max:255',
+            'encrypted_bank_account' => 'required|string|max:50',
+            'confirm_account_number' => 'required|string|same:encrypted_bank_account',
+            'bank_ifsc' => 'required|string|max:20',
+            'account_type' => 'required|in:current,savings',
+            'location_consent' => 'required|in:0,1',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
+            'accept_terms' => 'required|in:1',
+            'accept_agreement' => 'required|in:1',
+            'accept_code_of_conduct' => 'required|in:1',
         ]);
-
         if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors()
-            ], 422);
+            return response()->json(['status' => false, 'errors' => $validator->errors()], 422);
         }
-
-        // Check bank account confirmation
-        if (
-            $request->filled('encrypted_bank_account') &&
-            $request->encrypted_bank_account !== $request->confirm_account_number
-        ) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Account numbers do not match.'
-            ], 422);
+        $d = $validator->validated();
+        $lock = \Illuminate\Support\Facades\Cache::lock('admin-distributor:' . hash('sha256', $d['phone']), 600);
+        if (!$lock->get()) {
+            return response()->json(['status' => false, 'message' => 'Registration already in progress.'], 409);
         }
-
-        /*
-    |--------------------------------------------------------------------------
-    | Sponsor Validation Through Ignite
-    |--------------------------------------------------------------------------
-    */
-
-        $sponsorId = $request->filled('sponsor_id')
-            ? trim($request->sponsor_id)
-            : null;
-
-        $sponsorData = [];
-
-        if ($sponsorId) {
-            try {
-                $response = $this->ignite->validateSponsor($sponsorId);
-            } catch (\Exception $e) {
-                Log::error('[Store-Distributor] Ignite validateSponsor threw', [
-                    'sponsor' => $sponsorId,
-                    'error' => $e->getMessage(),
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Unable to validate sponsor right now. Please try again.',
-                ], 503);
-            }
-
-            if (($response['code'] ?? null) !== ResultCode::OK->value) {
-                Log::warning('[Store-Distributor] Sponsor validation rejected', [
-                    'sponsor' => $sponsorId,
-                    'code' => $response['code'] ?? null,
-                    'msg' => $response['msg'] ?? null,
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid sponsor ID: ' . ($response['msg'] ?? 'Not found'),
-                    'code' => $response['code'] ?? null,
-                ], 422);
-            }
-
-            $sponsorData = $response['data'] ?? [];
-        }
-
-        /*
-    |--------------------------------------------------------------------------
-    | Placement Validation
-    |--------------------------------------------------------------------------
-    */
-
-        $preferredId = null;
-        $trackingCentre = null;
-
-        if (!$request->filled('distributor_id')) {
-
-            $preferredId = $this->placementMainBaId(
-                $request->preferred_placement_ba_id
-            );
-
-            $trackingCentre = $request->placement_tracking_centre;
-
-            try {
-                $options = $this->getRegistrationPlacementOptions(
-                    $sponsorId,
-                    $preferredId
-                );
-
-                $selectedTc = collect($options['tracking_centres'] ?? [])
-                    ->firstWhere('value', $trackingCentre);
-
-                $selectedSide = collect(
-                    $selectedTc['placement_sides'] ?? []
-                )->firstWhere('value', $request->placement_leg);
-
-                if (!$selectedTc || !$selectedSide) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Invalid placement selection.',
-                    ], 422);
-                }
-            } catch (\Illuminate\Validation\ValidationException $e) {
-                return response()->json([
-                    'status' => false,
-                    'message' => $e->getMessage(),
-                    'errors' => $e->errors(),
-                ], 422);
-            } catch (\Exception $e) {
-                Log::error('[Store-Distributor] Placement validation failed', [
-                    'sponsor' => $sponsorId,
-                    'preferred_ba_id' => $preferredId,
-                    'error' => $e->getMessage(),
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Unable to validate placement right now. Please try again.',
-                ], 503);
-            }
-        }
-
-        DB::beginTransaction();
-
         try {
-            // Check if an unregistered user exists with same email or phone
-            $existingUser = User::where(function ($q) use ($request) {
-                $q->where('email', $request->email)
-                    ->orWhere('phone', $request->phone);
-            })
-                ->where('is_registered', 0)
-                ->first();
-
-            $userData = [
-                'full_name' => $request->full_name,
-                'email' => $request->email,
-                'phone' => $request->phone,
-
-                'distributor_id' => $request->filled('distributor_id')
-                    ? trim($request->distributor_id)
-                    : null,
-
-                'complete_pan_card' => $request->encrypted_pan ?? null,
-                'complete_aadhar_card' => $request->encrypted_aadhaar,
-
-                'country' => $request->country,
-                'password' => Hash::make($request->password),
-                'date_of_birth' => $request->date_of_birth,
-
-                'account_type' => 'distributor',
-                'is_registered' => 1,
-                'distributor_status' => $request->distributor_status ?? 'active',
-
-                'registration_step' => 7,
-                'registration_completed_at' => now(),
-
-                'sponsor_id' => $sponsorId,
-                'preferred_placement_ba_id' => $preferredId,
-                'placement_tracking_centre' => $trackingCentre,
-                'placement_leg' => $request->placement_leg,
-
-                'terms_condition' => $request->terms_condition ?? 1,
-                'location_consent_given' => $request->location_consent ?? 0,
-
-                'accept_terms' => $request->accept_terms ?? 1,
-                'accept_agreement' => $request->accept_agreement ?? 1,
-                'accept_code_of_conduct' => $request->accept_code_of_conduct ?? 1,
-            ];
-
-            if ($existingUser) {
-                $existingUser->update($userData);
-                $user = $existingUser->fresh();
-            } else {
-                $user = User::create($userData);
+            $matches = User::where('phone', $d['phone'])->orWhere('email', $d['email'])->get();
+            if ($matches->count() > 1 || $matches->contains(fn($u) => $u->is_registered || $u->phone !== $d['phone'] || ($u->email && strtolower($u->email) !== $d['email']))) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['phone' => 'Phone or email already belongs to an existing account.']);
             }
-
-            // Save last 4 digits
-            if ($request->filled('encrypted_aadhaar')) {
-                $user->update([
-                    'aadhaar_last4' => substr($request->encrypted_aadhaar, -4)
+            $existing = $matches->first();
+            $sponsorId = $this->placementMainBaId($d['sponsor_id']);
+            $sponsorBase = substr($sponsorId, 0, -4);
+            $response = $this->ignite->validateSponsor($sponsorBase);
+            if (in_array((string) ($response['code'] ?? ''), ['3001', '2001'], true)) {
+                $response = $this->ignite->validateSponsor($sponsorId);
+            }
+            if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value) {
+                $this->placementProblem('sponsor_id', 'Invalid sponsor or sponsor validation unavailable.', in_array((string) ($response['code'] ?? ''), ['3001', '2001'], true) ? 422 : 503);
+            }
+            $baId = $existing?->distributor_id ?: null;
+            $preferredId = $existing?->preferred_placement_ba_id;
+            $trackingCentre = $existing?->placement_tracking_centre;
+            $leg = $existing?->placement_leg;
+            $selectedSide = null;
+            if (!empty($d['distributor_id'])) {
+                $requestedBa = $this->placementMainBaId($d['distributor_id']);
+                if ($baId && $this->placementMainBaId($baId) !== $requestedBa) {
+                    $this->placementProblem('distributor_id', 'BA ID does not match the saved registration.');
+                }
+                // Existing BA linking requires manual ownership review; do not accept arbitrary BA IDs.
+                if (!$baId) {
+                    $this->placementProblem('distributor_id', 'Existing BA linking requires HQ ownership verification before registration.');
+                }
+            }
+            if (!$baId) {
+                $preferredId = $this->placementMainBaId($d['preferred_placement_ba_id']);
+                $trackingCentre = (string) $d['placement_tracking_centre'];
+                $leg = $d['placement_leg'];
+                $this->validateIgnitePlacement($sponsorId, $preferredId, $leg);
+                $options = $this->getRegistrationPlacementOptions($sponsorId, $preferredId);
+                $tc = collect($options['tracking_centres'])->firstWhere('value', $trackingCentre);
+                $selectedSide = collect($tc['placement_sides'] ?? [])->firstWhere('value', $leg);
+                if (!$selectedSide || empty($selectedSide['placement_member_id'])) {
+                    $this->placementProblem('placement_leg', 'Selected placement is no longer available.');
+                }
+            } elseif ($existing->sponsor_id && $this->placementMainBaId($existing->sponsor_id) !== $sponsorId) {
+                $this->placementProblem('sponsor_id', 'Sponsor does not match the saved BA registration.');
+            }
+            $role = \App\Models\Role::where('slug', 'distributor')->first() ?? \App\Models\Role::where('name', 'distributor')->first();
+            if (!$role) {
+                throw new \RuntimeException('Distributor role missing.');
+            }
+            // Persist local draft before remote registration, retaining stable user ID on retry.
+            $user = DB::transaction(function () use ($d, $existing, $sponsorId, $preferredId, $trackingCentre, $leg) {
+                $user = $existing ? User::whereKey($existing->id)->lockForUpdate()->firstOrFail() : new User();
+                if ($user->is_registered) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['phone' => 'Already registered.']);
+                }
+                $user->fill([
+                    'full_name' => $d['full_name'],
+                    'email' => $d['email'],
+                    'phone' => $d['phone'],
+                    'country' => $d['country'] ?? null,
+                    'password' => Hash::make($d['password']),
+                    'date_of_birth' => $d['date_of_birth'],
+                    'account_type' => 'distributor',
+                    'is_registered' => 0,
+                    'distributor_status' => 'pending',
+                    'registration_step' => 6,
+                    'sponsor_id' => $sponsorId,
+                    'preferred_placement_ba_id' => $preferredId,
+                    'placement_tracking_centre' => $trackingCentre,
+                    'placement_leg' => $leg,
+                    'terms_condition' => 1,
+                    'location_consent_given' => $d['location_consent'],
+                    'aadhaar_last4' => substr($d['encrypted_aadhaar'], -4),
+                    'pan_last4' => substr(strtoupper($d['encrypted_pan']), -4),
+                    'account_last4' => substr($d['encrypted_bank_account'], -4),
                 ]);
-            }
-
-            if ($request->filled('encrypted_pan')) {
-                $user->update([
-                    'pan_last4' => substr($request->encrypted_pan, -4)
+                $user->save();
+                DistributorProfile::updateOrCreate(['user_id' => $user->id], [
+                    'encrypted_aadhaar' => encrypt($d['encrypted_aadhaar']),
+                    'aadhaar_consent' => 1,
+                    'aadhaar_verified' => 0,
+                    'aadhaar_verified_at' => null,
+                    'encrypted_pan' => encrypt(strtoupper($d['encrypted_pan'])),
+                    'pan_verified' => 0,
+                    'pan_verified_at' => null,
+                    'encrypted_bank_account' => encrypt($d['encrypted_bank_account']),
+                    'bank_verified' => 0,
+                    'kyc_status' => 'pending',
+                    'registration_completed' => 0,
+                    'gst_in' => $d['gst_in'] ?? 'URP',
+                    'company_name' => $d['company_name'] ?? null,
+                    'title' => $d['title'],
+                    'type_of_entity' => $d['type_of_entity'],
+                    'branch_name' => $d['branch_name'],
+                    'bank_holder_name' => $d['bank_holder_name'],
+                    'bank_name' => $d['bank_name'],
+                    'bank_ifsc' => $d['bank_ifsc'],
+                    'account_type' => $d['account_type'],
+                    'location_consent' => $d['location_consent'],
+                    'latitude' => $d['location_consent'] ? ($d['latitude'] ?? null) : null,
+                    'longitude' => $d['location_consent'] ? ($d['longitude'] ?? null) : null,
+                    'location_consent_at' => $d['location_consent'] ? now() : null,
                 ]);
+                return $user;
+            });
+            if (!$user->distributor_id) {
+                $partnerRef = 'IDK-ADMIN-' . $user->id;
+                // A previous ambiguous attempt must be reconciled with Ignite before retry.
+                $attemptKey = 'admin-ignite-registration:' . $user->id;
+                if (!\Illuminate\Support\Facades\Cache::add($attemptKey, $partnerRef, now()->addDays(30))) {
+                    return response()->json(['status' => false, 'message' => 'Previous Ignite registration attempt requires HQ reconciliation.', 'partner_member_ref' => $partnerRef], 409);
+                }
+                $result = $this->ignite->registerMember(
+                    partnerMemberRef: $partnerRef,
+                    sponsorBaId: $sponsorBase,
+                    fullname: $user->full_name,
+                    placementParent: (int) $selectedSide['placement_member_id'],
+                    side: (int) $selectedSide['side'],
+                );
+                if ((string) ($result['code'] ?? '') !== (string) ResultCode::OK->value || empty($result['data']['ba_id'])) {
+                    Log::warning('[Admin Registration] Ignite registration not confirmed', ['user_id' => $user->id, 'partner_member_ref' => $partnerRef, 'code' => $result['code'] ?? null]);
+                    return response()->json(['status' => false, 'message' => 'Ignite registration not confirmed. Verify with HQ before retrying.', 'code' => $result['code'] ?? null, 'partner_member_ref' => $partnerRef], 422);
+                }
+                $user->update(['distributor_id' => $result['data']['ba_id']]);
+                \Illuminate\Support\Facades\Cache::forget($attemptKey);
             }
-
-            if ($request->filled('encrypted_bank_account')) {
+            DB::transaction(function () use ($user, $role) {
                 $user->update([
-                    'account_last4' => substr($request->encrypted_bank_account, -4)
+                    'is_registered' => 1,
+                    'distributor_status' => 'pending',
+                    'registration_step' => 7,
+                    'registration_completed_at' => now(),
+                    'accept_terms' => 1,
+                    'accept_agreement' => 1,
+                    'accept_code_of_conduct' => 1,
+                    'otp' => null,
+                    'otp_expires_at' => null,
+                    'email_otp' => null,
+                    'email_otp_expires_at' => null,
+                    'temp_verification_token' => null,
+                    'role_id' => $role->id,
                 ]);
-            }
-
-            // ----- Create/Update BusinessProfile -----
-            $profileData = [
-                'user_id' => $user->id,
-                'kyc_status' => 'verified',
-                'application_status' => 'approved',
-                'submitted_at' => now(),
-                'terms_accepted_at' => now(),
-                'registration_completed' => 1,
-
-                'gst_in' => $request->gst_in ?? 'URP',
-                'company_name' => $request->company_name,
-
-                'latitude' => $request->latitude,
-                'longitude' => $request->longitude,
-                'location_consent' => $request->location_consent ?? 0,
-                'location_consent_at' => $request->location_consent == 1
-                    ? now()
-                    : null,
-
-                // Bank fields
-                'title' => $request->title,
-                'type_of_entity' => $request->type_of_entity,
-                'branch_name' => $request->branch_name,
-                'bank_holder_name' => $request->bank_holder_name,
-                'bank_name' => $request->bank_name,
-                'bank_ifsc' => $request->bank_ifsc,
-                'account_type' => $request->account_type,
-
-                'bank_verified' => $request->filled('encrypted_bank_account') ? 1 : 0,
-                'aadhaar_consent' => $request->aadhaar_consent ?? 0,
-            ];
-
-            // Encrypt sensitive KYC
-            if ($request->filled('encrypted_aadhaar')) {
-                $profileData['encrypted_aadhaar'] = encrypt(
-                    $request->encrypted_aadhaar
-                );
-
-                $profileData['aadhaar_verified'] = 1;
-                $profileData['aadhaar_verified_at'] = now();
-            }
-
-            if ($request->filled('encrypted_pan')) {
-                $profileData['encrypted_pan'] = encrypt(
-                    $request->encrypted_pan
-                );
-
-                $profileData['pan_verified'] = 1;
-                $profileData['pan_verified_at'] = now();
-            }
-
-            if ($request->filled('encrypted_bank_account')) {
-                $profileData['encrypted_bank_account'] = encrypt(
-                    $request->encrypted_bank_account
-                );
-            }
-
-            $businessProfile = DistributorProfile::updateOrCreate(
-                ['user_id' => $user->id],
-                $profileData
-            );
-
-            // ----- Notification Settings -----
-            UserNotificationSetting::updateOrCreate(
-                ['user_id' => $user->id],
-                [
+                DistributorProfile::where('user_id', $user->id)->update([
+                    'registration_completed' => 1,
+                    'submitted_at' => now(),
+                    'terms_accepted_at' => now(),
+                    'kyc_status' => 'pending',
+                    'application_status' => 'submitted',
+                ]);
+                \App\Models\RoleUser::updateOrInsert(['user_id' => $user->id], ['role_id' => $role->id, 'created_at' => now(), 'updated_at' => now()]);
+                UserNotificationSetting::updateOrCreate(['user_id' => $user->id], [
                     'email_notifications' => true,
                     'order_updates' => true,
                     'payment_alerts' => true,
                     'promotional_emails' => true,
                     'security_alerts' => true,
-                ]
-            );
-            Mail::mailer('mailgun')->to($user->email)->send(new DistributorWelcomeMail($user, $request->password));
-
-            DB::commit();
-
+                ]);
+            });
             return response()->json([
                 'status' => true,
-                'message' => 'Distributor account created successfully.',
-                'user' => $user->load('distributorProfile'),
+                'message' => 'Distributor registration submitted successfully.',
+                'ba_id' => $user->distributor_id,
+                'distributor_id' => $user->distributor_id,
+                'kyc_status' => 'pending',
+                'aadhaar_verified' => false,
+                'pan_verified' => false,
+                'bank_verified' => false,
+                'user' => $user->fresh()->only(['id', 'full_name', 'email', 'phone', 'distributor_id', 'sponsor_id', 'preferred_placement_ba_id', 'placement_tracking_centre', 'placement_leg', 'account_type', 'registration_step', 'is_registered', 'distributor_status', 'registration_completed_at']),
             ], 201);
-        } catch (\Exception $e) {
-            DB::rollBack();
-
-            Log::error('Admin distributor creation error: ' . $e->getMessage());
-
-            return response()->json([
-                'status' => false,
-                'message' => 'Failed to create distributor. ' . $e->getMessage(),
-            ], 500);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            Log::error('[Admin Registration] Failed', ['exception_type' => get_class($e)]);
+            return response()->json(['status' => false, 'message' => 'Unable to complete distributor registration. Check registration state before retrying.'], 503);
+        } finally {
+            $lock->release();
         }
-    }
-
-    private function getRegistrationPlacementOptions(
-        string $sponsorId,
-        string $preferredId
-    ): array {
-        $sponsorResponse = $this->ignite->validateSponsor($sponsorId);
-
-        if (($sponsorResponse['code'] ?? null) !== ResultCode::OK->value) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'sponsor_id' => 'Unable to validate sponsor ID.',
-            ]);
-        }
-
-        $preferredResponse = $this->ignite->memberDetails($preferredId);
-
-        if (($preferredResponse['code'] ?? null) !== ResultCode::OK->value) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'preferred_placement_ba_id' =>
-                'Unable to verify preferred distributor.',
-            ]);
-        }
-
-        $preferredMember = $preferredResponse['data'] ?? [];
-
-        // Verify preferred distributor within sponsor's binary tree.
-        if ($preferredId !== $sponsorId) {
-            $treeResponse = $this->ignite->binaryTree($sponsorId, 5);
-
-            if (($treeResponse['code'] ?? null) !== ResultCode::OK->value) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'sponsor_id' => 'Unable to verify sponsor network.',
-                ]);
-            }
-
-            $isEligible = collect(
-                $treeResponse['data']['rows'] ?? []
-            )->contains(function ($row) use ($preferredMember) {
-                return !empty($preferredMember['member_id'])
-                    && (int) ($row['member_id'] ?? 0)
-                    === (int) $preferredMember['member_id'];
-            });
-
-            if (!$isEligible) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'preferred_placement_ba_id' =>
-                    'Distributor could not be verified within the sponsor network.',
-                ]);
-            }
-        }
-
-        $baseBaId = preg_replace('/-001$/', '', $preferredId);
-
-        $trackingCentres = [];
-
-        foreach (['001', '002', '003'] as $tc) {
-            $tcBaId = $baseBaId . '-' . $tc;
-
-            $response = $tc === '001'
-                ? $preferredResponse
-                : $this->ignite->memberDetails($tcBaId);
-
-            if (($response['code'] ?? null) !== ResultCode::OK->value) {
-                continue;
-            }
-
-            $member = $response['data'] ?? [];
-
-            if (empty($member['member_id'])) {
-                continue;
-            }
-
-            $trackingCentres[] = [
-                'label' => 'TC-' . $tc,
-                'value' => $tc,
-                'ba_id' => $tcBaId,
-
-                'placement_sides' => [
-                    [
-                        'label' => 'Left',
-                        'value' => 'left',
-                        'side' => 1,
-                        'placement_member_id' =>
-                        (int) ($member['far_left_id']
-                            ?? $member['member_id']),
-                    ],
-                    [
-                        'label' => 'Right',
-                        'value' => 'right',
-                        'side' => 2,
-                        'placement_member_id' =>
-                        (int) ($member['far_right_id']
-                            ?? $member['member_id']),
-                    ],
-                ],
-            ];
-        }
-
-        $distributor = User::where(
-            'distributor_id',
-            $preferredId
-        )->first();
-
-        return [
-            'sponsor_id' => $sponsorId,
-            'preferred_placement_ba_id' => $preferredId,
-            'distributor_name' => $distributor?->full_name,
-            'tracking_centres' => $trackingCentres,
-        ];
     }
 
     private function placementMainBaId(string $baId): string
@@ -804,6 +333,481 @@ class AdminUserController extends Controller
 
         return preg_replace('/(?:-\d{3,})+$/', '', $baId) . '-001';
     }
+
+    private function placementProblem(string $field, string $message, int $status = 422): never
+    {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            $field => $message,
+        ])->status($status);
+    }
+
+    private function placementErrorResponse(\Illuminate\Validation\ValidationException $e): JsonResponse
+    {
+        return response()->json([
+            'status' => false,
+            'message' => $e->getMessage(),
+            'errors' => $e->errors(),
+            'retryable' => $e->status === 503,
+        ], $e->status);
+    }
+
+    private function placementNodeId(mixed $value): ?int
+    {
+        if ((!is_int($value) && !is_string($value)) ||
+            !ctype_digit((string) $value) || (int) $value <= 0
+        ) {
+            return null;
+        }
+        return (int) $value;
+    }
+
+    private function placementExactBaId(string $baId): string
+    {
+        $baId = strtoupper(trim($baId));
+        return preg_match('/-\d{3,}$/', $baId) ? $baId : $baId . '-001';
+    }
+
+    /** Preserve the existing base-ID compatibility, without treating API errors as not found. */
+    private function placementLookup(string $baId, callable $read, bool $sponsor = false): ?array
+    {
+        $baId = $this->placementExactBaId($baId);
+        $ids = [$baId];
+        if (str_ends_with($baId, '-001')) {
+            $base = substr($baId, 0, -4);
+            $ids = $sponsor ? [$base, $baId] : [$baId, $base];
+        }
+        $notFound = false;
+        foreach ($ids as $id) {
+            $response = $read($sponsor ? 'validateSponsor' : 'memberDetails', $id);
+            $code = $response['code'] ?? null;
+            if ($code === 0) {
+                $data = $response['data'] ?? null;
+                if (
+                    !is_array($data) || !$this->placementNodeId($data['member_id'] ?? null) ||
+                    !is_string($data['ba_id'] ?? null) ||
+                    $this->placementExactBaId($data['ba_id']) !== $baId
+                ) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent member identity.', 503);
+                }
+                return $data;
+            }
+            if ($code === 3001) {
+                $notFound = true;
+                continue;
+            }
+            if ($code === 2001) {
+                continue; // Try the other documented/legacy BA ID format.
+            }
+            $this->placementProblem('preferred_placement_ba_id', 'Ignite could not complete member verification.', 503);
+        }
+        if (!$notFound) {
+            $this->placementProblem('preferred_placement_ba_id', 'Ignite did not accept the BA ID format.', 409);
+        }
+        return null;
+    }
+
+    /** Walk upwards first; collect IDs that can bridge hidden cross-partner parents. */
+    private function placementAncestorProof(array $target, int $sponsorMemberId, callable $read): array
+    {
+        $ancestors = [];
+        $node = $target;
+        // A deep binary chain may contain multiple tracking centres per account.
+        // Prefer direct ancestry over a broad tree scan, while keeping a safety cap.
+        for ($hop = 0; $hop < 100; $hop++) {
+            $id = $this->placementNodeId($node['member_id'] ?? null);
+            if (!$id || isset($ancestors[$id])) {
+                return ['state' => null, 'ancestors' => $ancestors];
+            }
+            $ancestors[$id] = true;
+            if ($id === $sponsorMemberId) {
+                return ['state' => true, 'ancestors' => $ancestors];
+            }
+            if (!array_key_exists('binary_parent_id', $node)) {
+                break;
+            }
+            if ($node['binary_parent_id'] === null) {
+                return ['state' => false, 'ancestors' => $ancestors];
+            }
+            $parentId = $this->placementNodeId($node['binary_parent_id']);
+            if (!$parentId) {
+                break;
+            }
+            if ($parentId === $sponsorMemberId) {
+                return ['state' => true, 'ancestors' => $ancestors];
+            }
+            if (isset($ancestors[$parentId])) {
+                break;
+            }
+            $parentBa = $node['binary_parent_ba_id'] ?? null;
+            if (!is_string($parentBa) || trim($parentBa) === '') {
+                $ancestors[$parentId] = true;
+                break;
+            }
+            $parent = $this->placementLookup($parentBa, $read);
+            if (!$parent || $this->placementNodeId($parent['member_id']) !== $parentId) {
+                $ancestors[$parentId] = true;
+                break;
+            }
+            $node = $parent;
+        }
+        return ['state' => null, 'ancestors' => $ancestors];
+    }
+
+    /** Fetch a tree page and check the returned root matches the requested member. */
+    private function placementTreePage(string $baId, int $rootId, int $depth, callable $read): ?array
+    {
+        $ids = [$this->placementExactBaId($baId)];
+        if (str_ends_with($ids[0], '-001')) {
+            $ids[] = substr($ids[0], 0, -4);
+        }
+        foreach ($ids as $id) {
+            $res = $read('binaryTree', $id, $depth);
+            if (in_array($res['code'] ?? null, [3001, 2001], true)) {
+                continue;
+            }
+            if (($res['code'] ?? null) !== 0) {
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite could not read the binary network.', 503);
+            }
+            $rows = $res['data']['rows'] ?? null;
+            if (
+                !is_array($rows) || !$rows || !is_array($rows[0] ?? null) ||
+                $this->placementNodeId($rows[0]['member_id'] ?? null) !== $rootId ||
+                (int) ($rows[0]['level'] ?? -1) !== 0
+            ) {
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree root.', 503);
+            }
+            return $rows;
+        }
+        return null;
+    }
+
+    /** Search accessible branches, five levels per page. Unknown != outside network. */
+    private function placementNetworkProof(string $sponsorId, int $sponsorMemberId, array $ancestors, callable $read): array
+    {
+        $queue = [[$sponsorId, $sponsorMemberId]];
+        $visited = [];
+        $known = [];
+        $incomplete = false;
+        for ($index = 0; $index < count($queue); $index++) {
+            [$ba, $root] = $queue[$index];
+            if (isset($visited[$root])) {
+                continue;
+            }
+            $visited[$root] = true;
+            $rows = $this->placementTreePage($ba, $root, 5, $read);
+            if ($rows === null) {
+                $incomplete = true;
+                continue;
+            }
+            $page = [];
+            $children = [];
+            $match = false;
+            foreach ($rows as $row) {
+                $id = $this->placementNodeId($row['member_id'] ?? null);
+                $level = $row['level'] ?? null;
+                if (!$id || !is_numeric($level) || (int) $level < 0 || (int) $level > 5 || isset($page[$id])) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree page.', 503);
+                }
+                $page[$id] = $row;
+                $known[$id] = $row;
+                if (isset($ancestors[$id])) {
+                    $match = true;
+                }
+                foreach (['left', 'right'] as $direction) {
+                    $far = $this->placementNodeId($row['far_' . $direction . '_id'] ?? null);
+                    if ($far && isset($ancestors[$far])) {
+                        $match = true;
+                    }
+                }
+            }
+            foreach ($page as $id => $row) {
+                if ($id === $root) {
+                    continue;
+                }
+                $parent = $this->placementNodeId($row['binary_parent_id'] ?? null);
+                $side = (int) ($row['binary_side'] ?? 0);
+                if (
+                    !$parent || !isset($page[$parent]) || !in_array($side, [1, 2], true) ||
+                    (int) $page[$parent]['level'] + 1 !== (int) $row['level'] || isset($children[$parent][$side])
+                ) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned inconsistent binary links.', 503);
+                }
+                $children[$parent][$side] = $id;
+            }
+            if ($match) {
+                return ['state' => true, 'rows' => $known];
+            }
+            foreach ($page as $id => $row) {
+                // Only a boundary with no descendants is safely complete.
+                $hasUnread = false;
+                foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
+                    $key = 'far_' . $direction . '_id';
+                    if (
+                        !array_key_exists($key, $row) ||
+                        ($row[$key] !== null && !isset($children[$id][$side]))
+                    ) {
+                        $hasUnread = true;
+                    }
+                }
+                if (!$hasUnread) {
+                    continue;
+                }
+                $nodeBa = $row['ba_id'] ?? null;
+                if ($id === $root || (int) $row['level'] < 5 || !is_string($nodeBa) || trim($nodeBa) === '') {
+                    $incomplete = true;
+                    continue;
+                }
+                $queue[] = [$nodeBa, $id];
+            }
+        }
+        return ['state' => $incomplete ? null : false, 'rows' => $known];
+    }
+
+    private function getRegistrationPlacementOptions(string $sponsorId, string $preferredId): array
+    {
+        $sponsorId = $this->placementMainBaId($sponsorId);
+        $preferredId = $this->placementMainBaId($preferredId);
+        $calls = 0;
+        $start = microtime(true);
+        $memo = [];
+        $read = function (string $method, string $baId, ?int $depth = null) use (&$calls, &$memo, $start): array {
+            $key = $method . '|' . $baId . '|' . ($depth ?? '');
+            if (isset($memo[$key])) {
+                return $memo[$key];
+            }
+            // Check the budget before starting each upstream call. An in-flight
+            // Ignite request can still run until the SDK's own timeout.
+            if ($calls >= 160 || microtime(true) - $start >= 45) {
+                Log::warning('[Placement] Network search budget exhausted', [
+                    'calls' => $calls,
+                    'elapsed_seconds' => round(microtime(true) - $start, 2),
+                    'next_method' => $method,
+                ]);
+                $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Membership is not confirmed. Contact support to verify this placement.', 409);
+            }
+            $calls++;
+            try {
+                return $memo[$key] = $depth === null
+                    ? $this->ignite->{$method}($baId)
+                    : $this->ignite->{$method}($baId, $depth);
+            } catch (\Throwable $e) {
+                Log::warning('[Placement] Ignite read failed', ['method' => $method]);
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite is temporarily unavailable. Please retry placement verification.', 503);
+            }
+        };
+
+        $sponsor = $this->placementLookup($sponsorId, $read, true);
+        // dd($sponsor);
+        if (!$sponsor) {
+            $this->placementProblem('sponsor_id', 'Invalid sponsor ID.');
+        }
+        $sponsorMemberId = (int) $sponsor['member_id'];
+        $preferred = $this->placementLookup($preferredId, $read);
+        // validateSponsor identifies outside-partner main accounts without granting tree access.
+        $identity = $preferred ?? ($preferredId === $sponsorId ? $sponsor : $this->placementLookup($preferredId, $read, true));
+        if (!$identity) {
+            $this->placementProblem('preferred_placement_ba_id', 'Preferred distributor could not be identified.');
+        }
+        $targetId = (int) $identity['member_id'];
+        $proof = $targetId === $sponsorMemberId
+            ? ['state' => true, 'ancestors' => [$targetId => true]]
+            : ($preferred ? $this->placementAncestorProof($preferred, $sponsorMemberId, $read) : ['state' => null, 'ancestors' => [$targetId => true]]);
+        $known = [];
+        if ($proof['state'] === null) {
+            $search = $this->placementNetworkProof($sponsorId, $sponsorMemberId, $proof['ancestors'], $read);
+            $proof['state'] = $search['state'];
+            $known = $search['rows'];
+        }
+        if ($proof['state'] === false) {
+            $this->placementProblem('preferred_placement_ba_id', 'Distributor is not within the sponsor binary network.');
+        }
+        if ($proof['state'] !== true) {
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership cannot be determined with the available Ignite access. Contact support.', 409);
+        }
+
+        // Discover TCs 001/002/003. The root's immediate children are 002/003,
+        // including external rows whose BA IDs are hidden by Ignite.
+        $tcRows = [];
+        $main = $preferred ?? ($known[$targetId] ?? null);
+        if ($main) {
+            $tcRows['001'] = $main;
+        }
+        $base = substr($preferredId, 0, -4);
+        $page = $preferred ? $this->placementTreePage($preferredId, $targetId, 1, $read) : null;
+        foreach (array_merge(array_values($known), $page ?? []) as $row) {
+            $id = $this->placementNodeId($row['member_id'] ?? null);
+            if ($id === $targetId) {
+                $tcRows['001'] = $row;
+            }
+            if ($this->placementNodeId($row['binary_parent_id'] ?? null) !== $targetId) {
+                continue;
+            }
+            $tc = match ((int) ($row['binary_side'] ?? 0)) {
+                1 => '002',
+                2 => '003',
+                default => null
+            };
+            if ($tc === null || !$id) {
+                continue;
+            }
+            if (!empty($row['ba_id']) && $this->placementExactBaId($row['ba_id']) !== $base . '-' . $tc) {
+                continue;
+            }
+            if (isset($tcRows[$tc]) && (int) $tcRows[$tc]['member_id'] !== $id) {
+                $this->placementProblem('preferred_placement_ba_id', 'Tracking centre changed during verification. Please retry.', 503);
+            }
+            $tcRows[$tc] = $row;
+        }
+        if ($preferred) {
+            foreach (['002' => 1, '003' => 2] as $tc => $side) {
+                if (isset($tcRows[$tc])) {
+                    continue;
+                }
+                $member = $this->placementLookup($base . '-' . $tc, $read);
+                if ($member && $this->placementNodeId($member['binary_parent_id'] ?? null) === $targetId && (int) ($member['binary_side'] ?? 0) === $side) {
+                    $tcRows[$tc] = $member;
+                }
+            }
+        }
+
+        $trackingCentres = [];
+        foreach (['001', '002', '003'] as $tc) {
+            if (!isset($tcRows[$tc])) {
+                continue;
+            }
+            $member = $tcRows[$tc];
+            $memberId = $this->placementNodeId($member['member_id'] ?? null);
+            $sides = [];
+            foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
+                $key = 'far_' . $direction . '_id';
+                if (!array_key_exists($key, $member)) {
+                    continue; // Missing data is not a free slot.
+                }
+                $far = $member[$key];
+                $parentId = $this->placementNodeId($far);
+                $parentBa = $member['far_' . $direction . '_ba_id'] ?? null;
+                if ($far === null) {
+                    if ($tc === '001') {
+                        continue; // Main TC cannot directly accept new placements.
+                    }
+                    $parentId = $memberId;
+                    $parentBa = $member['ba_id'] ?? null;
+                }
+                if (
+                    !$parentId || ($tc === '001' && $parentId === $memberId) ||
+                    (is_string($parentBa) && str_ends_with($parentBa, '-001'))
+                ) {
+                    continue;
+                }
+                $sides[] = [
+                    'label' => ucfirst($direction),
+                    'value' => $direction,
+                    'side' => $side,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBa,
+                    'available' => true,
+                    'availability_status' => 'candidate',
+                ];
+            }
+            if ($sides) {
+                $trackingCentres[] = [
+                    'label' => 'TC-' . $tc,
+                    'value' => $tc,
+                    'ba_id' => $base . '-' . $tc,
+                    'placement_sides' => $sides,
+                ];
+            }
+        }
+        if (!$trackingCentres) {
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership verified, but no placement candidates could be confirmed. Contact support.', 409);
+        }
+        $sponsorName = $sponsor['fullname_masked'] ?? null;
+        $name = $preferredId === $sponsorId ? $sponsorName : ($identity['fullname_masked'] ?? null);
+        if (!$name) {
+            $local = User::whereIn('distributor_id', [$preferredId, $base])->first();
+            if ($local && $local->full_name) {
+                $name = implode(' ', array_map(static fn($part) => mb_substr($part, 0, 1) . '***', preg_split('/\s+/u', trim($local->full_name), -1, PREG_SPLIT_NO_EMPTY)));
+            }
+        }
+        return [
+            'sponsor_id' => $sponsorId,
+            'preferred_placement_ba_id' => $preferredId,
+            'fullname_masked' => $sponsorName,
+            'distributor_name' => $name,
+            'is_in_sponsor_network' => true,
+            'placement_availability' => 'candidate',
+            'tracking_centres' => $trackingCentres,
+        ];
+    }
+
+    private function validateIgnitePlacement(
+        string $sponsorId,
+        string $preferredId,
+        string $placementLeg
+    ): array {
+
+        // Remove TC suffix from BA IDs
+        $sponsorBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($sponsorId))
+        );
+
+        $placementBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($preferredId))
+        );
+
+        // Left = 1, Right = 2
+        $side = match ($placementLeg) {
+            'left'  => 1,
+            'right' => 2,
+            default => throw \Illuminate\Validation\ValidationException::withMessages([
+                'placement_leg' => 'Invalid placement side.',
+            ]),
+        };
+
+        try {
+            $response = $this->ignite->validatePlacement(
+                $sponsorBaId,
+                $placementBaId,
+                $side
+            );
+
+            Log::info('[Ignite][ValidatePlacement]', [
+                'sponsor_ba_id'   => $sponsorBaId,
+                'placement_ba_id' => $placementBaId,
+                'side'            => $side,
+                'response'        => $response,
+            ]);
+        } catch (\Throwable $e) {
+
+            Log::error('[Ignite][ValidatePlacement] Failed', [
+                'error' => $e->getMessage(),
+            ]);
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                'Unable to validate placement. Please try again.',
+                503
+            );
+        }
+
+        if (($response['code'] ?? null) !== ResultCode::OK->value) {
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                ($response['msg'] ?? '') ?: 'Invalid placement selection.',
+                in_array($response['code'] ?? null, [1001, 1002, 1003], true)
+                    ? 503
+                    : 422
+            );
+        }
+
+        return $response;
+    }
+
 
     // public function updateCancelReturnAllowed(
     //     Request $request,
