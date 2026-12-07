@@ -823,7 +823,7 @@ public function updateCvAllocation(Request $request): JsonResponse
         'allocations.*.cv' => 'required|numeric|min:0',
 
         'extra_tcs' => 'present|array',
-        'extra_tcs.*' => 'required|array',
+        'extra_tcs.*' => 'nullable|array',
 
         'extra_tcs.*.placement_member_id' =>
             'nullable|integer|min:1',
@@ -832,7 +832,7 @@ public function updateCvAllocation(Request $request): JsonResponse
             'nullable|string|max:100',
 
         'extra_tcs.*.side' =>
-            'required|integer|in:1,2',
+            'nullable|integer|in:1,2',
     ]);
 
     /*
