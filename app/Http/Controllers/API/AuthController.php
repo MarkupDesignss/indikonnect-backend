@@ -10162,9 +10162,9 @@ class AuthController extends Controller
     {
         $ancestors = [];
         $node = $target;
-        // A deep binary chain may contain multiple tracking centres per account.
-        // Prefer direct ancestry over a broad tree scan, while keeping a safety cap.
-        for ($hop = 0; $hop < 100; $hop++) {
+        // Follow the actual parent chain, regardless of depth. Cycle detection and
+        // the shared, resumable read budget below bound the work per request.
+        while (true) {
             $id = $this->placementNodeId($node['member_id'] ?? null);
             if (!$id || isset($ancestors[$id])) {
                 return ['state' => null, 'ancestors' => $ancestors];
@@ -10318,29 +10318,79 @@ class AuthController extends Controller
     {
         $sponsorId = $this->placementMainBaId($sponsorId);
         $preferredId = $this->placementMainBaId($preferredId);
+        // Resume only interrupted reads for this exact sponsor/target pair.
+        // Do not cache a final membership decision or a reserved placement.
+        $cacheKey = 'registration:placement:reads:v3:' . hash('sha256', $sponsorId . '|' . $preferredId);
+        $maxSavedReads = 1024;
         $calls = 0;
         $start = microtime(true);
         $memo = [];
-        $read = function (string $method, string $baId, ?int $depth = null) use (&$calls, &$memo, $start): array {
+        try {
+            $saved = Cache::get($cacheKey, []);
+            if (is_array($saved) && count($saved) <= $maxSavedReads) {
+                $memo = $saved;
+            }
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::warning('[Placement] Resume cache unavailable'));
+        }
+        $initialReadCount = count($memo);
+        $clearResume = static function () use ($cacheKey): void {
+            try {
+                Cache::forget($cacheKey);
+            } catch (\Throwable $e) {
+                // A cache outage must not change the verification result.
+            }
+        };
+        $read = function (string $method, string $baId, ?int $depth = null) use (&$calls, &$memo, $start, $cacheKey, $maxSavedReads, $initialReadCount): array {
             $key = $method . '|' . $baId . '|' . ($depth ?? '');
             if (isset($memo[$key])) {
                 return $memo[$key];
             }
-            // Check the budget before starting each upstream call. An in-flight
-            // Ignite request can still run until the SDK's own timeout.
-            if ($calls >= 160 || microtime(true) - $start >= 45) {
+            // Bound each HTTP request, not the binary depth. Only successful
+            // reads are saved across requests; transient refusals are never saved.
+            if ($calls >= 80 || microtime(true) - $start >= 22 || count($memo) >= $maxSavedReads) {
+                $resumable = false;
+                if (count($memo) > $initialReadCount && count($memo) < $maxSavedReads) {
+                    try {
+                        $resumable = (bool) Cache::put($cacheKey, $memo, 300);
+                    } catch (\Throwable $e) {
+                        $resumable = false;
+                    }
+                }
                 self::runLogSafely(fn () => Log::warning('[Placement] Network search budget exhausted', [
                     'calls' => $calls,
+                    'cached_reads' => count($memo),
                     'elapsed_seconds' => round(microtime(true) - $start, 2),
                     'next_method' => $method,
+                    'resumable' => $resumable,
                 ]));
-                $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Membership is not confirmed. Contact support to verify this placement.', 409);
+                if ($resumable) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Network verification is still in progress. Please retry to continue the search.', 503);
+                }
+                $this->placementProblem('preferred_placement_ba_id', 'Network verification could not be completed within the available search budget. Membership is not confirmed. Contact support.', 409);
             }
             $calls++;
             try {
-                return $memo[$key] = $depth === null
+                $response = $depth === null
                     ? $this->ignite->{$method}($baId)
                     : $this->ignite->{$method}($baId, $depth);
+                if (($response['code'] ?? null) === 0 && is_array($response['data'] ?? null)) {
+                    // Keep only the fields used for verification and placement.
+                    // Never persist balances, personal data or unrelated SDK fields.
+                    $fields = array_fill_keys([
+                        'member_id', 'ba_id', 'binary_parent_id', 'binary_parent_ba_id',
+                        'binary_side', 'level', 'far_left_id', 'far_left_ba_id',
+                        'far_right_id', 'far_right_ba_id', 'fullname_masked',
+                    ], true);
+                    $data = $response['data'];
+                    if ($method === 'binaryTree' && is_array($data['rows'] ?? null)) {
+                        $data = ['rows' => array_map(static fn ($row) => is_array($row) ? array_intersect_key($row, $fields) : $row, $data['rows'])];
+                    } else {
+                        $data = array_intersect_key($data, $fields);
+                    }
+                    return $memo[$key] = ['code' => 0, 'data' => $data];
+                }
+                return $response;
             } catch (\Throwable $e) {
                 self::runLogSafely(fn () => Log::warning('[Placement] Ignite read failed', ['method' => $method]));
                 $this->placementProblem('preferred_placement_ba_id', 'Ignite is temporarily unavailable. Please retry placement verification.', 503);
@@ -10369,9 +10419,11 @@ class AuthController extends Controller
             $known = $search['rows'];
         }
         if ($proof['state'] === false) {
+            $clearResume();
             $this->placementProblem('preferred_placement_ba_id', 'Distributor is not within the sponsor binary network.');
         }
         if ($proof['state'] !== true) {
+            $clearResume();
             $this->placementProblem('preferred_placement_ba_id', 'Network membership cannot be determined with the available Ignite access. Contact support.', 409);
         }
 
@@ -10469,8 +10521,10 @@ class AuthController extends Controller
             }
         }
         if (!$trackingCentres) {
+            $clearResume();
             $this->placementProblem('preferred_placement_ba_id', 'Network membership verified, but no placement candidates could be confirmed. Contact support.', 409);
         }
+        $clearResume();
         $sponsorName = $sponsor['fullname_masked'] ?? null;
         $name = $preferredId === $sponsorId ? $sponsorName : ($identity['fullname_masked'] ?? null);
         if (!$name) {
