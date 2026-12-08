@@ -61,6 +61,162 @@ class AuthController extends Controller
         }
     }
 
+    /**
+     * Registration-only audit wrapper. The HQ-provided SDK stays unchanged.
+     * The SDK returns decoded envelopes, not PSR-7 HTTP responses.
+     */
+    private function callRegistrationIgnite(string $sdkMethod, mixed ...$arguments): array
+    {
+        $context = [];
+        $startedAt = microtime(true);
+
+        // Preparing or writing logs must never prevent the actual SDK call.
+        self::runLogSafely(function () use ($sdkMethod, $arguments, &$context): void {
+            $request = request();
+            $requestId = $request->attributes->get('registration_request_id');
+            if (!$requestId) {
+                $requestId = (string) Str::uuid();
+                $request->attributes->set('registration_request_id', $requestId);
+            }
+            $phone = $request->input('phone');
+            $key = (string) config('app.key', '');
+            $registrationRef = is_string($phone) && $phone !== '' && $key !== ''
+                ? hash_hmac('sha256', preg_replace('/\D+/', '', $phone), $key)
+                : null;
+
+            // Mirror the original SDK's request construction for logging only.
+            $arg = static fn (string $name, int $index, mixed $default = null) =>
+                $arguments[$name] ?? $arguments[$index] ?? $default;
+            [$method, $endpoint, $payload] = match ($sdkMethod) {
+                'validateSponsor' => ['GET', '/members/validateSponsor', ['ba_id' => $arg('baId', 0)]],
+                'memberDetails' => ['GET', '/members/getDetails', ['ba_id' => $arg('baId', 0)]],
+                'binaryTree' => ['GET', '/members/getBinaryTree', [
+                    'ba_id' => $arg('baId', 0), 'depth' => $arg('depth', 1),
+                ]],
+                'validatePlacement' => ['GET', '/members/validatePlacement', [
+                    'sponsor_ba_id' => $arg('sponsorBaId', 0),
+                    'placement_ba_id' => $arg('placementBaId', 1),
+                    'side' => $arg('side', 2),
+                ]],
+                'registerMember' => ['POST', '/members/register', [
+                    'partner_member_ref' => $arg('partnerMemberRef', 0),
+                    'sponsor_ba_id' => $arg('sponsorBaId', 1),
+                    'fullname' => $arg('fullname', 2),
+                    'side' => $arg('side', 4),
+                ] + match (true) {
+                    is_int($arg('placementParent', 3)) => ['placement_member_id' => $arg('placementParent', 3)],
+                    is_string($arg('placementParent', 3)) => ['placement_ba_id' => $arg('placementParent', 3)],
+                    default => [],
+                }],
+                'getOrder' => ['GET', '/orders/getDetails', ['partner_order_ref' => $arg('partnerOrderRef', 0)]],
+                default => ['UNKNOWN', null, []],
+            };
+            $safePayload = $this->redactRegistrationIgniteLog($payload);
+            $base = rtrim((string) config('services.ignite.base_url', ''), '/');
+            $url = $endpoint === null ? null : ($base !== '' ? $base . $endpoint : $endpoint);
+            if ($method === 'GET' && $url !== null && $safePayload !== []) {
+                $url .= '?' . http_build_query($safePayload, '', '&', PHP_QUERY_RFC3986);
+            }
+            $context = [
+                'request_id' => $requestId,
+                'registration_ref' => $registrationRef,
+                'call_id' => (string) Str::uuid(),
+                'action' => $request->route()?->getActionMethod(),
+                'timestamp_utc' => now('UTC')->toIso8601String(),
+                'sdk_method' => $sdkMethod,
+                'method' => $method,
+                'endpoint' => $endpoint,
+                'url' => $url,
+                'query' => $method === 'GET' ? $safePayload : null,
+                'request_body' => $method === 'POST' ? $safePayload : null,
+            ];
+            Log::channel('registration')->info('[HQ_API][REQUEST]', $context);
+        });
+
+        // Execute exactly once, with the original arguments (including named arguments).
+        $startedAt = microtime(true);
+        try {
+            $response = $this->ignite->{$sdkMethod}(...$arguments);
+        } catch (\Throwable $e) {
+            $duration = round((microtime(true) - $startedAt) * 1000, 2);
+            self::runLogSafely(function () use ($sdkMethod, $context, $e, $duration): void {
+                $httpStatus = null;
+                $error = 'SDK call failed';
+                // The unmodified SDK embeds the HTTP status in its invalid-envelope exception.
+                if (preg_match('/^Ignite answered HTTP (\d{3}) without the envelope$/', $e->getMessage(), $m)) {
+                    $httpStatus = (int) $m[1];
+                    $error = 'Ignite returned an invalid or non-JSON response envelope';
+                } elseif ($e instanceof \GuzzleHttp\Exception\RequestException && $e->hasResponse()) {
+                    $httpStatus = $e->getResponse()->getStatusCode();
+                    $error = 'HTTP request exception';
+                } elseif ($e instanceof \GuzzleHttp\Exception\ConnectException) {
+                    $error = 'Connection or transport error';
+                }
+                $curlErrno = null;
+                if ($e instanceof \GuzzleHttp\Exception\ConnectException || $e instanceof \GuzzleHttp\Exception\RequestException) {
+                    $curlErrno = $e->getHandlerContext()['errno'] ?? null;
+                }
+                Log::channel('registration')->error('[HQ_API][EXCEPTION]', array_merge($context, [
+                    'sdk_method' => $sdkMethod,
+                    'response_timestamp_utc' => now('UTC')->toIso8601String(),
+                    'duration_ms' => $duration,
+                    'http_status' => $httpStatus,
+                    'exception_type' => get_class($e),
+                    'curl_errno' => $curlErrno,
+                    'error' => $error,
+                ]));
+            });
+            throw $e; // Preserve the original controller's error handling.
+        }
+        $duration = round((microtime(true) - $startedAt) * 1000, 2);
+        self::runLogSafely(function () use ($sdkMethod, $context, $response, $duration): void {
+            $code = $response['code'] ?? null;
+            Log::channel('registration')->log(
+                $code === ResultCode::OK->value ? 'info' : 'warning',
+                '[HQ_API][RESPONSE]',
+                array_merge($context, [
+                    'sdk_method' => $sdkMethod,
+                    'response_timestamp_utc' => now('UTC')->toIso8601String(),
+                    'duration_ms' => $duration,
+                    // Do not guess an HTTP status from the Ignite business code.
+                    'http_status' => null,
+                    'ignite_code' => $code,
+                    'response_body' => $this->redactRegistrationIgniteLog($response),
+                ])
+            );
+        });
+        return $response;
+    }
+
+    /** Redact credentials and personal details from log copies, never actual payloads. */
+    private function redactRegistrationIgniteLog(array $payload): array
+    {
+        $sensitive = [
+            'authorization', 'apikey', 'accesstoken', 'refreshtoken', 'token', 'temptoken',
+            'password', 'passwordconfirmation', 'secret', 'clientsecret', 'otp', 'pin',
+            'fullname', 'name', 'firstname', 'lastname', 'email', 'emailaddress',
+            'phone', 'phonenumber', 'mobile', 'mobileno', 'mobilenumber', 'contactnumber',
+            'dob', 'dateofbirth', 'birthdate', 'aadhaar', 'aadhaarnumber', 'aadhar',
+            'pan', 'pannumber', 'bankaccount', 'bankaccountnumber', 'accountnumber',
+            'address', 'addressline1', 'addressline2', 'ifsc',
+        ];
+        foreach ($payload as $key => $value) {
+            $normalized = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', (string) $key));
+            if (in_array($normalized, $sensitive, true)) {
+                $payload[$key] = '[REDACTED]';
+            } elseif (is_array($value)) {
+                $payload[$key] = $this->redactRegistrationIgniteLog($value);
+            } elseif (is_string($value)) {
+                // Error messages may also contain contact details.
+                $payload[$key] = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[REDACTED_EMAIL]', $value);
+                if (in_array($normalized, ['msg', 'message', 'error'], true)) {
+                    $payload[$key] = preg_replace('/(?<![A-Za-z0-9])\+?\d{10,15}(?![A-Za-z0-9])/', '[REDACTED_NUMBER]', $payload[$key]);
+                }
+            }
+        }
+        return $payload;
+    }
+
     public function __construct(
         AirtelSmsService $airtelSmsService,
         NotificationService $notificationService,
@@ -3323,7 +3479,7 @@ class AuthController extends Controller
                     'attempt' => 1,
                 ]);
 
-                $response = $this->ignite->validateSponsor(
+                $response = $this->callRegistrationIgnite('validateSponsor',
                     $sponsorValidationId
                 );
 
@@ -3342,7 +3498,7 @@ class AuthController extends Controller
                         'attempt' => 2,
                     ]);
 
-                    $response = $this->ignite->validateSponsor($sponsorId);
+                    $response = $this->callRegistrationIgnite('validateSponsor', $sponsorId);
 
                     $registrationLog('info', '[IGNITE][VALIDATE_SPONSOR][RESPONSE]', [
                         'sponsor_ba_id' => $sponsorId,
@@ -3441,7 +3597,7 @@ class AuthController extends Controller
                         'side' => $side,
                     ]);
 
-                    $placementResponse = $this->ignite->validatePlacement(
+                    $placementResponse = $this->callRegistrationIgnite('validatePlacement',
                         $sponsorValidationId,
                         $placementValidationId,
                         $side
@@ -6496,7 +6652,7 @@ class AuthController extends Controller
                         'placement_parent' => (int) $selectedSide['placement_member_id'],
                         'side' => (int) $selectedSide['side'],
                     ]);
-                    $igniteResponse = $this->ignite->registerMember(
+                    $igniteResponse = $this->callRegistrationIgnite('registerMember',
                         partnerMemberRef: $partnerRef,
                         sponsorBaId: $sponsorBaId,
                         fullname: $user->full_name,
@@ -6531,7 +6687,7 @@ class AuthController extends Controller
                         'partner_member_ref' => $partnerRef,
                     ]);
                     $duplicateStartedAt = microtime(true);
-                    $igniteResponse = $this->ignite->getOrder($partnerRef);
+                    $igniteResponse = $this->callRegistrationIgnite('getOrder', $partnerRef);
                     $registrationLog('info', '[IGNITE][GET_ORDER][RESPONSE]', [
                         'code' => is_numeric($igniteResponse['code'] ?? null) ? $igniteResponse['code'] : null,
                         'api_duration_ms' => round((microtime(true) - $duplicateStartedAt) * 1000, 2),
@@ -9710,9 +9866,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $response = $this->ignite->validateSponsor($baseBaId);
+            $response = $this->callRegistrationIgnite('validateSponsor', $baseBaId);
             if (in_array($response['code'] ?? null, [3001, 2001], true)) {
-                $response = $this->ignite->validateSponsor($sponsorId);
+                $response = $this->callRegistrationIgnite('validateSponsor', $sponsorId);
             }
 
             if (
@@ -9889,7 +10045,7 @@ class AuthController extends Controller
     |--------------------------------------------------------------------------
     */
 
-        $response = $this->ignite->memberDetails($baId);
+        $response = $this->callRegistrationIgnite('memberDetails', $baId);
 
         self::runLogSafely(fn () => Log::info('[Ignite] Member details validation', [
             'ba_id' => $baId,
@@ -9919,7 +10075,7 @@ class AuthController extends Controller
 
             $baseBaId = preg_replace('/-001$/', '', $baId);
 
-            $fallback = $this->ignite->memberDetails(
+            $fallback = $this->callRegistrationIgnite('memberDetails',
                 $baseBaId
             );
 
@@ -10339,8 +10495,8 @@ class AuthController extends Controller
             $calls++;
             try {
                 return $memo[$key] = $depth === null
-                    ? $this->ignite->{$method}($baId)
-                    : $this->ignite->{$method}($baId, $depth);
+                    ? $this->callRegistrationIgnite($method, $baId)
+                    : $this->callRegistrationIgnite($method, $baId, $depth);
             } catch (\Throwable $e) {
                 self::runLogSafely(fn () => Log::warning('[Placement] Ignite read failed', ['method' => $method]));
                 $this->placementProblem('preferred_placement_ba_id', 'Ignite is temporarily unavailable. Please retry placement verification.', 503);
@@ -10679,7 +10835,7 @@ class AuthController extends Controller
 
     try {
 
-        $response = $this->ignite->validatePlacement(
+        $response = $this->callRegistrationIgnite('validatePlacement',
             $sponsorBaId,
             $placementBaId,
             $side
