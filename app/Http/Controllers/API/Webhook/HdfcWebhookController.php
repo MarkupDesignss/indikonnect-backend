@@ -39,7 +39,11 @@ class HdfcWebhookController extends Controller
 
     public function browserReturn(Request $r)
     {
-        $a=$this->attempt($r); $status='verification_pending'; $order=$a?->order;
+        $a=$this->attempt($r); $status='verification_pending';
+        if ($a && (($r->routeIs('hdfc.return.sg','hdfc.cancel.sg') && $a->gateway!=='hdfc_sg') || ($r->routeIs('hdfc.return.ie','hdfc.cancel.ie') && $a->gateway!=='hdfc_ie'))) {
+            abort(400,'HDFC merchant return mismatch');
+        }
+        $order=$a?->order;
         if ($a) {
             try { $status=$this->manager->reconcile($a)['payment_status']; }
             catch(\Throwable $e) { Log::warning('HDFC return verification pending',['attempt_id'=>$a->id]); }

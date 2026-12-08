@@ -103,7 +103,11 @@ class HdfcPaymentManager
                     abort(409,'Existing HDFC payment must be resolved before another payment');
                 }
             }
-            if ($resumable) { $this->prepare($o->id); return $this->state($resumable,true); }
+            if ($resumable) {
+                $this->prepare($o->id);
+                $resumable->update(['expires_at'=>now()->addMinutes(max(1,(int)config('services.hdfc.local_link_ttl_minutes',15)))]);
+                return $this->state($resumable->fresh(),true);
+            }
             if ($attempts->isNotEmpty() && !config('services.hdfc.'.($o->payment_gateway==='hdfc_ie'?'ie':'sg').'.new_after_closed_enabled',false)) abort(409,'Bank closed the previous session; new session requires merchant-approved closure rules');
             abort_unless($this->canPay($o),409,'Order not eligible for payment');
             $gateway = $this->gateway($o->payment_gateway);
@@ -139,7 +143,14 @@ class HdfcPaymentManager
             $result=$this->sync($a);
             // Multiple historical attempts must all be reconciled by operator before reuse.
             if ($rows->where('id','!=',$a->id)->whereNotIn('status',['cancelled'])->isNotEmpty()) { $result['can_resume']=false; $result['payment_url']=null; }
-            $result['can_retry']=$this->canPay($o) && ($result['payment_status']==='cancelled' && config('services.hdfc.'.($o->payment_gateway==='hdfc_ie'?'ie':'sg').'.new_after_closed_enabled',false) && $rows->where('id','!=',$a->id)->whereNotIn('status',['cancelled'])->isEmpty() || ($result['can_resume'] ?? false));
+            $a->refresh();
+            $otherOpen = $rows->where('id','!=',$a->id)->whereNotIn('status',['cancelled'])->isNotEmpty();
+            // A local stock/link TTL expiry is not bank closure. Explicit initiate may
+            // renew stock and resume the same verified bank order, never silently reissue it.
+            $sameLinkEligible = $a->status==='active' && !$a->cancel_requested_at
+                && $a->payment_link && in_array($a->gateway_status,self::RESUMABLE,true);
+            $newAfterClosed = $a->status==='cancelled' && config('services.hdfc.'.($o->payment_gateway==='hdfc_ie'?'ie':'sg').'.new_after_closed_enabled',false);
+            $result['can_retry'] = !$otherOpen && $this->canPay($o->fresh()) && ($sameLinkEligible || $newAfterClosed);
             return $result;
         });
     }
@@ -190,6 +201,7 @@ class HdfcPaymentManager
         $a->update($updates);
         $a->refresh();
         $resume=$a->status==='active' && !$a->cancel_requested_at && $a->payment_link && $this->canPay($o) && in_array($status,self::RESUMABLE,true)
+            && $a->expires_at && $a->expires_at->isFuture()
             && InventoryReservation::where('order_id',$o->id)->where('status','held')->where('expires_at','>',now())->exists();
         return $this->state($a,(bool)$resume);
     }

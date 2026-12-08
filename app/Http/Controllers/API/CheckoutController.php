@@ -497,7 +497,7 @@ class CheckoutController extends Controller
                     if ($prior) {
                         if (!hash_equals($prior->request_hash,$hash)) throw new \RuntimeException('Idempotency key already used with different checkout details');
                         $o=Order::findOrFail($prior->order_id);
-                        return ['order_id'=>$o->id,'order_reference'=>$o->order_reference,'hdfc_gateway_key'=>$o->payment_gateway,'payment_initiation_required'=>false,'existing_checkout'=>true];
+                        return ['order_id'=>$o->id,'order_reference'=>$o->order_reference,'hdfc_gateway_key'=>$o->payment_gateway,'payment_initiation_required'=>false,'payment_status_check_required'=>true,'existing_checkout'=>true];
                     }
                     $r=$this->checkoutService->placeOrder(Auth::id(),$validated);
                     DB::table('hdfc_checkout_requests')->insert(['user_id'=>Auth::id(),'request_key'=>$key,'request_hash'=>$hash,'order_id'=>$r['order_id'],'created_at'=>now(),'updated_at'=>now()]);
