@@ -6500,7 +6500,8 @@ class CheckoutService
                     $reservationItems,
                     ($data['payment_gateway'] ?? null) === 'razorpay'
                         ? (int) config('services.razorpay.reservation_minutes', 15)
-                        : 1
+                        : (($data['payment_gateway'] ?? null) === 'axispg'
+                            ? (int) config('services.axispg.reservation_minutes', 15) : 1)
                 );
 
                 $order->update([
@@ -6554,6 +6555,7 @@ class CheckoutService
                     );
 
                     $checkoutData = $axispg->createCheckoutPayload($order);
+                    app(\App\Services\PaymentGateway\AxisPgPaymentLifecycle::class)->register($order);
 
                     $gatewayPayload = [
                         'payment_status' => 'pending',
@@ -8386,6 +8388,11 @@ class CheckoutService
                         ($gatewayData['gateway'] ?? null) === 'razorpay'
                         && ($gatewayData['verified_capture'] ?? false) === true
                         && in_array($order->status, ['payment_failed', 'failed'], true)
+                    ) && !(
+                        $order->payment_gateway === 'axispg'
+                        && ($gatewayData['gateway'] ?? null) === 'axispg'
+                        && ($gatewayData['verified_axis_capture'] ?? false) === true
+                        && in_array($order->status, ['payment_failed', 'failed'], true)
                     )) {
                         throw new \RuntimeException(
                             "Order {$order->order_reference} cannot be confirmed "
@@ -8883,6 +8890,8 @@ class CheckoutService
                         === 'distributor'
                         && !(($gatewayData['gateway'] ?? null) === 'razorpay'
                             && ($gatewayData['verified_capture'] ?? false) === true)
+                        && !(($gatewayData['gateway'] ?? null) === 'axispg'
+                            && ($gatewayData['verified_axis_capture'] ?? false) === true)
                     ) {
 
                         $this->proformaInvoiceService

@@ -980,7 +980,7 @@ class OrderController extends Controller
             // ============================================================
             $expiredOrderIds = Order::where('user_id', auth()->id())
                 ->where('status', 'pending')
-                ->where(function ($q) { $q->where('payment_gateway', '!=', 'razorpay')->orWhereNull('payment_gateway'); })
+                ->where(function ($q) { $q->whereNotIn('payment_gateway', ['razorpay', 'axispg'])->orWhereNull('payment_gateway'); })
                 ->where('amount_paid', 0)
                 ->where('created_at', '<', now()->subMinutes(30))
                 ->pluck('id');
@@ -989,7 +989,7 @@ class OrderController extends Controller
                 DB::transaction(function () use ($expiredOrderIds) {
                     $locked = Order::whereIn('id', $expiredOrderIds)->where('status', 'pending')
                         ->where('amount_paid', 0)->whereNull('confirmed_at')
-                        ->where(function ($q) { $q->where('payment_gateway', '!=', 'razorpay')->orWhereNull('payment_gateway'); })
+                        ->where(function ($q) { $q->whereNotIn('payment_gateway', ['razorpay', 'axispg'])->orWhereNull('payment_gateway'); })
                         ->lockForUpdate()->pluck('id');
                     Order::whereIn('id', $locked)->update(['status' => 'cancelled']);
                     OrderLine::whereIn('order_id', $locked)->update(['delivery_status' => 'cancelled']);
@@ -1183,6 +1183,9 @@ class OrderController extends Controller
                     $canRepay = !DB::table('razorpay_payment_attempts')->where('order_id', $order->id)
                         ->where(function ($q) { $q->whereIn('gateway_status', ['created', 'authorized', 'captured', 'refunded'])->orWhereIn('resolution', ['review', 'duplicate']); })->exists();
                 }
+
+                // Axis: do not offer a second charge until gateway status is verified.
+                if ($gateway === 'axispg') { $canRepay = false; }
 
                 // Format returns once per order
                 $returns = $order->returns->map(function ($return) use ($normalizeGeneralImages) {

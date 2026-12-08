@@ -21,6 +21,7 @@ use Jose\Component\Signature\Serializer\CompactSerializer as JWSCompactSerialize
 
 class AxisPgService
 {
+    protected string $clientId;
     protected string $merchantId;
     protected string $merchantKey;
     protected string $baseUrl;
@@ -31,7 +32,7 @@ class AxisPgService
 
     public function __construct(array $config)
     {
-        $this->clientId = $config['client_id'];
+        $this->clientId = (string) ($config['client_id'] ?? $config['merchant_id'] ?? '');
         $this->merchantId  = $config['merchant_id'];
         $this->merchantKey = $config['merchant_key'];
         $this->baseUrl     = rtrim($config['base_url'], '/');
@@ -596,10 +597,33 @@ class AxisPgService
         return $this->createEncryptedRequest($payload);
     }
 
+    /** Read-only transaction status; never initiates a payment or a refund. */
+    public function fetchTransactionStatus(string $reference): array
+    {
+        if (!preg_match('/^[a-zA-Z0-9_-]{1,30}$/D', $reference)) {
+            throw new RuntimeException('Invalid Axis merchant transaction reference.');
+        }
+        $path = (string) config('services.axispg.status_path', '/payment/v7/txn/status');
+        if (!preg_match('~^/payment/v[0-9]+/txn/status$~D', $path)
+            || parse_url($this->baseUrl, PHP_URL_SCHEME) !== 'https') {
+            throw new RuntimeException('Invalid Axis status endpoint.');
+        }
+        $response = Http::acceptJson()->asJson()->connectTimeout(5)->timeout(12)
+            ->withOptions(['allow_redirects' => false])
+            ->post($this->baseUrl . $path, $this->createEncryptedRequest([
+                'merchantId' => $this->merchantId,
+                'merchantTxnId' => $reference,
+            ]));
+        if (!$response->successful() || !is_array($response->json())) {
+            throw new RuntimeException('Axis status HTTP ' . $response->status());
+        }
+        return $this->decryptResponse($response->json(), false);
+    }
+
     /**
      * Validate and decrypt encrypted response.
      */
-    public function decryptResponse(array $response): array
+    public function decryptResponse(array $response, bool $requireChecksum = true): array
     {
         if (($response['clientId'] ?? '') !== $this->merchantId) {
             throw new RuntimeException(
@@ -620,7 +644,13 @@ class AxisPgService
             $response['encData']
         );
 
-        // Validate mandatory SHA-256 response signature.
+        // The documented status response may omit an inner checksum.
+        // JWS verification above remains mandatory; if a checksum is supplied, verify it.
+        if (!$requireChecksum && !array_key_exists('signature', $payload)) {
+            return $payload;
+        }
+
+        // Validate SHA-256 response signature.
         if (
             !isset($payload['signature']) ||
             !is_string($payload['signature']) ||  

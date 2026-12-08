@@ -38,3 +38,6 @@ Schedule::command('reservations:release-expired')
     ->withoutOverlapping(1)
     ->runInBackground();
 Schedule::command('razorpay:reconcile --limit=100')->everyFiveMinutes()->withoutOverlapping(15);
+
+// Axis Freecharge: enable only after status API connectivity is verified.
+Schedule::command('axispg:reconcile --apply --limit=10')->everyFiveMinutes()->withoutOverlapping(10)->when(fn () => config('services.axispg.reconcile_enabled', false));
