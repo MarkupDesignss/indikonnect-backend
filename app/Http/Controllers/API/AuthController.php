@@ -9503,7 +9503,7 @@ class AuthController extends Controller
                 'title' => ucfirst(str_replace('_', ' ', $type)),
                 'message' => $message,
                 'reference_type' => 'user',
-                'reference_id' => $userId,
+                'reference_id' => $userId, 
                 'priority' => 'high',
                 'extra_data' => json_encode($extraData),
                 'created_at' => now(),
