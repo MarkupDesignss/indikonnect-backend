@@ -46,6 +46,8 @@ return [
     ],
 
     'hdfc' => [
+        'reservation_minutes' => (int) env('HDFC_RESERVATION_MINUTES', 15),
+        'reconcile_enabled' => env('HDFC_RECONCILE_ENABLED', false),
         'customer_frontend_url' => env('CUSTOMER_FRONTEND_URL', 'https://indiekonnect.com/'),
         'distributor_frontend_url' => env('DISTRIBUTOR_FRONTEND_URL', 'https://indiekonnect.com/'),
         // Common frontend result URL
@@ -77,6 +79,8 @@ return [
 
             // --- merged ---
             'session_path' => env('HDFC_SESSION_PATH', '/session'),
+            'cancel_enabled' => env('HDFC_SG_CANCEL_ENABLED', false),
+            'new_after_closed_enabled' => env('HDFC_SG_NEW_AFTER_CLOSED_ENABLED', false),
             'webhook_username' => env('HDFC_SG_WEBHOOK_USERNAME'),
             'webhook_password' => env('HDFC_SG_WEBHOOK_PASSWORD'),
         ],
@@ -104,6 +108,8 @@ return [
 
             // --- merged ---
             'session_path' => env('HDFC_IE_SESSION_PATH', '/session'),
+            'cancel_enabled' => env('HDFC_IE_CANCEL_ENABLED', false),
+            'new_after_closed_enabled' => env('HDFC_IE_NEW_AFTER_CLOSED_ENABLED', false),
             'webhook_username' => env('HDFC_IE_WEBHOOK_USERNAME'),
             'webhook_password' => env('HDFC_IE_WEBHOOK_PASSWORD'),
         ],

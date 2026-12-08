@@ -40,8 +40,12 @@ class HdfcService
         $this->merchant = (string) ($this->config['merchant_id'] ?? '');
         $this->key = (string) ($this->config['api_key'] ?? '');
 
+    }
+
+    private function assertConfiguration(): void
+    {
         if ($this->base === '' || $this->merchant === '' || $this->key === '') {
-            throw new RuntimeException('HDFC merchant configuration missing for ' . $gatewayKey);
+            throw new RuntimeException('HDFC merchant configuration missing for ' . $this->gatewayKey);
         }
         if (!filter_var($this->base, FILTER_VALIDATE_URL) || parse_url($this->base, PHP_URL_SCHEME) !== 'https') {
             throw new RuntimeException('HDFC base_url must be a valid HTTPS URL');
@@ -50,6 +54,7 @@ class HdfcService
 
     private function client(string $customerId = ''): PendingRequest
     {
+        $this->assertConfiguration();
         $headers = [
             'Accept' => 'application/json',
             'x-merchantid' => $this->merchant,
@@ -66,12 +71,12 @@ class HdfcService
             ->acceptJson()
             ->asJson()
             ->withHeaders($headers)
-            ->timeout(30);
+            ->connectTimeout(8)->timeout(20)->withOptions(['allow_redirects' => false]);
     }
 
     private function decode(Response $response, string $operation): array
     {
-        if ($response->failed()) {
+        if (!$response->successful()) {
             Log::warning('HDFC gateway API request failed', [
                 'gateway' => $this->gatewayKey,
                 'operation' => $operation,
@@ -98,6 +103,8 @@ class HdfcService
     /** Local preflight only: guarantees no gateway request has been attempted. */
     public function validateCreateOrder(Order $order): void
     {
+        $this->assertConfiguration();
+        if (empty($this->config['payment_page_client_id'])) throw new RuntimeException('HDFC client ID missing');
         $customer = $order->user;
         if (!$customer) {
             throw new RuntimeException('Order customer missing');
@@ -135,7 +142,7 @@ class HdfcService
             'payment_page_client_id' => (string) ($this->config['payment_page_client_id'] ?? $this->merchant),
             'action' => 'paymentPage',
             'description' => 'Order ' . (string) $order->order_reference,
-            'first_name' => (string) ($customer->name ?: 'Customer'),
+            'first_name' => (string) ($customer->full_name ?: ($customer->name ?: 'Customer')),
             'udf1' => (string) $order->order_reference,
         ];
         if (!empty($customer->email)) {
@@ -151,6 +158,7 @@ class HdfcService
             'create-session'
         );
 
+        if (isset($result['order_id']) && (string)$result['order_id'] !== $gatewayOrderId) throw new RuntimeException('HDFC session order mismatch');
         $sessionId = $result['id'] ?? null;
         $link = $result['payment_links']['web'] ?? null;
         if (!is_string($sessionId) || $sessionId === ''
@@ -171,7 +179,7 @@ class HdfcService
     {
         $this->assertGatewayOrderId($gatewayOrderId);
         return $this->decode(
-            $this->client($customerId)->get($this->base . '/orders/' . rawurlencode($gatewayOrderId)),
+            $this->client($customerId)->withHeaders(['Content-Type'=>'application/x-www-form-urlencoded'])->get($this->base . '/orders/' . rawurlencode($gatewayOrderId)),
             'get-order-status'
         );
     }
@@ -188,6 +196,7 @@ class HdfcService
             throw new RuntimeException('HDFC cancellation requires customer ID');
         }
 
+        if (empty($this->config['cancel_enabled'])) throw new RuntimeException('HDFC merchant cancellation endpoint not enabled');
         $path = '/merchants/' . rawurlencode($this->merchant)
             . '/order/' . rawurlencode($gatewayOrderId) . '/cancel';
 

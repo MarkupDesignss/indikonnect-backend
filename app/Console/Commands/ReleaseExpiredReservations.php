@@ -34,7 +34,7 @@ class ReleaseExpiredReservations extends Command
                                 return 0;
                             }
                             $service->release($res);
-                            if ($order && !in_array($order->payment_gateway, ['razorpay', 'axispg'], true)
+                            if ($order && !in_array($order->payment_gateway, ['razorpay', 'axispg', 'hdfc_sg', 'hdfc_ie'], true)
                                 && (float) $order->amount_paid === 0.0
                                 && in_array($order->status, ['pending', 'initiated', 'payment_pending'], true)
                                 && !InventoryReservation::where('order_id', $order->id)->where('status', 'held')->exists()) {

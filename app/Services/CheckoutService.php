@@ -6501,7 +6501,7 @@ class CheckoutService
                     ($data['payment_gateway'] ?? null) === 'razorpay'
                         ? (int) config('services.razorpay.reservation_minutes', 15)
                         : (($data['payment_gateway'] ?? null) === 'axispg'
-                            ? (int) config('services.axispg.reservation_minutes', 15) : 1)
+                            ? (int) config('services.axispg.reservation_minutes', 15) : (in_array($data['payment_gateway'] ?? null, ['hdfc_sg','hdfc_ie'], true) ? (int) config('services.hdfc.reservation_minutes',15) : 1))
                 );
 
                 $order->update([
@@ -8393,6 +8393,11 @@ class CheckoutService
                         && ($gatewayData['gateway'] ?? null) === 'axispg'
                         && ($gatewayData['verified_axis_capture'] ?? false) === true
                         && in_array($order->status, ['payment_failed', 'failed'], true)
+                    ) && !(
+                        in_array($order->payment_gateway, ['hdfc_sg','hdfc_ie'], true)
+                        && ($gatewayData['gateway'] ?? null) === $order->payment_gateway
+                        && ($gatewayData['verified_hdfc_capture'] ?? false) === true
+                        && in_array($order->status, ['payment_failed','failed'], true)
                     )) {
                         throw new \RuntimeException(
                             "Order {$order->order_reference} cannot be confirmed "

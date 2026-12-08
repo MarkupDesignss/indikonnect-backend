@@ -20,7 +20,7 @@ class HdfcPaymentController extends Controller
         catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) { throw $e; }
         catch (\Throwable $e) {
             Log::error('HDFC initiation error', ['order_id' => $order->id, 'error' => $e->getMessage()]);
-            return response()->json(['success'=>false, 'message'=>'Could not safely start payment. Check status before retry.'], 503);
+            return response()->json(['success'=>false, 'payment_status'=>'verification_pending','can_retry'=>false,'message'=>'Could not safely start payment. Check status before retry.'], 503);
         }
     }
 
@@ -28,7 +28,7 @@ class HdfcPaymentController extends Controller
     {
         try { return response()->json($this->manager->latest($order, (int) $request->user()->id)); }
         catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) { throw $e; }
-        catch (\Throwable $e) { return response()->json(['success'=>false,'message'=>'Gateway verification pending'], 503); }
+        catch (\Throwable $e) { return response()->json(['success'=>false,'payment_status'=>'verification_pending','can_retry'=>false,'message'=>'Gateway verification pending'], 503); }
     }
 
     public function cancel(Request $request, Order $order): JsonResponse

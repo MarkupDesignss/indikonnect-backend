@@ -41,3 +41,6 @@ Schedule::command('razorpay:reconcile --limit=100')->everyFiveMinutes()->without
 
 // Axis Freecharge: enable only after status API connectivity is verified.
 Schedule::command('axispg:reconcile --apply --limit=10')->everyFiveMinutes()->withoutOverlapping(10)->when(fn () => config('services.axispg.reconcile_enabled', false));
+
+// HDFC: enable after both merchant configurations are tested.
+Schedule::command('hdfc:reconcile --limit=10')->everyFiveMinutes()->withoutOverlapping(15)->when(fn()=>config('services.hdfc.reconcile_enabled',false));

@@ -486,7 +486,24 @@ class CheckoutController extends Controller
 
         try {
             $key = $request->header('Idempotency-Key');
-            if ($validated['payment_gateway'] === 'axispg' && $key !== null) {
+            if (in_array($validated['payment_gateway'], ['hdfc_sg','hdfc_ie'], true)) {
+                if (!is_string($key) || !preg_match('/^[A-Za-z0-9_-]{16,100}$/D', $key)) {
+                    return response()->json(['success'=>false,'message'=>'HDFC checkout requires a stable Idempotency-Key (16-100 characters).'],422);
+                }
+                $result = DB::transaction(function() use($key,$validated) {
+                    \App\Models\User::whereKey(Auth::id())->lockForUpdate()->firstOrFail();
+                    $hash=hash('sha256',json_encode($validated,JSON_THROW_ON_ERROR));
+                    $prior=DB::table('hdfc_checkout_requests')->where('user_id',Auth::id())->where('request_key',$key)->first();
+                    if ($prior) {
+                        if (!hash_equals($prior->request_hash,$hash)) throw new \RuntimeException('Idempotency key already used with different checkout details');
+                        $o=Order::findOrFail($prior->order_id);
+                        return ['order_id'=>$o->id,'order_reference'=>$o->order_reference,'hdfc_gateway_key'=>$o->payment_gateway,'payment_initiation_required'=>false,'existing_checkout'=>true];
+                    }
+                    $r=$this->checkoutService->placeOrder(Auth::id(),$validated);
+                    DB::table('hdfc_checkout_requests')->insert(['user_id'=>Auth::id(),'request_key'=>$key,'request_hash'=>$hash,'order_id'=>$r['order_id'],'created_at'=>now(),'updated_at'=>now()]);
+                    return $r;
+                });
+            } else if ($validated['payment_gateway'] === 'axispg' && $key !== null) {
                 if (!preg_match('/^[A-Za-z0-9_-]{16,100}$/D', $key)) {
                     return response()->json(['success' => false, 'message' => 'Invalid Idempotency-Key.'], 422);
                 }
@@ -549,7 +566,7 @@ class CheckoutController extends Controller
                     'reservation_ttl_seconds' => ($validated['payment_gateway'] ?? null) === 'razorpay'
                         ? (int) config('services.razorpay.reservation_minutes', 15) * 60
                         : (($validated['payment_gateway'] ?? null) === 'axispg'
-                            ? (int) config('services.axispg.reservation_minutes', 15) * 60 : 300),
+                            ? (int) config('services.axispg.reservation_minutes', 15) * 60 : (in_array($validated['payment_gateway'], ['hdfc_sg','hdfc_ie'], true) ? (int) config('services.hdfc.reservation_minutes',15)*60 : 300)),
                 ]),
             ]);
         } catch (\ValidationException $e) {
@@ -608,220 +625,17 @@ class CheckoutController extends Controller
             }
         }
 
-        // ----------------------------------------------------------
-        // 1. Basic guards  
-        // ----------------------------------------------------------
-        if ((float) $order->amount_paid > 0 || $order->status === 'confirmed') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Order is already paid.',
-            ], 422);
+        // Both HDFC merchants use the same lifecycle; never switch merchant mid-order.
+        if ($order->payment_gateway !== $gateway || !in_array($gateway, ['hdfc_sg','hdfc_ie'], true)) {
+            return response()->json(['success'=>false,'message'=>'Gateway switching requires reconciliation.'],409);
         }
-
-        if (!in_array($order->status, ['pending', 'failed', 'payment_failed'], true)) {
-            return response()->json([
-                'success' => false,
-                'message' => "Order cannot be repaid in status: {$order->status}",
-            ], 422);
-        }
-
-        // ----------------------------------------------------------
-        // 2. 30-min window check (created_at + 30 min)
-        // ----------------------------------------------------------
-        $deadline = $order->created_at?->copy()->addMinutes(30);
-
-        if (!$deadline || now()->greaterThanOrEqualTo($deadline)) {
-            if ($order->status === 'pending') {
-                DB::transaction(function () use ($order) {
-                    $order->update(['status' => 'cancelled']);
-                    $order->lines()->update(['delivery_status' => 'cancelled']);
-                });
-            }
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Repayment window has expired. Please place a new order.',
-            ], 410);
-        }
-
-        /** @var InventoryReservationService $reservationService */
-        $reservationService = app(InventoryReservationService::class);
-
         try {
-            // ------------------------------------------------------
-            // 3. PRE-CHECK: verify stock availability for ALL lines
-            //    (before creating gateway session)
-            // ------------------------------------------------------
-            $stockFailures = [];
-
-            foreach ($order->lines as $line) {
-                // If this line still has a held reservation, stock is already
-                // reserved → available check should pass automatically.
-                $hasHeld = \App\Models\InventoryReservation::where('order_id', $order->id)
-                    ->where('product_id', $line->product_id)
-                    ->where('status', 'held')
-                    ->where('expires_at', '>', now())
-                    ->exists();
-
-                if ($hasHeld) {
-                    continue; // already reserved
-                }
-
-                if (!$reservationService->hasAvailability($line->product_id, $line->quantity)) {
-                    $stockFailures[] = [
-                        'product_id'   => $line->product_id,
-                        'product_name' => $line->product?->name,
-                        'quantity'     => $line->quantity,
-                    ];
-                }
-            }
-
-            if (!empty($stockFailures)) {
-                return response()->json([
-                    'success'        => false,
-                    'message'        => 'Insufficient stock for some items. Please place a new order.',
-                    'stock_failures' => $stockFailures,
-                ], 409);
-            }
-
-            // ------------------------------------------------------
-            // 4. RE-RESERVE stock atomically (inside a transaction)
-            //    Only reserve lines that don't already have a valid held reservation.
-            // ------------------------------------------------------
-            DB::transaction(function () use ($order, $reservationService) {
-                // Release any stale held reservations (expired but not yet cron-released)
-                $staleHeld = \App\Models\InventoryReservation::where('order_id', $order->id)
-                    ->where('status', 'held')
-                    ->lockForUpdate()
-                    ->get();
-
-                foreach ($staleHeld as $res) {
-                    if ($res->expires_at && $res->expires_at->isPast()) {
-                        $reservationService->release($res);
-                    }
-                }
-
-                // Determine which lines still need reservation
-                $alreadyHeldProductIds = \App\Models\InventoryReservation::where('order_id', $order->id)
-                    ->where('status', 'held')
-                    ->where('expires_at', '>', now())
-                    ->pluck('product_id')
-                    ->toArray();
-
-                $reservationItems = [];
-                foreach ($order->lines as $line) {
-                    if (in_array($line->product_id, $alreadyHeldProductIds, true)) {
-                        continue; // still reserved
-                    }
-
-                    $reservationItems[] = [
-                        'product_id'        => $line->product_id,
-                        'variant_id'        => $line->variant_id,
-                        'quantity'          => $line->quantity,
-                        'item_reference_id' => $line->item_reference_id,
-                    ];
-                }
-
-                if (!empty($reservationItems)) {
-                    $reservation = $reservationService->reserve($order->id, $reservationItems, 1);
-
-                    $order->update([
-                        'reservation_token'      => $reservation['token'],
-                        'reservation_expires_at' => $reservation['expires_at'],
-                    ]);
-                } else {
-                    // Extend expiry of existing held reservations by 5 min
-                    $newExpiry = now()->addMinutes(5);
-
-                    \App\Models\InventoryReservation::where('order_id', $order->id)
-                        ->where('status', 'held')
-                        ->where('expires_at', '>', now())
-                        ->update(['expires_at' => $newExpiry]);
-
-                    $order->update(['reservation_expires_at' => $newExpiry]);
-                }
-            });
-
-            // ------------------------------------------------------
-            // 5. Re-create gateway session (same shape as placeOrder)
-            // ------------------------------------------------------
-            $gatewayPayload = [];
-
-            if ($gateway === 'razorpay') {
-                $razorpayService = app(\App\Services\PaymentGateway\RazorpayService::class);
-                $razorpayOrder   = $razorpayService->createOrder($order);
-                $gatewayPayload  = [
-                    'razorpay_order_id' => $razorpayOrder['id'],
-                    'razorpay_key'      => config('services.razorpay.key_id'),
-                ];
-            } elseif (in_array($gateway, ['hdfc_sg', 'hdfc_ie'], true)) {
-                $configKey = $gateway === 'hdfc_sg' ? 'sg' : 'ie';
-                $config    = config("services.hdfc.{$configKey}");
-
-                if (!$config || empty($config['api_key'])) {
-                    throw new \Exception("HDFC merchant [{$gateway}] is not configured.");
-                }
-
-                $hdfcService = new \App\Services\PaymentGateway\HdfcService($config, $gateway);
-                $hdfcOrder   = $hdfcService->createOrder($order);
-
-                $gatewayPayload = [
-                    'hdfc_order_id'     => $hdfcOrder['id'],
-                    'hdfc_payment_link' => $hdfcOrder['payment_link'],
-                    'hdfc_sdk_payload'  => $hdfcOrder['sdk_payload'],
-                    'hdfc_merchant_id'  => $config['merchant_id'],
-                    'hdfc_gateway_key'  => $gateway,
-                ];
-            }
-
-            // ------------------------------------------------------
-            // 6. Re-open order + lines AND update gateway
-            // ------------------------------------------------------
-            DB::transaction(function () use ($order, $gateway) {
-                $order->update([
-                    'status'          => 'pending',
-                    'payment_gateway' => $gateway,
-                ]);
-                $order->lines()->update(['delivery_status' => 'pending']);
-            });
-
-            // ------------------------------------------------------
-            // 7. Same response shape as placeOrder()
-            // ------------------------------------------------------
-            return response()->json([
-                'success' => true,
-                'message' => 'Repayment session created.',
-                'data'    => array_merge([
-                    'order_id'               => $order->id,
-                    'order_reference'        => $order->order_reference,
-                    'total_items'            => $order->lines()->count(),
-                    'total_amount'           => (float) $order->total_payable,
-                    'status'                 => 'pending',
-                    'checkout_type'          => $order->checkout_type ?? 'cart',
-                    'gateway'                => $gateway,
-                    'payment_expires_at'     => $deadline->toDateTimeString(),
-                    'reservation_expires_at' => $order->reservation_expires_at?->toIso8601String(),
-                    'tax_split'              => [
-                        'delivery_state' => strtolower(optional($order->deliveryAddress)->state ?? ''),
-                        'supplier_state' => strtolower(config('app.supplier_state', 'Maharashtra')),
-                        'total_cgst'     => (float) $order->total_cgst,
-                        'total_sgst'     => (float) $order->total_sgst,
-                        'total_igst'     => (float) $order->total_igst,
-                    ],
-                ], $gatewayPayload),
-            ]);
-        } catch (\Exception $e) {
-            Log::error('repayOrder failed', [
-                'order_reference' => $orderReference,
-                'gateway'         => $gateway,
-                'error'           => $e->getMessage(),
-                'trace'           => $e->getTraceAsString(),
-            ]);
-
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 400);
+            $result=app(\App\Services\PaymentGateway\HdfcPaymentManager::class)->initiate($order,(int)auth()->id());
+            return response()->json($result + ['data'=>$result + ['order_reference'=>$orderReference,'hdfc_payment_link'=>$result['payment_url'] ?? null,'hdfc_gateway_key'=>$gateway]]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) { throw $e; }
+        catch (\Throwable $e) {
+            Log::warning('HDFC retry unavailable',['order_id'=>$order->id,'error'=>$e->getMessage()]);
+            return response()->json(['success'=>false,'payment_status'=>'verification_pending','message'=>'Verify payment before retry.'],503);
         }
     }
 

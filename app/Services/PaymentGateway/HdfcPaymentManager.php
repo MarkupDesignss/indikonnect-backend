@@ -2,301 +2,236 @@
 
 namespace App\Services\PaymentGateway;
 
-use App\Models\HdfcPaymentAttempt;
+use App\Models\HdfcPaymentAttempt as Attempt;
+use App\Models\InventoryReservation;
 use App\Models\Order;
 use App\Services\CheckoutService;
+use App\Services\InventoryReservationService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
+use Throwable;
 
 class HdfcPaymentManager
 {
-    private const SUCCESS = ['CHARGED', 'CAPTURED', 'PAID', 'SUCCESS', 'TXN_SUCCESS'];
-    private const FAILURE = ['AUTHORIZATION_FAILED', 'FAILED', 'DECLINED', 'JUSPAY_DECLINED', 'PAYMENT_FAILURE', 'AUTHENTICATION_FAILED', 'TXN_FAILURE'];
-    private const CANCELLATION = ['CANCELLED', 'CANCELED', 'USER_DROPPED', 'USER_CANCELLED', 'EXPIRED'];
+    private const GATEWAYS = ['hdfc_sg', 'hdfc_ie'];
+    private const RESUMABLE = ['NEW', 'CREATED', 'STARTED', 'AUTHORIZATION_FAILED', 'AUTHENTICATION_FAILED', 'JUSPAY_DECLINED', 'USER_DROPPED'];
+    private const CLOSED = ['CANCELLED', 'CANCELED', 'EXPIRED'];
 
     public function __construct(private CheckoutService $checkoutService) {}
 
-    private function gateway(Order $order): HdfcService
+    private function gateway(string $gateway): HdfcService
     {
-        if (!in_array($order->payment_gateway, ['hdfc_sg','hdfc_ie'], true)) {
-            throw new RuntimeException('This order is not configured for HDFC');
-        }
-        $key = $order->payment_gateway === 'hdfc_ie' ? 'ie' : 'sg';
-        return new HdfcService((array) config('services.hdfc.'.$key, []), $order->payment_gateway);
+        if (!in_array($gateway, self::GATEWAYS, true)) throw new RuntimeException('Invalid HDFC merchant');
+        return new HdfcService((array) config('services.hdfc.'.($gateway === 'hdfc_ie' ? 'ie' : 'sg')), $gateway);
     }
 
-    /** Diagnostics without API keys, HTTP payloads or customer details. */
-    private function diagnostic(string $stage, Order $order, ?HdfcPaymentAttempt $attempt, \Throwable $e): void
+    private function locked(int $id, callable $fn): mixed
     {
-        $context = [
-            'stage' => $stage,
-            'order_id' => $order->id,
-            'attempt_id' => $attempt?->id,
-            'gateway' => $order->payment_gateway,
-            'exception_class' => get_class($e),
-            'error' => substr($e->getMessage(), 0, 350),
-            'source' => basename($e->getFile()),
-            'line' => $e->getLine(),
-        ];
-        try {
-            Log::error('HDFC PAYMENT DIAGNOSTIC', $context);
-        } catch (\Throwable $ignored) {
-            // The dedicated file and PHP error log below are fallback channels.
-        }
-        $line = date('c').' '.json_encode($context, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE).PHP_EOL;
-        $filename = storage_path('logs/hdfc-payment-debug.log');
-        try {
-            if (@file_put_contents($filename, $line, FILE_APPEND | LOCK_EX) === false) {
-                error_log('HDFC PAYMENT DIAGNOSTIC '.$line);
-            }
-        } catch (\Throwable $ignored) {
-            error_log('HDFC PAYMENT DIAGNOSTIC '.$line);
-        }
+        return Cache::lock('hdfc-order-'.$id, 180)->block(10, $fn);
     }
 
-    private function withOrderLock(int $id, callable $callback)
+    private function owner(Order $order, int $userId): void
     {
-        return Cache::lock('hdfc-order-'.$id, 90)->block(12, $callback);
+        abort_unless((int) $order->user_id === $userId, 403);
+        abort_unless(in_array($order->payment_gateway, self::GATEWAYS, true), 409, 'Not an HDFC order');
     }
 
-    private function ensureOwner(Order $order, int $userId): void
+    private function canPay(Order $o): bool
     {
-        if ((int) $order->user_id !== $userId) abort(403, 'Not your order');
+        return !$o->confirmed_at && !$o->cancelled_at && !$o->refunded_at
+            && (float) $o->amount_paid === 0.0 && (float) $o->total_payable > 0
+            && in_array($o->status, ['pending','payment_failed','failed'], true)
+            && $o->created_at && $o->created_at->gt(now()->subMinutes(30));
     }
 
-    private function paymentAllowed(Order $order): void
+    private function reservations(Order $o): void
     {
-        if ($order->confirmed_at || $order->status === 'confirmed') {
-            abort(409, 'Order already confirmed');
+        $lines = $o->lines()->lockForUpdate()->get();
+        if ($lines->isEmpty() || $lines->contains(fn($l) => !in_array($l->delivery_status, ['pending','payment_failed','failed'], true) || $l->cancelled_at || $l->cancellation_requested_at)) throw new RuntimeException('Order lines require review');
+        $held = InventoryReservation::where('order_id',$o->id)->whereIn('status',['held','consumed'])->lockForUpdate()->get();
+        if ($held->contains(fn($r) => $r->status === 'consumed')) throw new RuntimeException('Inventory already consumed');
+        $group = fn($rows) => $rows->groupBy(fn($r) => $r->product_id.'|'.$r->item_reference_id)->map(fn($r) => (int) $r->sum('quantity'))->sortKeys()->all();
+        $minutes = max(1, (int) config('services.hdfc.reservation_minutes', 15));
+        if ($group($lines) === $group($held) && $held->every(fn($r) => $r->expires_at && $r->expires_at->isFuture())) {
+            $expiry = now()->addMinutes($minutes);
+            InventoryReservation::whereIn('id',$held->pluck('id'))->update(['expires_at'=>$expiry]);
+            $o->update(['reservation_expires_at'=>$expiry]);
+            return;
         }
-        if (!in_array($order->status, ['pending','payment_failed'], true)) {
-            abort(409, 'Order cannot accept a payment');
-        }
-        if (round((float) $order->total_payable, 2) <= 0) abort(422, 'Invalid order amount');
-        // IMPORTANT: invoke your existing stock/price/coupon/expiry validation here
-        // before enabling payment on a previously failed order.
+        $service = app(InventoryReservationService::class);
+        $service->releaseForOrder($o->id);
+        $r = $service->reserve($o->id, $lines->sortBy('product_id')->map(fn($l) => ['product_id'=>$l->product_id,'variant_id'=>$l->variant_id,'quantity'=>(int)$l->quantity,'item_reference_id'=>$l->item_reference_id])->values()->all(), $minutes);
+        $o->update(['reservation_token'=>$r['token'],'reservation_expires_at'=>$r['expires_at']]);
     }
 
-    /** Generates/reuses only for authenticated owner. Does not expose the raw gateway URL to other users. */
+    private function prepare(int $id): Order
+    {
+        return DB::transaction(function() use($id) {
+            $o = Order::with('user')->lockForUpdate()->findOrFail($id);
+            abort_unless($this->canPay($o),409,'Order not eligible for payment');
+            $this->reservations($o);
+            $o->update(['status'=>'pending']);
+            $o->lines()->whereIn('delivery_status',['failed','payment_failed'])->update(['delivery_status'=>'pending']);
+            return $o;
+        });
+    }
+
     public function initiate(Order $order, int $userId): array
     {
-        $this->ensureOwner($order, $userId);
-        return $this->withOrderLock($order->id, function () use ($order, $userId) {
-            $order = Order::with('user')->findOrFail($order->id);
-            $this->ensureOwner($order, $userId);
-            $this->paymentAllowed($order);
-            $existing = HdfcPaymentAttempt::where('order_id', $order->id)->latest('id')->first();
-            if ($existing && in_array($existing->status, ['creating','active','cancel_requested','unknown'], true)) {
-                // Do NOT issue a second payable link when the first is uncertain.
-                if ($existing->status === 'active' && $existing->payment_link) {
-                    // Never create a second payment attempt to resume. Verify the
-                    // existing bank order, then return its original URL if approved.
-                    $verified = $this->latest($order, $userId);
-                    if (($verified['payment_status'] ?? null) === 'paid') {
-                        abort(409, 'Payment is already completed. Open order confirmation.');
-                    }
-                    if (($verified['can_resume'] ?? false) === true && !empty($verified['payment_url'])) {
-                        return [
-                            'success' => true,
-                            'attempt_id' => $existing->id,
-                            'order_id' => $order->id,
-                            'payment_url' => $verified['payment_url'],
-                            'status' => 'active',
-                            'payment_status' => 'pending',
-                            'resumed' => true,
-                        ];
-                    }
-                }
-                // Unknown, cancellation-requested and unverified attempts cannot
-                // be replaced by new sessions without reconciliation.
-                abort(409, 'Previous payment session unresolved. Verify or cancel it first.');
+        $this->owner($order,$userId);
+        return $this->locked($order->id,function() use($order,$userId) {
+            $o = Order::with('user')->findOrFail($order->id);
+            $this->owner($o,$userId);
+            $attempts = Attempt::where('order_id',$o->id)->latest('id')->get();
+            foreach ($attempts as $a) {
+                if (in_array($a->status,['paid','paid_review'],true)) return $this->state($a);
             }
-            // Validate configuration and local order data BEFORE persisting an attempt.
-            // No gateway call is made here; errors cannot represent an unknown bank session.
-            try {
-                $gateway = $this->gateway($order);
-                $gateway->validateCreateOrder($order);
-            } catch (\Throwable $e) {
-                $this->diagnostic('preflight', $order, null, $e);
-                throw new RuntimeException('HDFC payment configuration or order validation failed; contact support', 0, $e);
-            }
-            $gatewayOrderId = 'H'.strtoupper(Str::random(19)); // max 20 chars, per-attempt unique
-            $attempt = HdfcPaymentAttempt::create([
-                'order_id' => $order->id, 'user_id' => $userId,
-                'gateway' => $order->payment_gateway, 'gateway_order_id' => $gatewayOrderId,
-                'status' => 'creating', 'amount' => $order->total_payable,
-                'currency' => 'INR',
-            ]);
-            $stage = 'resolve-gateway';
-            try {
-                $stage = 'create-gateway-session';
-                $session = $gateway->createOrder($order, $gatewayOrderId);
-                $stage = 'save-payment-session';
-                $attempt->update([
-                    'session_id' => $session['id'], 'payment_link' => $session['payment_link'],
-                    'status' => 'active', 'gateway_status' => $session['status'],
-                    'expires_at' => now()->addMinutes((int) config('services.hdfc.local_link_ttl_minutes', 15)),
-                ]);
-                return $this->publicSession($attempt->fresh());
-            } catch (\Throwable $e) {
-                // Request may have reached bank even when our network timed out.
-                $this->diagnostic($stage, $order, $attempt, $e);
-                try {
-                    $attempt->update(['status' => 'unknown']);
-                } catch (\Throwable $saveError) {
-                    $this->diagnostic('mark-attempt-unknown', $order, $attempt, $saveError);
+            // Recheck every previously issued link, including historical failed attempts.
+            $resumable = null;
+            foreach ($attempts as $a) {
+                $result = $this->sync($a);
+                $a->refresh();
+                if (in_array($a->status,['paid','paid_review'],true)) return $result;
+                if ($a->status !== 'cancelled') {
+                    if ($a->id === $attempts->first()->id && $a->status === 'active' && !$a->cancel_requested_at && $a->payment_link && in_array($a->gateway_status,self::RESUMABLE,true)) {
+                        $resumable = $a;
+                        continue;
+                    }
+                    abort(409,'Existing HDFC payment must be resolved before another payment');
                 }
-                throw new RuntimeException('Payment initiation could not be verified; do not retry until reconciled', 0, $e);
+            }
+            if ($resumable) { $this->prepare($o->id); return $this->state($resumable,true); }
+            if ($attempts->isNotEmpty() && !config('services.hdfc.'.($o->payment_gateway==='hdfc_ie'?'ie':'sg').'.new_after_closed_enabled',false)) abort(409,'Bank closed the previous session; new session requires merchant-approved closure rules');
+            abort_unless($this->canPay($o),409,'Order not eligible for payment');
+            $gateway = $this->gateway($o->payment_gateway);
+            $gateway->validateCreateOrder($o);
+            $o = $this->prepare($o->id);
+            $a = Attempt::create(['order_id'=>$o->id,'user_id'=>$userId,'gateway'=>$o->payment_gateway,'gateway_order_id'=>'H'.strtoupper(Str::random(19)),'status'=>'creating','amount'=>$o->total_payable,'currency'=>'INR']);
+            try {
+                $session = $gateway->createOrder($o,$a->gateway_order_id);
+                $a->update(['session_id'=>$session['id'],'payment_link'=>$session['payment_link'],'gateway_status'=>$session['status'],'status'=>'active','expires_at'=>now()->addMinutes((int)config('services.hdfc.local_link_ttl_minutes',15))]);
+                return $this->state($a,true);
+            } catch(Throwable $e) {
+                $a->update(['status'=>'unknown']);
+                Log::error('HDFC session unresolved',['attempt_id'=>$a->id,'gateway'=>$a->gateway,'error'=>$e->getMessage()]);
+                throw new RuntimeException('HDFC session unresolved; verify before retry',0,$e);
             }
         });
     }
 
-    public function publicSession(HdfcPaymentAttempt $attempt): array
+    private function state(Attempt $a, bool $resume=false): array
     {
-        return [
-            'success' => true, 'attempt_id' => $attempt->id,
-            'order_id' => $attempt->order_id,
-            'payment_url' => $attempt->payment_link,
-            'status' => $attempt->status,
-            'local_link_expires_at' => optional($attempt->expires_at)->toIso8601String(),
-        ];
+        $payment = match($a->status) {'paid'=>'paid','paid_review'=>'paid_review','cancelled'=>'cancelled','failed'=>'failed','cancel_requested'=>'cancel_requested','unknown','creating'=>'verification_pending',default=>'pending'};
+        return ['success'=>true,'order_id'=>$a->order_id,'attempt_id'=>$a->id,'status'=>$a->status,'gateway_status'=>$a->gateway_status,'payment_status'=>$payment,'can_resume'=>$resume,'can_retry'=>false,'payment_url'=>$resume ? $a->payment_link : null,'local_link_expires_at'=>$a->expires_at?->toIso8601String()];
     }
 
-    public function latest(Order $order, int $userId): array
+    public function latest(Order $order,int $userId): array
     {
-        $this->ensureOwner($order, $userId);
-        $attempt = HdfcPaymentAttempt::where('order_id', $order->id)->latest('id')->first();
-        if (!$attempt) return ['success' => true, 'order_id' => $order->id, 'payment_status' => 'not_started'];
-        // IMPORTANT: orders.id is LOCAL; only gateway_order_id goes to HDFC.
-        $result = $this->reconcile($attempt);
-        // A local 15-minute TTL is NOT proof that the BANK has expired
-        // its hosted link. Only provide the SAME already-issued link to the
-        // authenticated owner after a successful fresh bank-side status check.
-        // Never offer a link once cancellation was requested, or for unknown
-        // / unverified / terminal attempts. HDFC may still reject an old link;
-        // in that case the customer must request bank-side cancellation.
-        $attempt->refresh();
-        $bankStatus = strtoupper((string) ($result['gateway_status'] ?? ''));
-        $canResume = ($result['payment_status'] ?? null) === 'pending'
-            && $attempt->status === 'active'
-            && !empty($attempt->payment_link)
-            && in_array($bankStatus, ['NEW', 'PENDING', 'CREATED', 'STARTED'], true);
-        $result['can_resume'] = $canResume;
-        $result['order_id'] = $order->id;
-        if ($canResume) {
-            $result['payment_url'] = $attempt->payment_link;
-            $result['attempt_id'] = $attempt->id;
-            $result['local_link_expires_at'] = optional($attempt->expires_at)->toIso8601String();
-            $result['local_ttl_elapsed'] = (bool) ($attempt->expires_at && $attempt->expires_at->isPast());
-        }
-        return $result;
-    }
-
-    public function cancel(Order $order, int $userId): array
-    {
-        $this->ensureOwner($order, $userId);
-        return $this->withOrderLock($order->id, function () use ($order, $userId) {
-            $order = Order::findOrFail($order->id);
-            $this->ensureOwner($order, $userId);
-            $attempt = HdfcPaymentAttempt::where('order_id', $order->id)->latest('id')->firstOrFail();
-            if (in_array($attempt->status, ['paid','cancelled','failed'], true)) {
-                return ['success' => true, 'payment_status' => $attempt->status];
-            }
-            // Request cancel first; never mark as cancelled merely because user closed page.
-            $attempt->update(['status' => 'cancel_requested', 'cancel_requested_at' => now()]);
-            try {
-                $this->gateway($order)->cancelOrder($attempt->gateway_order_id, (string) $attempt->user_id);
-                // Successful API response confirms cancellation request accepted, but verify
-                // actual gateway terminal status before locally finalizing.
-                return ['success' => true, 'payment_status' => 'cancel_requested', 'message' => 'Cancellation accepted; confirming with gateway'];
-            } catch (\Throwable $e) {
-                $this->diagnostic('cancel-gateway-order', $order, $attempt, $e);
-                return ['success' => false, 'payment_status' => 'cancel_requested', 'message' => 'Cancellation is not confirmed. Payment may still be active.'];
-            }
+        $this->owner($order,$userId);
+        return $this->locked($order->id,function() use($order,$userId) {
+            $o=Order::findOrFail($order->id); $this->owner($o,$userId);
+            $rows=Attempt::where('order_id',$o->id)->latest('id')->get();
+            if ($rows->isEmpty()) return ['success'=>true,'order_id'=>$o->id,'payment_status'=>'not_started','can_retry'=>$this->canPay($o),'can_resume'=>false];
+            $a=$rows->firstWhere('status','paid_review') ?? $rows->firstWhere('status','paid') ?? $rows->first();
+            $result=$this->sync($a);
+            // Multiple historical attempts must all be reconciled by operator before reuse.
+            if ($rows->where('id','!=',$a->id)->whereNotIn('status',['cancelled'])->isNotEmpty()) { $result['can_resume']=false; $result['payment_url']=null; }
+            $result['can_retry']=$this->canPay($o) && ($result['payment_status']==='cancelled' && config('services.hdfc.'.($o->payment_gateway==='hdfc_ie'?'ie':'sg').'.new_after_closed_enabled',false) && $rows->where('id','!=',$a->id)->whereNotIn('status',['cancelled'])->isEmpty() || ($result['can_resume'] ?? false));
+            return $result;
         });
     }
 
-    /** This must be invoked by both authenticated polling and verified webhook/return. */
-    public function reconcile(HdfcPaymentAttempt $attempt): array
+    public function cancel(Order $order,int $userId): array
     {
-        $order = Order::findOrFail($attempt->order_id);
-        // A locally confirmed payment needs no remote status request.
-        if ($attempt->status === 'paid' && ($order->confirmed_at || $order->status === 'confirmed')) {
-            return ['success' => true, 'order_id' => $order->id, 'payment_status' => 'paid'];
+        $this->owner($order,$userId);
+        return $this->locked($order->id,function() use($order,$userId) {
+            $o=Order::findOrFail($order->id); $this->owner($o,$userId);
+            $a=Attempt::where('order_id',$o->id)->latest('id')->firstOrFail();
+            $result=$this->sync($a);
+            $a->refresh();
+            if (in_array($a->status,['paid','paid_review','cancelled'],true)) return $result;
+            if (!config('services.hdfc.'.($a->gateway==='hdfc_ie'?'ie':'sg').'.cancel_enabled',false)) return $result + ['message'=>'Bank cancellation not enabled; verify existing session before retry'];
+            $a->update(['status'=>'cancel_requested','cancel_requested_at'=>now()]);
+            try { $this->gateway($a->gateway)->cancelOrder($a->gateway_order_id,(string)$a->user_id); return $this->sync($a); }
+            catch(Throwable $e) { Log::warning('HDFC cancellation unverified',['attempt_id'=>$a->id,'error'=>$e->getMessage()]); return $this->state($a->fresh()); }
+        });
+    }
+
+    public function reconcile(Attempt $attempt): array
+    {
+        return $this->locked($attempt->order_id,fn()=> $this->sync($attempt->fresh()));
+    }
+
+    private function sync(Attempt $a): array
+    {
+        if ($a->status === 'paid') return $this->state($a);
+        $o=Order::withTrashed()->findOrFail($a->order_id);
+        // A receipt in review is never overwritten by a pending/failed response.
+        $a->update(['last_checked_at'=>now()]);
+        $data=$this->gateway($a->gateway)->getOrderStatus($a->gateway_order_id,(string)$a->user_id);
+        $id=(string)($data['order_id'] ?? data_get($data,'order.order_id',''));
+        $status=strtoupper((string)($data['status'] ?? data_get($data,'order.status','')));
+        if ($id !== $a->gateway_order_id || $status === '') throw new RuntimeException('HDFC order identity/status mismatch');
+        $merchant=$data['merchant_id'] ?? data_get($data,'order.merchant_id');
+        $expected=config('services.hdfc.'.($a->gateway==='hdfc_ie'?'ie':'sg').'.merchant_id');
+        if ($merchant !== null && (string)$merchant !== (string)$expected) throw new RuntimeException('HDFC merchant mismatch');
+        if ($status==='CHARGED') return $this->capture($a,$data);
+        if ($a->status==='paid_review') return $this->state($a);
+        if (in_array($status,self::CLOSED,true)) {
+            $a->update(['status'=>'cancelled','gateway_status'=>$status,'completed_at'=>now()]);
+            return $this->state($a->fresh());
         }
+        // Failed transaction != closed hosted order. Retain same link and do not issue a new payable order.
+        $updates=['gateway_status'=>$status];
+        if (!$a->cancel_requested_at && $a->payment_link && in_array($status,self::RESUMABLE,true)) $updates['status']='active';
+        $a->update($updates);
+        $a->refresh();
+        $resume=$a->status==='active' && !$a->cancel_requested_at && $a->payment_link && $this->canPay($o) && in_array($status,self::RESUMABLE,true)
+            && InventoryReservation::where('order_id',$o->id)->where('status','held')->where('expires_at','>',now())->exists();
+        return $this->state($a,(bool)$resume);
+    }
+
+    private function capture(Attempt $a,array $data): array
+    {
+        $amount=$data['amount'] ?? data_get($data,'order.amount');
+        $currency=strtoupper((string)($data['currency'] ?? data_get($data,'order.currency','')));
+        $txn=(string)($data['txn_id'] ?? data_get($data,'order.txn_id') ?? $data['transaction_id'] ?? '');
+        $validAmount=is_numeric($amount) && is_finite((float)$amount) && (float)$amount>0;
+        if ($a->status==='paid_review' && $a->transaction_id && $a->transaction_id!==$txn) { Log::critical('HDFC conflicting charged transaction',['attempt_id'=>$a->id]); return $this->state($a); }
+        $a->update(['status'=>'paid_review','gateway_status'=>'CHARGED','transaction_id'=>$txn!=='' && strlen($txn)<=128 ? $txn : null,'received_amount'=>$validAmount && (float)$amount < 1000000000000 ? $amount : null,'received_currency'=>strlen($currency)===3?$currency:null,'review_reason'=>'Verified CHARGED; fulfillment pending','completed_at'=>now()]);
         try {
-            // $order->id (e.g. 9) is NEVER used as the HDFC gateway order ID.
-            $data = $this->gateway($order)->getOrderStatus(
-                (string) $attempt->gateway_order_id,
-                (string) $attempt->user_id
-            );
-        } catch (\Throwable $e) {
-            $this->diagnostic('get-gateway-status', $order, $attempt, $e);
-            // Preserve unresolved status, do not invent FAILED/CANCELLED based on timeout or 404.
-            throw new RuntimeException('Unable to verify gateway payment status', 0, $e);
-        }
-        $gatewayId = (string) (data_get($data, 'order_id') ?? data_get($data, 'order.order_id') ?? '');
-        if ($gatewayId !== $attempt->gateway_order_id) throw new RuntimeException('HDFC status order ID mismatch');
-        $status = strtoupper((string) (data_get($data, 'status') ?? data_get($data, 'order.status') ?? ''));
-        if (!$status) throw new RuntimeException('Missing HDFC order status');
-        if (in_array($status, self::SUCCESS, true)) {
-            $amount = data_get($data, 'amount') ?? data_get($data, 'order.amount');
-            $currency = strtoupper((string) (data_get($data, 'currency') ?? data_get($data, 'order.currency') ?? ''));
-            if ($amount === null || abs((float) $amount - (float) $attempt->amount) > 0.009 || $currency !== 'INR') {
-                throw new RuntimeException('Payment amount/currency mismatch');
-            }
-            $txnId = (string) (data_get($data, 'txn_id') ?? data_get($data, 'transaction_id') ?? data_get($data, 'id') ?? '');
-            if (!$txnId) throw new RuntimeException('Missing transaction id; reconcile manually');
-            return $this->withOrderLock($order->id, function () use ($attempt, $order, $txnId, $status, $amount) {
-                // Synchronize with gateway initiated cancellation: a real PAID must still be recognized.
-                $attempt = HdfcPaymentAttempt::findOrFail($attempt->id);
-                $order = Order::findOrFail($order->id);
-                if (!$order->confirmed_at && $order->status !== 'confirmed') {
-                    if (!in_array($order->status, ['pending','payment_failed'], true)) {
-                        throw new RuntimeException('Cannot auto-confirm unexpected order state');
-                    }
-                    // CheckoutService must be idempotent and atomically lock the order.
-                    // It must accept the LOCAL order reference, not HDFC attempt reference.
-                    $this->checkoutService->confirmOrder($order->order_reference, [
-                        'gateway' => $order->payment_gateway, 'transaction_id' => $txnId,
-                        'amount' => (float) $amount, 'method' => 'hdfc', 'status' => 'captured',
-                    ]);
+            // Persist the receipt independently of stock/fulfillment.
+            DB::transaction(function() use($a,$amount,$currency,$txn,$validAmount) {
+                $o=Order::withTrashed()->lockForUpdate()->findOrFail($a->order_id);
+                if ($validAmount && $currency==='INR' && (int)round((float)$amount*100)===(int)round((float)$a->amount*100) && (int)round((float)$amount*100)===(int)round((float)$o->total_payable*100) && $txn!=='' && strlen($txn)<=128 && $o->payment_gateway===$a->gateway && (int)$o->user_id===(int)$a->user_id && !$o->confirmed_at && !$o->trashed() && (float)$o->amount_paid===0.0 && !Attempt::where('gateway',$a->gateway)->where('transaction_id',$txn)->where('order_id','!=',$o->id)->exists() && !Attempt::where('order_id',$o->id)->where('id','!=',$a->id)->whereIn('status',['paid','paid_review'])->exists()) {
+                    $o->update(['amount_paid'=>$amount,'gateway_transaction_id'=>$txn]);
                 }
-                $attempt->update(['status' => 'paid', 'gateway_status' => $status,
-                    'transaction_id' => $txnId, 'completed_at' => now()]);
-                // Another prior attempt could be payable: flag it for review, never assume cancelled.
-                return ['success' => true, 'payment_status' => 'paid'];
             });
-        }
-        if (in_array($status, array_merge(self::FAILURE, self::CANCELLATION), true)) {
-            return $this->withOrderLock($order->id, function () use ($attempt, $order, $status) {
-                $attempt = HdfcPaymentAttempt::findOrFail($attempt->id);
-                $isCancel = in_array($status, self::CANCELLATION, true);
-                $attempt->update(['status' => $isCancel ? 'cancelled' : 'failed',
-                    'gateway_status' => $status, 'completed_at' => now()]);
-                // Only mark LOCAL order payment_failed if no other paid/active/unknown attempts.
-                $hasOtherLive = HdfcPaymentAttempt::where('order_id', $order->id)
-                    ->where('id', '!=', $attempt->id)
-                    ->whereIn('status', ['creating','active','cancel_requested','unknown','paid'])
-                    ->exists();
-                $fresh = Order::findOrFail($order->id);
-                if (!$hasOtherLive && !$fresh->confirmed_at && $fresh->status === 'pending') {
-                    DB::transaction(function () use ($fresh) {
-                        $fresh = Order::whereKey($fresh->id)->lockForUpdate()->firstOrFail();
-                        if ($fresh->status === 'pending' && !$fresh->confirmed_at) {
-                            $fresh->update(['status' => 'payment_failed']);
-                            // Update OrderLine delivery_status here ONLY if your existing business
-                            // model treats payment_failed as a valid delivery_status.
-                        }
-                    });
+            DB::transaction(function() use($a,$amount,$currency,$txn,$validAmount) {
+                $o=Order::withTrashed()->lockForUpdate()->findOrFail($a->order_id);
+                if (!$validAmount || $currency!=='INR' || (int)round((float)$amount*100)!==(int)round((float)$a->amount*100) || (int)round((float)$amount*100)!==(int)round((float)$o->total_payable*100) || $txn==='' || strlen($txn)>128) throw new RuntimeException('Capture amount/currency/transaction mismatch');
+                if ($o->payment_gateway!==$a->gateway || (int)$o->user_id!==(int)$a->user_id) throw new RuntimeException('Order merchant/owner changed');
+                if (Attempt::where('gateway',$a->gateway)->where('transaction_id',$txn)->where('order_id','!=',$o->id)->exists()) throw new RuntimeException('Transaction belongs to another order');
+                if (Attempt::where('order_id',$o->id)->where('id','!=',$a->id)->whereIn('status',['paid','paid_review'])->exists()) throw new RuntimeException('Multiple captured payments; finance review');
+                if ($o->confirmed_at || $o->status==='confirmed') {
+                    if ($o->gateway_transaction_id!==$txn || (int)round((float)$o->amount_paid*100)!==(int)round((float)$amount*100)) throw new RuntimeException('Conflicting confirmed payment');
+                } else {
+                    if ($o->trashed() || $o->cancelled_at || $o->refunded_at || !in_array($o->status,['pending','payment_failed','failed'],true) || ((float)$o->amount_paid>0 && $o->gateway_transaction_id!==$txn)) throw new RuntimeException('Order closed or payment conflict');
+                    if ($o->refunds()->exists() || $o->returns()->exists()) throw new RuntimeException('Refund or return exists');
+                    $this->reservations($o);
+                    $this->checkoutService->confirmOrder($o->order_reference,['gateway'=>$a->gateway,'transaction_id'=>$txn,'amount'=>(float)$amount,'method'=>'hdfc','status'=>'captured','verified_hdfc_capture'=>true]);
+                    $o->refresh();
+                    if (!$o->confirmed_at || $o->status!=='confirmed' || $o->gateway_transaction_id!==$txn || $o->lines()->where('delivery_status','!=','confirmed')->exists()) throw new RuntimeException('Order confirmation incomplete');
                 }
-                return ['success' => true, 'payment_status' => $isCancel ? 'cancelled' : 'failed'];
+                $a->update(['status'=>'paid','review_reason'=>null]);
             });
+        } catch(Throwable $e) {
+            $a->update(['review_reason'=>'Capture recorded; fulfillment requires review']);
+            Log::error('HDFC verified capture not fulfilled',['attempt_id'=>$a->id,'order_id'=>$a->order_id,'error'=>$e->getMessage()]);
         }
-        $attempt->update(['gateway_status' => $status]);
-        return ['success' => true, 'payment_status' => 'pending', 'gateway_status' => $status];
+        return $this->state($a->fresh());
     }
 }

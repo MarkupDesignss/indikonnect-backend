@@ -528,15 +528,15 @@ Route::post('/webhook/razorpay', [RazorpayWebhookController::class, 'handle']);
 Route::post('/webhook/hdfc', [HdfcWebhookController::class, 'handle'])->name('hdfc.webhook.sg');
 Route::post('/webhook/hdfc1', [HdfcWebhookController::class, 'handle'])->name('hdfc.webhook.ie');
 
-Route::match(['GET', 'POST'], '/hdfc/return', [HdfcWebhookController::class, 'return'])->name('hdfc.return.sg');
-Route::match(['GET', 'POST'], '/hdfc/return1', [HdfcWebhookController::class, 'return'])->name('hdfc.return.ie');
+Route::match(['GET', 'POST'], '/hdfc/return', [HdfcWebhookController::class, 'browserReturn'])->name('hdfc.return.sg');
+Route::match(['GET', 'POST'], '/hdfc/return1', [HdfcWebhookController::class, 'browserReturn'])->name('hdfc.return.ie');
 
-Route::match(['GET', 'POST'], '/hdfc/cancel', [HdfcWebhookController::class, 'cancel'])->name('hdfc.cancel.sg');
-Route::match(['GET', 'POST'], '/hdfc/cancel1', [HdfcWebhookController::class, 'cancel'])->name('hdfc.cancel.ie');
+Route::match(['GET', 'POST'], '/hdfc/cancel', [HdfcWebhookController::class, 'browserReturn'])->name('hdfc.cancel.sg');
+Route::match(['GET', 'POST'], '/hdfc/cancel1', [HdfcWebhookController::class, 'browserReturn'])->name('hdfc.cancel.ie');
 
 Route::middleware('auth:sanctum')->get(
     '/hdfc/orders/{order}/status',
-    [HdfcWebhookController::class, 'status']
+    [HdfcPaymentController::class, 'status']
 );
 
 // ============================
