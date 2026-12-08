@@ -485,16 +485,71 @@ class CheckoutController extends Controller
         ]);
 
         try {
-            $result = $this->checkoutService->placeOrder(
-                Auth::id(),
-                $validated
-            );
+            $key = $request->header('Idempotency-Key');
+            if ($validated['payment_gateway'] === 'axispg' && $key !== null) {
+                if (!preg_match('/^[A-Za-z0-9_-]{16,100}$/D', $key)) {
+                    return response()->json(['success' => false, 'message' => 'Invalid Idempotency-Key.'], 422);
+                }
+                $result = DB::transaction(function () use ($key, $validated) {
+                    \App\Models\User::whereKey(Auth::id())->lockForUpdate()->firstOrFail();
+                    $hash = hash('sha256', json_encode($validated, JSON_THROW_ON_ERROR));
+                    $previous = DB::table('axispg_payment_checks')->where('user_id', Auth::id())->where('request_key', $key)->first();
+                    if ($previous) {
+                        if (!hash_equals($previous->request_hash, $hash)) {
+                            throw \Illuminate\Validation\ValidationException::withMessages(['idempotency_key' => 'This key was already used with different checkout details.']);
+                        }
+                        $existing = Order::whereKey($previous->order_id)->firstOrFail();
+                        return ['axispg_existing_checkout' => true, 'order_reference' => $existing->order_reference, 'order_id' => $existing->id];
+                    }
+                    $result = $this->checkoutService->placeOrder(Auth::id(), $validated);
+                    DB::table('axispg_payment_checks')->where('order_id', $result['order_id'])->update([
+                        'request_key' => $key, 'request_hash' => $hash, 'updated_at' => now(),
+                    ]);
+                    return $result;
+                });
+                if (!empty($result['axispg_existing_checkout'])) {
+                    return response()->json(['success' => false, 'message' => 'Existing Axis checkout. Verify its payment before continuing.', 'data' => $result], 409);
+                }
+            } else if ($validated['payment_gateway'] === 'razorpay' && $key !== null) {
+                if (!preg_match('/^[A-Za-z0-9_-]{16,100}$/D', $key)) {
+                    return response()->json(['success' => false, 'message' => 'Invalid Idempotency-Key.'], 422);
+                }
+                $result = DB::transaction(function () use ($key, $validated) {
+                    // Serialize duplicate checkout requests for the same authenticated user.
+                    \App\Models\User::whereKey(Auth::id())->lockForUpdate()->firstOrFail();
+                    $hash = hash('sha256', json_encode($validated, JSON_THROW_ON_ERROR));
+                    $previous = DB::table('razorpay_checkout_requests')->where('user_id', Auth::id())->where('request_key', $key)->first();
+                    if ($previous) {
+                        if (!hash_equals($previous->request_hash, $hash)) {
+                            throw \Illuminate\Validation\ValidationException::withMessages(['idempotency_key' => 'This key was already used with different checkout details.']);
+                        }
+                        return json_decode($previous->response_json, true, 512, JSON_THROW_ON_ERROR);
+                    }
+                    $result = $this->checkoutService->placeOrder(Auth::id(), $validated);
+                    DB::table('razorpay_checkout_requests')->insert([
+                        'user_id' => Auth::id(), 'request_key' => $key, 'request_hash' => $hash,
+                        'order_id' => $result['order_id'], 'response_json' => json_encode($result, JSON_THROW_ON_ERROR),
+                        'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                    return $result;
+                });
+                // A replay must not tell the frontend to reopen an already-paid checkout.
+                $existing = Order::findOrFail($result['order_id']);
+                if ($existing->confirmed_at || (float) $existing->amount_paid > 0 || $existing->status !== 'pending') {
+                    return response()->json(['success' => false, 'message' => 'This checkout already exists. Check payment status before continuing.', 'data' => ['order_reference' => $existing->order_reference]], 409);
+                }
+            } else {
+                $result = $this->checkoutService->placeOrder(Auth::id(), $validated);
+            }
 
             return response()->json([
                 'success' => true,
                 'data' => array_merge($result, [
                     'reservation_expires_at'  => $result['reservation_expires_at'] ?? null,
-                    'reservation_ttl_seconds' => 300,
+                    'reservation_ttl_seconds' => ($validated['payment_gateway'] ?? null) === 'razorpay'
+                        ? (int) config('services.razorpay.reservation_minutes', 15) * 60
+                        : (($validated['payment_gateway'] ?? null) === 'axispg'
+                            ? (int) config('services.axispg.reservation_minutes', 15) * 60 : 300),
                 ]),
             ]);
         } catch (\ValidationException $e) {
@@ -514,7 +569,7 @@ class CheckoutController extends Controller
         // 0. Validate request
         // ----------------------------------------------------------
         $validated = $request->validate([
-            'payment_gateway' => 'required|in:razorpay,hdfc_sg,hdfc_ie',
+            'payment_gateway' => 'required|in:razorpay,hdfc_sg,hdfc_ie,axispg',
         ]);
 
         $gateway = $validated['payment_gateway'];
@@ -523,6 +578,35 @@ class CheckoutController extends Controller
             ->where('user_id', auth()->id())
             ->with(['lines.product', 'user', 'deliveryAddress'])
             ->firstOrFail();
+
+        // Do not switch between gateways while an earlier payment can still settle.
+        if ($order->payment_gateway === 'razorpay' || $gateway === 'razorpay') {
+            if ($order->payment_gateway !== 'razorpay' || $gateway !== 'razorpay') {
+                return response()->json(['success' => false, 'message' => 'Gateway switching requires payment reconciliation.'], 409);
+            }
+            try {
+                $result = app(\App\Services\PaymentGateway\RazorpayPaymentLifecycle::class)->retry($order);
+                return response()->json($result, $result['success'] ? 200 : 409);
+            } catch (\Throwable $e) {
+                Log::warning('Razorpay retry unavailable', ['order_id' => $order->id, 'error' => $e->getMessage()]);
+                return response()->json(['success' => false, 'message' => 'Payment verification is currently unavailable. Do not pay again until verified.'], 503);
+            }
+        }
+
+        // Axis uses a unique merchantTxnId per order. Never reissue it or switch
+        // gateways while the previous transaction may settle.
+        if ($order->payment_gateway === 'axispg' || $gateway === 'axispg') {
+            if ($order->payment_gateway !== 'axispg' || $gateway !== 'axispg') {
+                return response()->json(['success' => false, 'message' => 'Gateway switching requires payment verification.'], 409);
+            }
+            try {
+                $result = app(\App\Services\PaymentGateway\AxisPgPaymentLifecycle::class)->sync($order);
+                return response()->json(['success' => false, 'message' => 'Existing payment checked. Do not pay again until its final status is verified.', 'data' => $result], 409);
+            } catch (\Throwable $e) {
+                Log::warning('AxisPG retry verification unavailable', ['order_id' => $order->id]);
+                return response()->json(['success' => false, 'message' => 'Payment verification unavailable. Do not pay again.'], 503);
+            }
+        }
 
         // ----------------------------------------------------------
         // 1. Basic guards  

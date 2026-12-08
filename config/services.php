@@ -42,6 +42,7 @@ return [
         'key_id' => env('RAZORPAY_KEY_ID'),
         'key_secret' => env('RAZORPAY_KEY_SECRET'),
         'webhook_secret' => env('RAZORPAY_WEBHOOK_SECRET'),
+        'reservation_minutes' => max(1, (int) env('RAZORPAY_RESERVATION_MINUTES', 15)),
     ],
 
     'hdfc' => [
@@ -119,6 +120,9 @@ return [
 
 
     'axispg' => [
+        'reservation_minutes' => max(1, (int) env('AXISPG_RESERVATION_MINUTES', 15)),
+        'status_path' => env('AXISPG_STATUS_PATH', '/payment/v7/txn/status'),
+        'reconcile_enabled' => (bool) env('AXISPG_RECONCILE_ENABLED', false),
         'client_id'              => env('AXISPG_CLIENT_ID'),
         'merchant_id'           => env('AXISPG_MERCHANT_ID'),
         'merchant_key'          => env('AXISPG_MERCHANT_KEY'),

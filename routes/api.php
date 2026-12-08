@@ -456,6 +456,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/checkout/apply-coins', [CheckoutController::class, 'applyCoins']);
     Route::post('/checkout/place-order', [CheckoutController::class, 'placeOrder']);
     Route::post('/retry-order/{orderReference}', [CheckoutController::class, 'repayOrder']);
+    Route::get('/payments/{orderReference}/axispg/status', [\App\Http\Controllers\API\AxisPgPaymentController::class, 'status'])->middleware('throttle:10,1');
+    Route::post('/payments/razorpay/verify', [\App\Http\Controllers\API\RazorpayPaymentController::class, 'verify'])->middleware('throttle:20,1');
+    Route::get('/payments/{orderReference}/razorpay/status', [\App\Http\Controllers\API\RazorpayPaymentController::class, 'status'])->middleware('throttle:20,1');
     Route::get('/order/history', [OrderController::class, 'history']);
     Route::get('/order/{id}', [OrderController::class, 'show']);
     Route::post('/checkout/apply-coupon', [CheckoutController::class, 'applyCoupon']);
