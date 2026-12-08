@@ -22,7 +22,7 @@ class CheckoutController extends Controller
 
     public function __construct(CheckoutService $checkoutService)
     {
-        $this->checkoutService = $checkoutService;
+         $this->checkoutService = $checkoutService;
     }
 
     /**
