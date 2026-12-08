@@ -1977,7 +1977,7 @@ class GenealogyController extends Controller
     //     ]);
     // }
 
-    public function tcBankDashboard(Request $request)
+     public function tcBankDashboard(Request $request)
 {
     $user = Auth::user();
 
@@ -2004,6 +2004,7 @@ class GenealogyController extends Controller
             return ($resp['code'] ?? null) === ResultCode::OK->value
                 ? ($resp['data']['plan'] ?? [])
                 : [];
+
         } catch (\Throwable $e) {
             return [];
         }
@@ -2011,16 +2012,18 @@ class GenealogyController extends Controller
 
     $zoneTcCvPrice = (float) ($planResp['base_product_cv'] ?? 600);
 
-    // 3. Fetch binary tree once for accounts and placements
+    // 3. Fetch binary tree once
+    // Reuse for extra TCs and available placements
     $treeRows = [];
 
     try {
         $treeResp = $this->ignite->binaryTree($mainBaId, 5);
 
-        if (($treeResp['code'] ?? null) === ResultCode::OK->value) {
-            $treeRows = $treeResp['data']['rows'] ?? [];
-        }
+        // Same rows extraction as myAccounts()
+        $treeRows = $treeResp['data']['rows'] ?? [];
+
     } catch (\Throwable $e) {
+
         \Illuminate\Support\Facades\Log::warning(
             'TC Bank: Binary tree fetch failed',
             [
@@ -2030,9 +2033,10 @@ class GenealogyController extends Controller
         );
     }
 
-    // 4. Base account + all existing TCs
+    // 4. Base account + all existing tracking centres
     $accounts  = [];
     $tcMembers = [];
+    $seen      = [];
 
     $baseNameMap = $this->resolveBaseOwnerNames(
         [$baseId],
@@ -2041,17 +2045,22 @@ class GenealogyController extends Controller
 
     $baseFullName = $baseNameMap[$baseId] ?? 'Unknown Member';
 
-    // 4.1. Fetch base TCs: 001, 002, 003
+    // 4.1. Base TCs: 001, 002, 003
     foreach (['-001', '-002', '-003'] as $suffix) {
+
         $tcBaId = $baseId . $suffix;
 
-        $tcMembers[$tcBaId] = $tcBaId === $mainBaId
-            ? $member
-            : $this->fetchMemberDetails($tcBaId);
+        $tcAcc = $this->fetchMemberDetails($tcBaId) ?? [];
+
+        $tcMembers[$tcBaId] = $tcAcc;
+
+        $seen[$tcBaId] = true;
     }
 
-    // 4.2. Discover extra TCs from binary tree
+    // 4.2. Extra TCs from binary tree
+    // Same discovery logic as myAccounts()
     if ($myMemberId) {
+
         foreach ($treeRows as $row) {
 
             if ((int) ($row['level'] ?? 0) === 0) {
@@ -2067,70 +2076,98 @@ class GenealogyController extends Controller
 
             $tcBaId = $row['ba_id'] ?? null;
 
-            if (!$tcBaId) {
-                continue;
-            }
-
             // Only logged-in distributor's own TCs
-            if (!preg_match(
-                '/^' . preg_quote($baseId, '/') . '-(\d{3,})$/',
-                $tcBaId,
-                $matches
-            )) {
+            if (
+                !$tcBaId ||
+                !str_starts_with($tcBaId, $baseId . '-')
+            ) {
                 continue;
             }
 
-            $sequence = (int) $matches[1];
-
-            if ($sequence < 4 || isset($tcMembers[$tcBaId])) {
+            // Prevent duplicates
+            if (isset($seen[$tcBaId])) {
                 continue;
             }
 
-            $tcAcc = $this->fetchMemberDetails($tcBaId);
+            try {
 
-            if (empty($tcAcc['member_id'])) {
-                continue;
+                $tcAcc = $this->fetchMemberDetails($tcBaId) ?? [];
+
+            } catch (\Throwable $e) {
+
+                $tcAcc = [];
+
+                \Illuminate\Support\Facades\Log::warning(
+                    'TC Bank: Extra TC details fetch failed',
+                    [
+                        'ba_id' => $tcBaId,
+                        'error' => $e->getMessage(),
+                    ]
+                );
             }
 
+            // IMPORTANT FIX:
+            // Use member_id from binary tree, just like myAccounts()
+            $tcAcc['member_id'] = $row['member_id']
+                ?? ($tcAcc['member_id'] ?? null);
+
+            // Use binary tree information as fallback
+            $tcAcc['rank_no'] = $tcAcc['rank_no']
+                ?? ($row['rank_no'] ?? 0);
+
+            $tcAcc['membership_status'] = $tcAcc['membership_status']
+                ?? ($row['membership_status'] ?? 'inactive');
+
+            $tcAcc['qualified_at'] = $tcAcc['qualified_at']
+                ?? ($row['qualified_at'] ?? null);
+
+            // Do not skip TCs already discovered in the binary tree
             $tcMembers[$tcBaId] = $tcAcc;
+
+            $seen[$tcBaId] = true;
+        }
+
+        // 4.3. Fallback: Check TC-004 to TC-010
+        // Same fallback logic as myAccounts()
+        for ($i = 4; $i <= 10; $i++) {
+
+            $tcBaId = sprintf('%s-%03d', $baseId, $i);
+
+            if (isset($seen[$tcBaId])) {
+                continue;
+            }
+
+            try {
+
+                $tcAcc = $this->fetchMemberDetails($tcBaId);
+
+                if (
+                    empty($tcAcc) ||
+                    !isset($tcAcc['member_id'])
+                ) {
+                    continue;
+                }
+
+                $tcMembers[$tcBaId] = $tcAcc;
+
+                $seen[$tcBaId] = true;
+
+            } catch (\Throwable $e) {
+
+                \Illuminate\Support\Facades\Log::warning(
+                    'TC Bank: Extra TC fallback failed',
+                    [
+                        'ba_id' => $tcBaId,
+                        'error' => $e->getMessage(),
+                    ]
+                );
+
+                continue;
+            }
         }
     }
 
-    // 4.3. Fallback: Check extra TCs directly from Ignite
-    // Same fallback range as myAccounts(): 004 to 010
-    for ($i = 4; $i <= 10; $i++) {
-
-        $tcBaId = sprintf('%s-%03d', $baseId, $i);
-
-        // Prevent duplicate API calls
-        if (isset($tcMembers[$tcBaId])) {
-            continue;
-        }
-
-        try {
-            $tcAcc = $this->fetchMemberDetails($tcBaId);
-
-            // Only include existing extra TCs
-            if (empty($tcAcc) || empty($tcAcc['member_id'])) {
-                continue;
-            }
-
-            $tcMembers[$tcBaId] = $tcAcc;
-
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning(
-                'TC Bank: Extra TC fetch failed',
-                [
-                    'ba_id' => $tcBaId,
-                    'error' => $e->getMessage(),
-                ]
-            );
-
-            continue;
-        }
-    }
-
-    // 4.4. Prepare all TCs
+    // 4.4. Prepare all tracking centres
     $baseTcs = [];
 
     foreach ($tcMembers as $tcBaId => $tcAcc) {
@@ -2141,42 +2178,70 @@ class GenealogyController extends Controller
         );
 
         $baseTcs[] = [
-            'tc_label'  => sprintf('TC-%03d', $sequence),
-            'ba_id'     => $tcBaId,
+            'tc_label' => sprintf('TC-%03d', $sequence),
+
+            'ba_id' => $tcBaId,
+
             'member_id' => $tcAcc['member_id'] ?? null,
-            'rank_no'   => $tcAcc['rank_no'] ?? 0,
-            'status'    => ucfirst(
+
+            'rank_no' => $tcAcc['rank_no'] ?? 0,
+
+            'status' => ucfirst(
                 $tcAcc['membership_status'] ?? 'Inactive'
             ),
+
             'qualified' => !empty($tcAcc['qualified_at']),
+
             'full_name' => $baseFullName,
         ];
     }
 
-    // 4.5. Sort TCs numerically: 001, 002, 003, 004...
+    // 4.5. Sort TCs numerically
     usort($baseTcs, function ($a, $b) {
+
         return (int) substr($a['tc_label'], 3)
-            <=> (int) substr($b['tc_label'], 3);
+            <=>
+            (int) substr($b['tc_label'], 3);
     });
 
+    // 4.6. Base account details
     $baseAccount = $tcMembers[$baseId . '-001'] ?? $member;
 
-    // 4.6. Prepare account response
     $accounts[] = [
-        'account_id'    => $baseId,
-        'full_name'     => $baseFullName,
+        'account_id' => $baseId,
+
+        'full_name' => $baseFullName,
+
         'display_label' => $baseFullName
             ? "{$baseId} — {$baseFullName}"
             : $baseId,
-        'rank_no'       => $baseAccount['rank_no'] ?? 0,
-        'status'        => ucfirst(
+
+        'rank_no' => $baseAccount['rank_no'] ?? 0,
+
+        'status' => ucfirst(
             $baseAccount['membership_status'] ?? 'Inactive'
         ),
-        'qualified'     => !empty($baseAccount['qualified_at']),
-        'type'          => 'base',
-        'tc_count'      => count($baseTcs),
-        'tcs'           => $baseTcs,
+
+        'qualified' => !empty($baseAccount['qualified_at']),
+
+        'type' => 'base',
+
+        'tc_count' => count($baseTcs),
+
+        'tcs' => $baseTcs,
     ];
+
+    // Debug log for TC verification
+    \Illuminate\Support\Facades\Log::info(
+        '[IGNITE][TC_BANK][MY_ACCOUNTS]',
+        [
+            'base_id' => $baseId,
+            'main_ba_id' => $mainBaId,
+            'member_id' => $myMemberId,
+            'total_tcs' => count($baseTcs),
+            'tc_ids' => array_column($baseTcs, 'ba_id'),
+        ]
+    );
 
     // 5. Available placements -> grouped by base ID
     $groups = [];
@@ -2207,10 +2272,13 @@ class GenealogyController extends Controller
 
             // Example: AIA1675197-004
             if (preg_match('/^(.*)-(\d{3,})$/', $nodeBaId, $m)) {
+
                 $base    = $m[1];
                 $suffix  = $m[2];
                 $tcLabel = 'TC-' . $suffix;
+
             } else {
+
                 $base    = $nodeBaId;
                 $suffix  = null;
                 $tcLabel = $nodeBaId;
@@ -2223,12 +2291,18 @@ class GenealogyController extends Controller
             ];
 
             $groups[$base]['slots'][] = [
-                'ba_id'           => $nodeBaId,
-                'member_id'       => $row['member_id'] ?? null,
-                'tc_suffix'       => $suffix,
-                'tc_label'        => $tcLabel,
-                'display_label'   => $tcLabel,
-                'left_available'  => $isLeftFree,
+                'ba_id' => $nodeBaId,
+
+                'member_id' => $row['member_id'] ?? null,
+
+                'tc_suffix' => $suffix,
+
+                'tc_label' => $tcLabel,
+
+                'display_label' => $tcLabel,
+
+                'left_available' => $isLeftFree,
+
                 'right_available' => $isRightFree,
             ];
         }
@@ -2243,7 +2317,7 @@ class GenealogyController extends Controller
             )
             : [];
 
-        // Enrich each group and its slots
+        // Enrich each group with owner name
         foreach ($groups as $baseKey => &$group) {
 
             $ownerName = $placementNameMap[$baseKey]
@@ -2259,6 +2333,7 @@ class GenealogyController extends Controller
                 ? "{$baseKey} — {$ownerName}"
                 : $baseKey;
 
+            // Enrich each slot with owner name
             foreach ($group['slots'] as &$slot) {
 
                 $slot['full_name'] = $ownerName;
@@ -2273,7 +2348,7 @@ class GenealogyController extends Controller
 
         unset($group);
 
-        // Sort slots by TC suffix
+        // Sort slots inside each group
         foreach ($groups as &$g) {
 
             usort(
@@ -2357,7 +2432,7 @@ class GenealogyController extends Controller
     }
 
     // 7. Qualification status
-    // Qualification count only for the 3 base TCs
+    // Only base TCs: 001, 002, 003
     $qualifiedCount = collect($baseTcs)
         ->whereIn('ba_id', [
             $baseId . '-001',
@@ -2372,16 +2447,21 @@ class GenealogyController extends Controller
     // 8. Final response
     return response()->json([
         'success' => true,
+
         'data' => [
             'balances' => [
                 'available_balance' => $tcBankAvailable,
-                'qualified_status'  => $qualifiedStatus,
-                'zone_tc_cv_price'  => $zoneTcCvPrice,
+
+                'qualified_status' => $qualifiedStatus,
+
+                'zone_tc_cv_price' => $zoneTcCvPrice,
             ],
 
-            'my_accounts'           => $accounts,
+            'my_accounts' => $accounts,
+
             'available_slot_groups' => $groups,
-            'tc_transactions'       => $transactions,
+
+            'tc_transactions' => $transactions,
         ],
     ]);
 }
