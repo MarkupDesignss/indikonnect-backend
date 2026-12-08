@@ -36,10 +36,13 @@ class FinanceCommissionExportController extends Controller
     public function download(Request $request)
     {
         $request->validate([
+            'ba_id' => 'nullable|string|max:100',
             'week'      => 'nullable|integer|min:0|max:53',
             'year'      => 'nullable|integer|min:2020|max:2100',
             'from_date' => 'nullable|date_format:Y-m-d|required_with:to_date',
             'to_date'   => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
+            'page' => 'nullable|integer|min:1|max:1000000',
+            'per_page' => 'nullable|integer|min:1|max:100',
         ]);
 
         $hasWeek  = $request->filled('week') && $request->filled('year');
@@ -157,14 +160,20 @@ class FinanceCommissionExportController extends Controller
             ], 500);
         }
 
-        $distributors = User::query()
+        $query = User::query()
             ->with(['distributorProfile'])
             ->where('account_type', 'distributor')
             ->whereNotNull('distributor_id')
             ->where('distributor_id', '!=', '')
             ->select('id', 'full_name', 'email', 'distributor_id', 'complete_pan_card')
-            ->orderBy('id')
-            ->get();
+            ->orderBy('id');
+
+        if ($request->filled('ba_id')) {
+            $query->where('distributor_id', $request->input('ba_id'));
+        }
+
+        $page = $query->paginate((int) ($request->input('per_page') ?? 25), ['*'], 'page', (int) ($request->input('page') ?? 1));
+        $distributors = $page->getCollection();
 
         // Fetch live Ignite transactions in parallel, before calculating the report.
         $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $unionStart, $unionEnd);
@@ -364,7 +373,9 @@ class FinanceCommissionExportController extends Controller
                 'start' => $unionStart->format('Y-m-d H:i:s'),
                 'end'   => $unionEnd->format('Y-m-d H:i:s'),
             ],
+            'pagination' => $this->reportPagination($page),
             'summary' => [
+                'scope' => 'page',
                 'total_distributors' => $distributors->count(),
                 'total_eligible'     => count($rows),
                 'failed_count'       => count($failed),
@@ -393,6 +404,8 @@ class FinanceCommissionExportController extends Controller
             'week'      => 'nullable|integer|min:1|max:53',
             'from_date' => 'nullable|date_format:Y-m-d|required_with:to_date',
             'to_date'   => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
+            'page' => 'nullable|integer|min:1|max:1000000',
+            'per_page' => 'nullable|integer|min:1|max:100',
         ]);
 
         $hasWeek  = $request->filled('week') && $request->filled('year');
@@ -521,8 +534,9 @@ class FinanceCommissionExportController extends Controller
 
         if ($baId) $query->where('distributor_id', $baId);
 
-        $distributors = $query->get();
-        if ($distributors->isEmpty()) {
+        $page = $query->paginate((int) ($request->input('per_page') ?? 25), ['*'], 'page', (int) ($request->input('page') ?? 1));
+        $distributors = $page->getCollection();
+        if ($page->total() === 0) {
             return response()->json(['success' => false, 'message' => 'No distributors found'], 404);
         }
 
@@ -590,7 +604,7 @@ class FinanceCommissionExportController extends Controller
             $txCount = 0; $distributorsInWeek = [];
 
             foreach ($perDistributor as $distBaId => $entry) {
-                $b = $entry['buckets'][$weekNo] ?? null;
+                $b = $entry['buckets'][$this->windowKey($win)] ?? null;
                 if (!$b) continue;
 
                 $cash   = (float) ($b['cash_bal']   ?? 0);
@@ -637,9 +651,7 @@ class FinanceCommissionExportController extends Controller
                 ];
             }
 
-            if ($txCount === 0 && empty($win['is_current'])) {
-                continue;
-            }
+            // Keep zero-transaction weeks so the frontend can merge every page consistently.
 
             $weekRows[] = [
                 'week_no'    => $weekNo,
@@ -683,7 +695,9 @@ class FinanceCommissionExportController extends Controller
                 'to_date'   => $hasRange ? $request->to_date   : null,
                 'ba_id'     => $baId,
             ],
+            'pagination' => $this->reportPagination($page),
             'summary' => [
+                'scope' => 'page',
                 'total_distributors' => $distributors->count(),
                 'weeks_returned'     => count($weekRows),
                 'failed_count'       => count($failed),
@@ -868,6 +882,11 @@ class FinanceCommissionExportController extends Controller
             ],
         ]);
 
+        Log::info('Commission live Ignite fetch started', [
+            'distributors' => count($baIds),
+            'concurrency' => $concurrency,
+        ]);
+
         $histories = [];
         $failed = [];
         $calls = 0;
@@ -967,6 +986,24 @@ class FinanceCommissionExportController extends Controller
         return ['histories' => $histories, 'failed' => $failed];
     }
 
+    private function reportPagination(\Illuminate\Contracts\Pagination\LengthAwarePaginator $page): array
+    {
+        return [
+            'current_page' => $page->currentPage(),
+            'per_page' => $page->perPage(),
+            'total_distributors' => $page->total(),
+            'last_page' => $page->lastPage(),
+            'has_more' => $page->hasMorePages(),
+            'next_page' => $page->hasMorePages() ? $page->currentPage() + 1 : null,
+            'summary_scope' => 'page',
+        ];
+    }
+
+    private function windowKey(array $win): string
+    {
+        return $win['start']->format('Y-m-d H:i:s') . '|' . $win['end']->format('Y-m-d H:i:s');
+    }
+
     private function incompleteLiveReport(array $failed): \Illuminate\Http\JsonResponse
     {
         return response()->json([
@@ -1027,7 +1064,7 @@ class FinanceCommissionExportController extends Controller
             $matchedWeek = null;
             foreach ($weekWindows as $win) {
                 if ($dt->gte($win['start']) && $dt->lte($win['end'])) {
-                    $matchedWeek = $win['week_no'];
+                    $matchedWeek = $this->windowKey($win);
                     break;
                 }
             }
