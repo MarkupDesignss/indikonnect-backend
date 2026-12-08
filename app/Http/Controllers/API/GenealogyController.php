@@ -1977,7 +1977,7 @@ class GenealogyController extends Controller
     //     ]);
     // }
 
-     public function tcBankDashboard(Request $request)
+      public function tcBankDashboard(Request $request)
 {
     $user = Auth::user();
 
@@ -1989,16 +1989,22 @@ class GenealogyController extends Controller
     }
 
     $mainBaId = $this->normalizeMainBaId($user->distributor_id);
-    $baseId   = preg_replace('/-(001|002|003)$/', '', $mainBaId);
+    $baseId = preg_replace('/-(001|002|003)$/', '', $mainBaId);
 
-    // 1. Member details
+    // =====================================================
+    // 1. MEMBER DETAILS AND TC BANK BALANCE
+    // =====================================================
+
     $member = $this->fetchMemberDetails($mainBaId) ?? [];
 
     $tcBankAvailable = (int) (
         $member['tc_bank_available'] ?? 0
     );
 
-    // 2. Plan ranks -> zone TC CV price
+    // =====================================================
+    // 2. PLAN RANKS AND EXTRA TC CV PRICE
+    // =====================================================
+
     $planResp = Cache::remember(
         'ignite_plan_ranks',
         3600,
@@ -2021,17 +2027,15 @@ class GenealogyController extends Controller
     );
 
     // =====================================================
-    // 3. FETCH ALL TCs FROM EXISTING myAccounts() FUNCTION
+    // 3. FETCH ALL TCs FROM EXISTING myAccounts()
     // =====================================================
 
     $accounts = [];
-    $allTcs   = [];
+    $allTcs = [];
 
     try {
 
-        // Reuse existing working API logic
         $myAccountsResponse = $this->myAccounts($request);
-
         $myAccountsData = $myAccountsResponse->getData(true);
 
         if (
@@ -2045,7 +2049,7 @@ class GenealogyController extends Controller
             );
         }
 
-        // Use complete TC list without additional filtering
+        // Include all base and extra TCs
         $allTcs = $myAccountsData['accounts'];
 
         \Illuminate\Support\Facades\Log::info(
@@ -2054,10 +2058,7 @@ class GenealogyController extends Controller
                 'user_id' => $user->id,
                 'base_id' => $baseId,
                 'total'   => count($allTcs),
-                'tc_ids'  => array_column(
-                    $allTcs,
-                    'account_id'
-                ),
+                'tc_ids'  => array_column($allTcs, 'account_id'),
             ]
         );
 
@@ -2077,7 +2078,10 @@ class GenealogyController extends Controller
         ], 502);
     }
 
-    // 4. Resolve base owner name
+    // =====================================================
+    // 4. RESOLVE BASE ACCOUNT OWNER NAME
+    // =====================================================
+
     $baseNameMap = $this->resolveBaseOwnerNames(
         [$baseId],
         $mainBaId
@@ -2086,11 +2090,11 @@ class GenealogyController extends Controller
     $baseFullName = $baseNameMap[$baseId]
         ?? 'Unknown Member';
 
-    $baseTcs     = [];
+    $baseTcs = [];
     $baseAccount = $member;
 
     // =====================================================
-    // 5. PREPARE ALL TCs FOR DASHBOARD
+    // 5. PREPARE ALL BASE + EXTRA TRACKING CENTRES
     // =====================================================
 
     foreach ($allTcs as $tc) {
@@ -2099,7 +2103,7 @@ class GenealogyController extends Controller
 
         try {
 
-            // Avoid fetching main account details again
+            // Reuse main account details
             $tcAcc = $tcBaId === $mainBaId
                 ? $member
                 : $this->fetchMemberDetails($tcBaId);
@@ -2121,7 +2125,7 @@ class GenealogyController extends Controller
             );
         }
 
-        // Membership status
+        // Membership status from Ignite
         $status = $tcAcc['membership_status']
             ?? $tc['status']
             ?? 'Inactive';
@@ -2131,17 +2135,15 @@ class GenealogyController extends Controller
             $status = 'active';
         }
 
-        // Store main account details
+        // Main account details
         if ($tcBaId === $baseId . '-001') {
-
             $baseAccount = array_replace(
                 $member,
                 $tcAcc
             );
         }
 
-        // IMPORTANT:
-        // Never skip a TC returned by myAccounts()
+        // Include every TC returned by myAccounts()
         $baseTcs[] = [
             'tc_label' => $tc['label'],
 
@@ -2154,23 +2156,23 @@ class GenealogyController extends Controller
 
             'status' => ucfirst(strtolower($status)),
 
-            'qualified' => !empty(
-                $tcAcc['qualified_at']
-            ),
+            // Qualification based on Ignite qualified_at
+            'qualified' => !empty($tcAcc['qualified_at']),
 
             'full_name' => $baseFullName,
         ];
     }
 
-    // Sort all TCs numerically
+    // Sort TCs numerically: 001, 002, 003, 004...
     usort($baseTcs, function ($a, $b) {
-
         return (int) substr($a['tc_label'], 3)
-            <=>
-            (int) substr($b['tc_label'], 3);
+            <=> (int) substr($b['tc_label'], 3);
     });
 
-    // 6. Prepare grouped account response
+    // =====================================================
+    // 6. PREPARE GROUPED MY ACCOUNTS RESPONSE
+    // =====================================================
+
     $accounts[] = [
         'account_id' => $baseId,
 
@@ -2183,8 +2185,7 @@ class GenealogyController extends Controller
         'rank_no' => $baseAccount['rank_no'] ?? 0,
 
         'status' => ucfirst(
-            $baseAccount['membership_status']
-                ?? 'Inactive'
+            $baseAccount['membership_status'] ?? 'Inactive'
         ),
 
         'qualified' => !empty(
@@ -2193,14 +2194,11 @@ class GenealogyController extends Controller
 
         'type' => 'base',
 
-        // Dynamic count of all TCs
         'tc_count' => count($baseTcs),
 
-        // Base + extra TCs
         'tcs' => $baseTcs,
     ];
 
-    // Log final TC count
     \Illuminate\Support\Facades\Log::info(
         '[IGNITE][TC_BANK][SHARED_ACCOUNTS]',
         [
@@ -2268,28 +2266,27 @@ class GenealogyController extends Controller
                 )
             ) {
 
-                $base    = $m[1];
-                $suffix  = $m[2];
+                $base = $m[1];
+                $suffix = $m[2];
                 $tcLabel = 'TC-' . $suffix;
 
             } else {
 
-                $base    = $nodeBaId;
-                $suffix  = null;
+                $base = $nodeBaId;
+                $suffix = null;
                 $tcLabel = $nodeBaId;
             }
 
             $groups[$base] ??= [
                 'base_id' => $base,
-                'label'   => $base,
-                'slots'   => [],
+                'label' => $base,
+                'slots' => [],
             ];
 
             $groups[$base]['slots'][] = [
                 'ba_id' => $nodeBaId,
 
-                'member_id' => $row['member_id']
-                    ?? null,
+                'member_id' => $row['member_id'] ?? null,
 
                 'tc_suffix' => $suffix,
 
@@ -2303,7 +2300,7 @@ class GenealogyController extends Controller
             ];
         }
 
-        // Resolve names for all placement groups
+        // Resolve owner names
         $allBaseIds = array_keys($groups);
 
         $placementNameMap = !empty($allBaseIds)
@@ -2313,7 +2310,7 @@ class GenealogyController extends Controller
             )
             : [];
 
-        // Enrich groups and slots with owner names
+        // Enrich groups and slots
         foreach ($groups as $baseKey => &$group) {
 
             $ownerName = $placementNameMap[$baseKey]
@@ -2343,7 +2340,7 @@ class GenealogyController extends Controller
 
         unset($group);
 
-        // Sort tracking centres inside each group
+        // Sort tracking centres inside groups
         foreach ($groups as &$g) {
 
             usort(
@@ -2372,7 +2369,7 @@ class GenealogyController extends Controller
             '[IGNITE][TC_BANK][PLACEMENTS_FAILED]',
             [
                 'base_id' => $baseId,
-                'error'   => $e->getMessage(),
+                'error' => $e->getMessage(),
             ]
         );
     }
@@ -2410,18 +2407,15 @@ class GenealogyController extends Controller
                     $tx['tx_type'] ?? 'Other'
                 ),
 
-                'description' => $tx['description']
-                    ?? '-',
+                'description' => $tx['description'] ?? '-',
 
                 'tc_bank_change' => (int) (
                     $tx['amount'] ?? 0
                 ),
 
-                'order_id' => $tx['order_no']
-                    ?? '-',
+                'order_id' => $tx['order_no'] ?? '-',
 
-                'related_member' => $tx['rel_ba_id']
-                    ?? '-',
+                'related_member' => $tx['rel_ba_id'] ?? '-',
             ];
         }
 
@@ -2431,25 +2425,60 @@ class GenealogyController extends Controller
             '[IGNITE][TC_BANK][TRANSACTIONS_FAILED]',
             [
                 'base_id' => $baseId,
-                'error'   => $e->getMessage(),
+                'error' => $e->getMessage(),
             ]
         );
     }
 
     // =====================================================
-    // 9. QUALIFICATION STATUS - ONLY 3 BASE TCs
+    // 9. QUALIFICATION STATUS - BASE AND EXTRA TCs
     // =====================================================
 
-    $qualifiedCount = collect($baseTcs)
-        ->whereIn('ba_id', [
-            $baseId . '-001',
-            $baseId . '-002',
-            $baseId . '-003',
-        ])
-        ->where('qualified', true)
+    $tcCollection = collect($baseTcs);
+
+    // 9.1. Overall qualification (base + extra TCs)
+    $totalTcs = $tcCollection->count();
+
+    $qualifiedCount = $tcCollection
+        ->whereStrict('qualified', true)
         ->count();
 
-    $qualifiedStatus = "{$qualifiedCount} / 3";
+    $qualifiedStatus = "{$qualifiedCount} / {$totalTcs}";
+
+    // 9.2. Base TC qualification (001, 002, 003)
+    $baseTcCollection = $tcCollection->whereIn('ba_id', [
+        $baseId . '-001',
+        $baseId . '-002',
+        $baseId . '-003',
+    ]);
+
+    $baseQualifiedCount = $baseTcCollection
+        ->whereStrict('qualified', true)
+        ->count();
+
+    $baseQualifiedStatus = "{$baseQualifiedCount} / 3";
+
+    // 9.3. Qualification log
+    \Illuminate\Support\Facades\Log::info(
+        '[IGNITE][TC_BANK][QUALIFICATION_STATUS]',
+        [
+            'base_id' => $baseId,
+
+            'total_tcs' => $totalTcs,
+
+            'qualified_tcs' => $qualifiedCount,
+
+            'base_qualified_tcs' => $baseQualifiedCount,
+
+            'qualified_status' => $qualifiedStatus,
+
+            'base_qualified_status' => $baseQualifiedStatus,
+
+            'tc_bank_available' => $tcBankAvailable,
+
+            'zone_tc_cv_price' => $zoneTcCvPrice,
+        ]
+    );
 
     // =====================================================
     // 10. FINAL RESPONSE
@@ -2462,8 +2491,13 @@ class GenealogyController extends Controller
             'balances' => [
                 'available_balance' => $tcBankAvailable,
 
+                // Overall TC qualification
                 'qualified_status' => $qualifiedStatus,
 
+                // Original base TC qualification
+                'base_qualified_status' => $baseQualifiedStatus,
+
+                // Extra TC CV price from Ignite plan
                 'zone_tc_cv_price' => $zoneTcCvPrice,
             ],
 
