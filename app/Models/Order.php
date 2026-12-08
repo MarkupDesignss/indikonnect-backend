@@ -32,6 +32,7 @@ class Order extends Model
         'ignite_extra_tcs' => 'array',
 
         // ── Timestamps ───────────────────────────────────────────
+        'reservation_expires_at' => 'datetime',
         'confirmed_at'           => 'datetime',
         'shipped_at'             => 'datetime',
         'delivered_at'           => 'datetime',

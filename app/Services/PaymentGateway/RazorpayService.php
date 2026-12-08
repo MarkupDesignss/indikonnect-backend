@@ -36,6 +36,7 @@ class RazorpayService
 
             return [
                 'id' => $razorpayOrder['id'],
+                'receipt' => $razorpayOrder['receipt'],
                 'amount' => $razorpayOrder['amount'],
                 'currency' => $razorpayOrder['currency'],
                 'status' => $razorpayOrder['status'],
@@ -399,23 +400,82 @@ class RazorpayService
     /**
      * Verify webhook signature
      */
-    public function verifyWebhook(array $payload, ?string $signature): bool
+    public function verifyWebhook(string $rawBody, ?string $signature): bool
     {
-        if (!$signature) {
-            return false;
-        }
+        $secret = (string) config('services.razorpay.webhook_secret');
+        return $secret !== '' && $signature !== null && $rawBody !== ''
+            && hash_equals(hash_hmac('sha256', $rawBody, $secret), $signature);
+    }
 
-        try {
-            $this->api->utility->verifyWebhookSignature(
-                json_encode($payload),
-                $signature,
-                config('services.razorpay.webhook_secret')
-            );
-            return true;
-        } catch (\Exception $e) {
-            Log::error('Webhook signature verification failed: ' . $e->getMessage());
-            return false;
+    public function verifyCheckoutSignature(string $orderId, string $paymentId, string $signature): bool
+    {
+        $secret = (string) config('services.razorpay.key_secret');
+        return $secret !== '' && hash_equals(hash_hmac('sha256', $orderId . '|' . $paymentId, $secret), $signature);
+    }
+
+    // Read-only requests only: never blindly retry a payment-creating POST.
+    private function read(string $path, array $query = []): array
+    {
+        $key = (string) config('services.razorpay.key_id');
+        $secret = (string) config('services.razorpay.key_secret');
+        if ($key === '' || $secret === '') {
+            throw new \RuntimeException('Razorpay credentials are missing.');
         }
+        $data = \Illuminate\Support\Facades\Http::withBasicAuth($key, $secret)
+            ->acceptJson()->connectTimeout(5)->timeout(15)
+            ->get('https://api.razorpay.com/v1/' . $path, $query)->throw()->json();
+        if (!is_array($data)) {
+            throw new \RuntimeException('Invalid Razorpay response.');
+        }
+        return $data;
+    }
+
+    public function fetchGatewayOrder(string $id): array
+    {
+        if (!preg_match('/^order_[A-Za-z0-9]+$/D', $id)) {
+            throw new \InvalidArgumentException('Invalid gateway order ID.');
+        }
+        return $this->read('orders/' . $id);
+    }
+
+    public function fetchGatewayPayment(string $id): array
+    {
+        if (!preg_match('/^pay_[A-Za-z0-9]+$/D', $id)) {
+            throw new \InvalidArgumentException('Invalid gateway payment ID.');
+        }
+        return $this->read('payments/' . $id);
+    }
+
+    public function fetchOrderPayments(string $id): array
+    {
+        if (!preg_match('/^order_[A-Za-z0-9]+$/D', $id)) {
+            throw new \InvalidArgumentException('Invalid gateway order ID.');
+        }
+        $result = $this->read('orders/' . $id . '/payments');
+        if (!isset($result['items']) || !is_array($result['items'])) {
+            throw new \RuntimeException('Invalid payment collection.');
+        }
+        return $result['items'];
+    }
+
+    public function findOrdersByReceipt(string $receipt): array
+    {
+        $found = [];
+        for ($skip = 0; $skip < 1000; $skip += 100) {
+            $page = $this->read('orders', ['receipt' => $receipt, 'count' => 100, 'skip' => $skip]);
+            if (!isset($page['items']) || !is_array($page['items'])) {
+                throw new \RuntimeException('Invalid order collection.');
+            }
+            foreach ($page['items'] as $item) {
+                if (($item['receipt'] ?? null) === $receipt) {
+                    $found[] = $item;
+                }
+            }
+            if (count($page['items']) < 100) {
+                return $found;
+            }
+        }
+        throw new \RuntimeException('Too many gateway orders; manual reconciliation required.');
     }
 
     public function createOrderForGroup(

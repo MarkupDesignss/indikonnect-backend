@@ -135,6 +135,7 @@ class InventoryReservationService
                 'order_id',
                 $orderId
             )
+                ->whereIn('status', ['held', 'consumed'])
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
@@ -145,6 +146,16 @@ class InventoryReservationService
                     'order_id' => $orderId,
                 ]);
 
+                return false;
+            }
+
+            $expected = OrderLine::where('order_id', $orderId)->get()
+                ->groupBy(fn ($line) => $line->product_id . '|' . $line->item_reference_id)
+                ->map(fn ($lines) => (int) $lines->sum('quantity'))->sortKeys()->all();
+            $actual = $reservations
+                ->groupBy(fn ($res) => $res->product_id . '|' . $res->item_reference_id)
+                ->map(fn ($rows) => (int) $rows->sum('quantity'))->sortKeys()->all();
+            if ($expected !== $actual) {
                 return false;
             }
 

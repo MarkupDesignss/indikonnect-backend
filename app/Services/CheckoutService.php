@@ -6498,7 +6498,9 @@ class CheckoutService
                 $reservation = $reservationService->reserve(
                     $order->id,
                     $reservationItems,
-                    1
+                    ($data['payment_gateway'] ?? null) === 'razorpay'
+                        ? (int) config('services.razorpay.reservation_minutes', 15)
+                        : 1
                 );
 
                 $order->update([
@@ -6531,6 +6533,8 @@ class CheckoutService
                     );
 
                     $razorpayOrder = $razorpayService->createOrder($order);
+                    app(\App\Services\PaymentGateway\RazorpayPaymentLifecycle::class)
+                        ->registerCreatedOrder($order, $razorpayOrder);
 
                     $gatewayPayload = [
                         'razorpay_order_id' => $razorpayOrder['id'],
@@ -8378,7 +8382,11 @@ class CheckoutService
                     }
 
                     // Only pending orders should be confirmed
-                    if ($order->status !== 'pending') {
+                    if ($order->status !== 'pending' && !(
+                        ($gatewayData['gateway'] ?? null) === 'razorpay'
+                        && ($gatewayData['verified_capture'] ?? false) === true
+                        && in_array($order->status, ['payment_failed', 'failed'], true)
+                    )) {
                         throw new \RuntimeException(
                             "Order {$order->order_reference} cannot be confirmed "
                             . "with status {$order->status}"
@@ -8873,6 +8881,8 @@ class CheckoutService
                     if (
                         $confirmedOrder->user?->account_type
                         === 'distributor'
+                        && !(($gatewayData['gateway'] ?? null) === 'razorpay'
+                            && ($gatewayData['verified_capture'] ?? false) === true)
                     ) {
 
                         $this->proformaInvoiceService

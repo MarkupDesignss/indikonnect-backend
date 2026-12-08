@@ -37,3 +37,4 @@ Schedule::command('reservations:release-expired')
     ->everyFiveMinutes()
     ->withoutOverlapping(1)
     ->runInBackground();
+Schedule::command('razorpay:reconcile --limit=100')->everyFiveMinutes()->withoutOverlapping(15);
