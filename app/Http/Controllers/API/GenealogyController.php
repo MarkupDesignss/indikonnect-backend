@@ -1782,200 +1782,609 @@ class GenealogyController extends Controller
     //     ]);
     // }
 
-    public function tcBankDashboard(Request $request)
-    {
-        $user = Auth::user();
+    // public function tcBankDashboard(Request $request)
+    // {
+    //     $user = Auth::user();
 
-        if (!$user->distributor_id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'You are not registered on Ignite yet.',
-            ], 422);
+    //     if (!$user->distributor_id) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'You are not registered on Ignite yet.',
+    //         ], 422);
+    //     }
+
+    //     $mainBaId = $this->normalizeMainBaId($user->distributor_id);
+    //     $baseId   = preg_replace('/-(001|002|003)$/', '', $mainBaId);
+
+    //     // 1. Member details
+    //     $member          = $this->fetchMemberDetails($mainBaId);
+    //     $tcBankAvailable = (int) ($member['tc_bank_available'] ?? 0);
+
+    //     // 2. Plan ranks -> zone TC CV price
+    //     $planResp = Cache::remember('ignite_plan_ranks', 3600, function () {
+    //         try {
+    //             $resp = $this->ignite->planRanks();
+    //             return ($resp['code'] ?? null) === ResultCode::OK->value ? ($resp['data']['plan'] ?? []) : [];
+    //         } catch (\Throwable $e) {
+    //             return [];
+    //         }
+    //     });
+    //     $zoneTcCvPrice = (float) ($planResp['base_product_cv'] ?? 600);
+
+    //     // 3. Base account + its TCs (-001, -002, -003)
+    //     $accounts = [];
+
+    //     $baseNameMap = $this->resolveBaseOwnerNames([$baseId], $mainBaId);
+    //     $baseFullName = $baseNameMap[$baseId] ?? 'Unknown Member';
+
+    //     $baseAccount = $this->fetchMemberDetails($baseId . '-001');
+    //     $baseTcs     = [];
+
+    //     foreach (['-001', '-002', '-003'] as $suffix) {
+    //         $tcBaId = $baseId . $suffix;
+    //         $tcAcc  = $this->fetchMemberDetails($tcBaId);
+
+    //         $baseTcs[] = [
+    //             'tc_label'  => 'TC-' . ltrim($suffix, '-'),
+    //             'ba_id'     => $tcBaId,
+    //             'member_id' => $tcAcc['member_id'] ?? null,
+    //             'rank_no'   => $tcAcc['rank_no'] ?? 0,
+    //             'status'    => ucfirst($tcAcc['membership_status'] ?? 'Inactive'),
+    //             'qualified' => !empty($tcAcc['qualified_at']),
+    //             'full_name' => $baseFullName,
+    //         ];
+    //     }
+
+    //     $accounts[] = [
+    //         'account_id'    => $baseId,
+    //         'full_name'     => $baseFullName,
+    //         'display_label' => $baseFullName
+    //             ? "{$baseId} — {$baseFullName}"
+    //             : $baseId,
+    //         'rank_no'   => $baseAccount['rank_no'] ?? 0,
+    //         'status'    => ucfirst($baseAccount['membership_status'] ?? 'Inactive'),
+    //         'qualified' => !empty($baseAccount['qualified_at']),
+    //         'type'      => 'base',
+    //         'tc_count'  => count($baseTcs),
+    //         'tcs'       => $baseTcs,
+    //     ];
+
+    //     // 4. Available placements -> grouped by base ID
+    //     $groups = [];
+    //     try {
+    //         $treeResp = $this->ignite->binaryTree($mainBaId, 5);
+    //         $treeRows = $treeResp['data']['rows'] ?? [];
+
+    //         foreach ($treeRows as $row) {
+    //             $nodeBaId = $row['ba_id'] ?? null;
+    //             if (empty($nodeBaId) || str_ends_with($nodeBaId, '-001')) {
+    //                 continue;
+    //             }
+
+    //             $isLeftFree  = empty($row['far_left_id'])  && empty($row['far_left_ba_id']);
+    //             $isRightFree = empty($row['far_right_id']) && empty($row['far_right_ba_id']);
+
+    //             if (!$isLeftFree && !$isRightFree) {
+    //                 continue;
+    //             }
+
+    //             // AIA1675197-004 -> base AIA1675197, suffix 004
+    //             if (preg_match('/^(.*)-(\d{3,})$/', $nodeBaId, $m)) {
+    //                 $base        = $m[1];
+    //                 $suffix      = $m[2];
+    //                 $tcLabel     = 'TC-' . $suffix;
+    //             } else {
+    //                 $base    = $nodeBaId;
+    //                 $suffix  = null;
+    //                 $tcLabel = $nodeBaId;
+    //             }
+
+    //             $groups[$base] ??= [
+    //                 'base_id' => $base,
+    //                 'label'   => $base,
+    //                 'slots'   => [],
+    //             ];
+
+    //             $groups[$base]['slots'][] = [
+    //                 'ba_id'           => $nodeBaId,
+    //                 'member_id'       => $row['member_id'] ?? null,
+    //                 'tc_suffix'       => $suffix,
+    //                 'tc_label'        => $tcLabel,
+    //                 'display_label'   => $tcLabel,     // will be replaced below
+    //                 'left_available'  => $isLeftFree,
+    //                 'right_available' => $isRightFree,
+    //             ];
+    //         }
+
+    //         //  NEW: Collect every base ID and resolve owner name for EACH group
+    //         $allBaseIds = array_keys($groups);
+    //         $baseNameMap = $this->resolveBaseOwnerNames($allBaseIds, $mainBaId);
+
+    //         //  NEW: Enrich each group + its slots with the owner's name
+    //         foreach ($groups as $baseKey => &$group) {
+    //             $ownerName = $baseNameMap[$baseKey] ?? 'Unknown Member';
+
+    //             $group['full_name']     = $ownerName;
+    //             $group['display_label'] = $ownerName
+    //                 ? "{$baseKey} — {$ownerName}"
+    //                 : $baseKey;
+    //             $group['label']         = $ownerName
+    //                 ? "{$baseKey} — {$ownerName}"
+    //                 : $baseKey;
+
+    //             // Enrich each slot with the same owner name
+    //             foreach ($group['slots'] as &$slot) {
+    //                 $slot['full_name']     = $ownerName;
+    //                 $slot['display_label'] = $ownerName
+    //                     ? "{$slot['tc_label']} — {$ownerName}"
+    //                     : $slot['tc_label'];
+    //             }
+    //             unset($slot);
+    //         }
+    //         unset($group);
+
+    //         // sort slots inside each group by suffix numerically
+    //         foreach ($groups as &$g) {
+    //             usort($g['slots'], fn($a, $b) => ((int) $a['tc_suffix']) <=> ((int) $b['tc_suffix']));
+    //             $g['tc_count'] = count($g['slots']);
+    //         }
+    //         unset($g);
+
+    //         // sort groups by base id
+    //         ksort($groups);
+    //         $groups = array_values($groups);
+    //     } catch (\Throwable $e) {
+    //         $groups = [];
+    //     }
+
+    //     // 5. TC bank transactions (unchanged)
+    //     $transactions = [];
+    //     try {
+    //         $txResp = $this->ignite->pointTxs($mainBaId, 0, 100);
+    //         $txRows = $txResp['data']['rows'] ?? [];
+
+    //         foreach ($txRows as $tx) {
+    //             if (($tx['point_type'] ?? '') === 'tc_bank') {
+    //                 $transactions[] = [
+    //                     'date'           => \Carbon\Carbon::parse($tx['created_at'])->format('d/m/Y'),
+    //                     'category'       => ucfirst($tx['tx_type'] ?? 'Other'),
+    //                     'description'    => $tx['description'] ?? '-',
+    //                     'tc_bank_change' => (int) $tx['amount'],
+    //                     'order_id'       => $tx['order_no'] ?? '-',
+    //                     'related_member' => $tx['rel_ba_id'] ?? '-',
+    //                 ];
+    //             }
+    //         }
+    //     } catch (\Throwable $e) {
+    //         // ignore
+    //     }
+
+    //     $qualifiedCount  = collect($accounts[0]['tcs'] ?? [])->where('qualified', true)->count();
+    //     $qualifiedStatus = "{$qualifiedCount} / 3";
+
+    //     return response()->json([
+    //         'success' => true,
+    //         'data' => [
+    //             'balances' => [
+    //                 'available_balance' => $tcBankAvailable,
+    //                 'qualified_status'  => $qualifiedStatus,
+    //                 'zone_tc_cv_price'  => $zoneTcCvPrice,
+    //             ],
+    //             'my_accounts'           => $accounts,
+    //             'available_slot_groups' => $groups,
+    //             'tc_transactions'       => $transactions,
+    //         ],
+    //     ]);
+    // }
+
+    public function tcBankDashboard(Request $request)
+{
+    $user = Auth::user();
+
+    if (!$user || !$user->distributor_id) {
+        return response()->json([
+            'success' => false,
+            'message' => 'You are not registered on Ignite yet.',
+        ], 422);
+    }
+
+    $mainBaId = $this->normalizeMainBaId($user->distributor_id);
+    $baseId   = preg_replace('/-(001|002|003)$/', '', $mainBaId);
+
+    // 1. Member details
+    $member          = $this->fetchMemberDetails($mainBaId);
+    $myMemberId      = $member['member_id'] ?? null;
+    $tcBankAvailable = (int) ($member['tc_bank_available'] ?? 0);
+
+    // 2. Plan ranks -> zone TC CV price
+    $planResp = Cache::remember('ignite_plan_ranks', 3600, function () {
+        try {
+            $resp = $this->ignite->planRanks();
+
+            return ($resp['code'] ?? null) === ResultCode::OK->value
+                ? ($resp['data']['plan'] ?? [])
+                : [];
+        } catch (\Throwable $e) {
+            return [];
+        }
+    });
+
+    $zoneTcCvPrice = (float) ($planResp['base_product_cv'] ?? 600);
+
+    // 3. Fetch binary tree once for accounts and placements
+    $treeRows = [];
+
+    try {
+        $treeResp = $this->ignite->binaryTree($mainBaId, 5);
+
+        if (($treeResp['code'] ?? null) === ResultCode::OK->value) {
+            $treeRows = $treeResp['data']['rows'] ?? [];
+        }
+    } catch (\Throwable $e) {
+        \Illuminate\Support\Facades\Log::warning(
+            'TC Bank: Binary tree fetch failed',
+            [
+                'ba_id' => $mainBaId,
+                'error' => $e->getMessage(),
+            ]
+        );
+    }
+
+    // 4. Base account + all existing TCs
+    $accounts  = [];
+    $tcMembers = [];
+
+    $baseNameMap = $this->resolveBaseOwnerNames(
+        [$baseId],
+        $mainBaId
+    );
+
+    $baseFullName = $baseNameMap[$baseId] ?? 'Unknown Member';
+
+    // 4.1. Fetch base TCs: 001, 002, 003
+    foreach (['-001', '-002', '-003'] as $suffix) {
+        $tcBaId = $baseId . $suffix;
+
+        $tcMembers[$tcBaId] = $tcBaId === $mainBaId
+            ? $member
+            : $this->fetchMemberDetails($tcBaId);
+    }
+
+    // 4.2. Discover extra TCs from binary tree
+    if ($myMemberId) {
+        foreach ($treeRows as $row) {
+
+            if ((int) ($row['level'] ?? 0) === 0) {
+                continue;
+            }
+
+            if (
+                (string) ($row['unilevel_parent_id'] ?? '') !==
+                (string) $myMemberId
+            ) {
+                continue;
+            }
+
+            $tcBaId = $row['ba_id'] ?? null;
+
+            if (!$tcBaId) {
+                continue;
+            }
+
+            // Only logged-in distributor's own TCs
+            if (!preg_match(
+                '/^' . preg_quote($baseId, '/') . '-(\d{3,})$/',
+                $tcBaId,
+                $matches
+            )) {
+                continue;
+            }
+
+            $sequence = (int) $matches[1];
+
+            if ($sequence < 4 || isset($tcMembers[$tcBaId])) {
+                continue;
+            }
+
+            $tcAcc = $this->fetchMemberDetails($tcBaId);
+
+            if (empty($tcAcc['member_id'])) {
+                continue;
+            }
+
+            $tcMembers[$tcBaId] = $tcAcc;
+        }
+    }
+
+    // 4.3. Fallback: Check extra TCs directly from Ignite
+    // Same fallback range as myAccounts(): 004 to 010
+    for ($i = 4; $i <= 10; $i++) {
+
+        $tcBaId = sprintf('%s-%03d', $baseId, $i);
+
+        // Prevent duplicate API calls
+        if (isset($tcMembers[$tcBaId])) {
+            continue;
         }
 
-        $mainBaId = $this->normalizeMainBaId($user->distributor_id);
-        $baseId   = preg_replace('/-(001|002|003)$/', '', $mainBaId);
+        try {
+            $tcAcc = $this->fetchMemberDetails($tcBaId);
 
-        // 1. Member details
-        $member          = $this->fetchMemberDetails($mainBaId);
-        $tcBankAvailable = (int) ($member['tc_bank_available'] ?? 0);
-
-        // 2. Plan ranks -> zone TC CV price
-        $planResp = Cache::remember('ignite_plan_ranks', 3600, function () {
-            try {
-                $resp = $this->ignite->planRanks();
-                return ($resp['code'] ?? null) === ResultCode::OK->value ? ($resp['data']['plan'] ?? []) : [];
-            } catch (\Throwable $e) {
-                return [];
+            // Only include existing extra TCs
+            if (empty($tcAcc) || empty($tcAcc['member_id'])) {
+                continue;
             }
-        });
-        $zoneTcCvPrice = (float) ($planResp['base_product_cv'] ?? 600);
 
-        // 3. Base account + its TCs (-001, -002, -003)
-        $accounts = [];
+            $tcMembers[$tcBaId] = $tcAcc;
 
-        $baseNameMap = $this->resolveBaseOwnerNames([$baseId], $mainBaId);
-        $baseFullName = $baseNameMap[$baseId] ?? 'Unknown Member';
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning(
+                'TC Bank: Extra TC fetch failed',
+                [
+                    'ba_id' => $tcBaId,
+                    'error' => $e->getMessage(),
+                ]
+            );
 
-        $baseAccount = $this->fetchMemberDetails($baseId . '-001');
-        $baseTcs     = [];
+            continue;
+        }
+    }
 
-        foreach (['-001', '-002', '-003'] as $suffix) {
-            $tcBaId = $baseId . $suffix;
-            $tcAcc  = $this->fetchMemberDetails($tcBaId);
+    // 4.4. Prepare all TCs
+    $baseTcs = [];
 
-            $baseTcs[] = [
-                'tc_label'  => 'TC-' . ltrim($suffix, '-'),
-                'ba_id'     => $tcBaId,
-                'member_id' => $tcAcc['member_id'] ?? null,
-                'rank_no'   => $tcAcc['rank_no'] ?? 0,
-                'status'    => ucfirst($tcAcc['membership_status'] ?? 'Inactive'),
-                'qualified' => !empty($tcAcc['qualified_at']),
-                'full_name' => $baseFullName,
+    foreach ($tcMembers as $tcBaId => $tcAcc) {
+
+        $sequence = (int) substr(
+            $tcBaId,
+            strlen($baseId) + 1
+        );
+
+        $baseTcs[] = [
+            'tc_label'  => sprintf('TC-%03d', $sequence),
+            'ba_id'     => $tcBaId,
+            'member_id' => $tcAcc['member_id'] ?? null,
+            'rank_no'   => $tcAcc['rank_no'] ?? 0,
+            'status'    => ucfirst(
+                $tcAcc['membership_status'] ?? 'Inactive'
+            ),
+            'qualified' => !empty($tcAcc['qualified_at']),
+            'full_name' => $baseFullName,
+        ];
+    }
+
+    // 4.5. Sort TCs numerically: 001, 002, 003, 004...
+    usort($baseTcs, function ($a, $b) {
+        return (int) substr($a['tc_label'], 3)
+            <=> (int) substr($b['tc_label'], 3);
+    });
+
+    $baseAccount = $tcMembers[$baseId . '-001'] ?? $member;
+
+    // 4.6. Prepare account response
+    $accounts[] = [
+        'account_id'    => $baseId,
+        'full_name'     => $baseFullName,
+        'display_label' => $baseFullName
+            ? "{$baseId} — {$baseFullName}"
+            : $baseId,
+        'rank_no'       => $baseAccount['rank_no'] ?? 0,
+        'status'        => ucfirst(
+            $baseAccount['membership_status'] ?? 'Inactive'
+        ),
+        'qualified'     => !empty($baseAccount['qualified_at']),
+        'type'          => 'base',
+        'tc_count'      => count($baseTcs),
+        'tcs'           => $baseTcs,
+    ];
+
+    // 5. Available placements -> grouped by base ID
+    $groups = [];
+
+    try {
+
+        // Reuse already fetched binary tree
+        foreach ($treeRows as $row) {
+
+            $nodeBaId = $row['ba_id'] ?? null;
+
+            if (
+                empty($nodeBaId) ||
+                str_ends_with($nodeBaId, '-001')
+            ) {
+                continue;
+            }
+
+            $isLeftFree = empty($row['far_left_id'])
+                && empty($row['far_left_ba_id']);
+
+            $isRightFree = empty($row['far_right_id'])
+                && empty($row['far_right_ba_id']);
+
+            if (!$isLeftFree && !$isRightFree) {
+                continue;
+            }
+
+            // Example: AIA1675197-004
+            if (preg_match('/^(.*)-(\d{3,})$/', $nodeBaId, $m)) {
+                $base    = $m[1];
+                $suffix  = $m[2];
+                $tcLabel = 'TC-' . $suffix;
+            } else {
+                $base    = $nodeBaId;
+                $suffix  = null;
+                $tcLabel = $nodeBaId;
+            }
+
+            $groups[$base] ??= [
+                'base_id' => $base,
+                'label'   => $base,
+                'slots'   => [],
+            ];
+
+            $groups[$base]['slots'][] = [
+                'ba_id'           => $nodeBaId,
+                'member_id'       => $row['member_id'] ?? null,
+                'tc_suffix'       => $suffix,
+                'tc_label'        => $tcLabel,
+                'display_label'   => $tcLabel,
+                'left_available'  => $isLeftFree,
+                'right_available' => $isRightFree,
             ];
         }
 
-        $accounts[] = [
-            'account_id'    => $baseId,
-            'full_name'     => $baseFullName,
-            'display_label' => $baseFullName
-                ? "{$baseId} — {$baseFullName}"
-                : $baseId,
-            'rank_no'   => $baseAccount['rank_no'] ?? 0,
-            'status'    => ucfirst($baseAccount['membership_status'] ?? 'Inactive'),
-            'qualified' => !empty($baseAccount['qualified_at']),
-            'type'      => 'base',
-            'tc_count'  => count($baseTcs),
-            'tcs'       => $baseTcs,
-        ];
+        // Resolve owner names for every group
+        $allBaseIds = array_keys($groups);
 
-        // 4. Available placements -> grouped by base ID
+        $placementNameMap = !empty($allBaseIds)
+            ? $this->resolveBaseOwnerNames(
+                $allBaseIds,
+                $mainBaId
+            )
+            : [];
+
+        // Enrich each group and its slots
+        foreach ($groups as $baseKey => &$group) {
+
+            $ownerName = $placementNameMap[$baseKey]
+                ?? 'Unknown Member';
+
+            $group['full_name'] = $ownerName;
+
+            $group['display_label'] = $ownerName
+                ? "{$baseKey} — {$ownerName}"
+                : $baseKey;
+
+            $group['label'] = $ownerName
+                ? "{$baseKey} — {$ownerName}"
+                : $baseKey;
+
+            foreach ($group['slots'] as &$slot) {
+
+                $slot['full_name'] = $ownerName;
+
+                $slot['display_label'] = $ownerName
+                    ? "{$slot['tc_label']} — {$ownerName}"
+                    : $slot['tc_label'];
+            }
+
+            unset($slot);
+        }
+
+        unset($group);
+
+        // Sort slots by TC suffix
+        foreach ($groups as &$g) {
+
+            usort(
+                $g['slots'],
+                fn($a, $b) =>
+                    ((int) $a['tc_suffix'])
+                    <=>
+                    ((int) $b['tc_suffix'])
+            );
+
+            $g['tc_count'] = count($g['slots']);
+        }
+
+        unset($g);
+
+        // Sort groups by base ID
+        ksort($groups);
+
+        $groups = array_values($groups);
+
+    } catch (\Throwable $e) {
+
         $groups = [];
-        try {
-            $treeResp = $this->ignite->binaryTree($mainBaId, 5);
-            $treeRows = $treeResp['data']['rows'] ?? [];
 
-            foreach ($treeRows as $row) {
-                $nodeBaId = $row['ba_id'] ?? null;
-                if (empty($nodeBaId) || str_ends_with($nodeBaId, '-001')) {
-                    continue;
-                }
-
-                $isLeftFree  = empty($row['far_left_id'])  && empty($row['far_left_ba_id']);
-                $isRightFree = empty($row['far_right_id']) && empty($row['far_right_ba_id']);
-
-                if (!$isLeftFree && !$isRightFree) {
-                    continue;
-                }
-
-                // AIA1675197-004 -> base AIA1675197, suffix 004
-                if (preg_match('/^(.*)-(\d{3,})$/', $nodeBaId, $m)) {
-                    $base        = $m[1];
-                    $suffix      = $m[2];
-                    $tcLabel     = 'TC-' . $suffix;
-                } else {
-                    $base    = $nodeBaId;
-                    $suffix  = null;
-                    $tcLabel = $nodeBaId;
-                }
-
-                $groups[$base] ??= [
-                    'base_id' => $base,
-                    'label'   => $base,
-                    'slots'   => [],
-                ];
-
-                $groups[$base]['slots'][] = [
-                    'ba_id'           => $nodeBaId,
-                    'member_id'       => $row['member_id'] ?? null,
-                    'tc_suffix'       => $suffix,
-                    'tc_label'        => $tcLabel,
-                    'display_label'   => $tcLabel,     // will be replaced below
-                    'left_available'  => $isLeftFree,
-                    'right_available' => $isRightFree,
-                ];
-            }
-
-            //  NEW: Collect every base ID and resolve owner name for EACH group
-            $allBaseIds = array_keys($groups);
-            $baseNameMap = $this->resolveBaseOwnerNames($allBaseIds, $mainBaId);
-
-            //  NEW: Enrich each group + its slots with the owner's name
-            foreach ($groups as $baseKey => &$group) {
-                $ownerName = $baseNameMap[$baseKey] ?? 'Unknown Member';
-
-                $group['full_name']     = $ownerName;
-                $group['display_label'] = $ownerName
-                    ? "{$baseKey} — {$ownerName}"
-                    : $baseKey;
-                $group['label']         = $ownerName
-                    ? "{$baseKey} — {$ownerName}"
-                    : $baseKey;
-
-                // Enrich each slot with the same owner name
-                foreach ($group['slots'] as &$slot) {
-                    $slot['full_name']     = $ownerName;
-                    $slot['display_label'] = $ownerName
-                        ? "{$slot['tc_label']} — {$ownerName}"
-                        : $slot['tc_label'];
-                }
-                unset($slot);
-            }
-            unset($group);
-
-            // sort slots inside each group by suffix numerically
-            foreach ($groups as &$g) {
-                usort($g['slots'], fn($a, $b) => ((int) $a['tc_suffix']) <=> ((int) $b['tc_suffix']));
-                $g['tc_count'] = count($g['slots']);
-            }
-            unset($g);
-
-            // sort groups by base id
-            ksort($groups);
-            $groups = array_values($groups);
-        } catch (\Throwable $e) {
-            $groups = [];
-        }
-
-        // 5. TC bank transactions (unchanged)
-        $transactions = [];
-        try {
-            $txResp = $this->ignite->pointTxs($mainBaId, 0, 100);
-            $txRows = $txResp['data']['rows'] ?? [];
-
-            foreach ($txRows as $tx) {
-                if (($tx['point_type'] ?? '') === 'tc_bank') {
-                    $transactions[] = [
-                        'date'           => \Carbon\Carbon::parse($tx['created_at'])->format('d/m/Y'),
-                        'category'       => ucfirst($tx['tx_type'] ?? 'Other'),
-                        'description'    => $tx['description'] ?? '-',
-                        'tc_bank_change' => (int) $tx['amount'],
-                        'order_id'       => $tx['order_no'] ?? '-',
-                        'related_member' => $tx['rel_ba_id'] ?? '-',
-                    ];
-                }
-            }
-        } catch (\Throwable $e) {
-            // ignore
-        }
-
-        $qualifiedCount  = collect($accounts[0]['tcs'] ?? [])->where('qualified', true)->count();
-        $qualifiedStatus = "{$qualifiedCount} / 3";
-
-        return response()->json([
-            'success' => true,
-            'data' => [
-                'balances' => [
-                    'available_balance' => $tcBankAvailable,
-                    'qualified_status'  => $qualifiedStatus,
-                    'zone_tc_cv_price'  => $zoneTcCvPrice,
-                ],
-                'my_accounts'           => $accounts,
-                'available_slot_groups' => $groups,
-                'tc_transactions'       => $transactions,
-            ],
-        ]);
+        \Illuminate\Support\Facades\Log::warning(
+            'TC Bank: Available placements fetch failed',
+            [
+                'ba_id' => $mainBaId,
+                'error' => $e->getMessage(),
+            ]
+        );
     }
+
+    // 6. TC bank transactions
+    $transactions = [];
+
+    try {
+
+        $txResp = $this->ignite->pointTxs(
+            $mainBaId,
+            0,
+            100
+        );
+
+        $txRows = $txResp['data']['rows'] ?? [];
+
+        foreach ($txRows as $tx) {
+
+            if (($tx['point_type'] ?? '') !== 'tc_bank') {
+                continue;
+            }
+
+            $transactions[] = [
+                'date' => \Carbon\Carbon::parse(
+                    $tx['created_at']
+                )->format('d/m/Y'),
+
+                'category' => ucfirst(
+                    $tx['tx_type'] ?? 'Other'
+                ),
+
+                'description' => $tx['description'] ?? '-',
+
+                'tc_bank_change' => (int) ($tx['amount'] ?? 0),
+
+                'order_id' => $tx['order_no'] ?? '-',
+
+                'related_member' => $tx['rel_ba_id'] ?? '-',
+            ];
+        }
+
+    } catch (\Throwable $e) {
+
+        \Illuminate\Support\Facades\Log::warning(
+            'TC Bank: Transactions fetch failed',
+            [
+                'ba_id' => $mainBaId,
+                'error' => $e->getMessage(),
+            ]
+        );
+    }
+
+    // 7. Qualification status
+    // Qualification count only for the 3 base TCs
+    $qualifiedCount = collect($baseTcs)
+        ->whereIn('ba_id', [
+            $baseId . '-001',
+            $baseId . '-002',
+            $baseId . '-003',
+        ])
+        ->where('qualified', true)
+        ->count();
+
+    $qualifiedStatus = "{$qualifiedCount} / 3";
+
+    // 8. Final response
+    return response()->json([
+        'success' => true,
+        'data' => [
+            'balances' => [
+                'available_balance' => $tcBankAvailable,
+                'qualified_status'  => $qualifiedStatus,
+                'zone_tc_cv_price'  => $zoneTcCvPrice,
+            ],
+
+            'my_accounts'           => $accounts,
+            'available_slot_groups' => $groups,
+            'tc_transactions'       => $transactions,
+        ],
+    ]);
+}
 
     // ==================== PRIVATE HELPERS ====================
 
