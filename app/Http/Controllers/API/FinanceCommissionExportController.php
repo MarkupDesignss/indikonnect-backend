@@ -10,6 +10,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use Carbon\Carbon;
+use GuzzleHttp\Client;
+use GuzzleHttp\Pool;
+use GuzzleHttp\Promise\PromiseInterface;
+use Psr\Http\Message\ResponseInterface;
 
 class FinanceCommissionExportController extends Controller
 {
@@ -71,7 +75,7 @@ class FinanceCommissionExportController extends Controller
                     if ($endRaw) {
                         $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
                             ->setTimezone('Asia/Kolkata')
-                            ->subSecond();
+                            ->subSecond()->endOfSecond();
                         $w['end_at']   = $endIst->format('Y-m-d H:i:s');
                         $w['end_date'] = $endIst->format('Y-m-d');
                     }
@@ -162,16 +166,20 @@ class FinanceCommissionExportController extends Controller
             ->orderBy('id')
             ->get();
 
+        // Fetch live Ignite transactions in parallel, before calculating the report.
+        $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $unionStart, $unionEnd);
+        if ($live['failed']) {
+            return $this->incompleteLiveReport($live['failed']);
+        }
+
         $rows   = [];
         $failed = [];
 
         foreach ($distributors as $dist) {
             try {
-                $history = $this->fetchHistoryInRange(
-                    $dist->distributor_id,
-                    $unionStart->copy(),
-                    $unionEnd->copy(),
-                    $usdRate
+                $history = array_map(
+                    fn (array $row) => $this->normalizeRow($row, $usdRate),
+                    $live['histories'][$dist->distributor_id] ?? []
                 );
 
                 // Per-period gross
@@ -292,6 +300,13 @@ class FinanceCommissionExportController extends Controller
             }
         }
 
+        if ($failed) {
+            return $this->incompleteLiveReport(array_map(fn ($row) => [
+                'distributor_id' => $row['distributor_id'],
+                'error' => 'Commission calculation failed.',
+            ], $failed));
+        }
+
         // ---------- purchase_not (placeholder entry, period meta only) ----------
         $purchaseNot = [[
             'ba_id'            => null,
@@ -319,6 +334,8 @@ class FinanceCommissionExportController extends Controller
             'pan_number'          => null,
             'bank_account_number' => null,
         ]];
+
+        Log::info('Commission export completed', ['total_distributors' => $distributors->count(), 'total_eligible' => count($rows)]);
 
         return response()->json([
             'success'  => true,
@@ -522,13 +539,22 @@ class FinanceCommissionExportController extends Controller
             ];
         }
 
+        $lastEnd = collect($weekWindows)->max(fn ($w) => $w['end']);
+        $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $cutoff, $lastEnd);
+        if ($live['failed']) {
+            return $this->incompleteLiveReport($live['failed']);
+        }
+
         $perDistributor = [];
         $failed = [];
 
         foreach ($distributors as $dist) {
             try {
-                $transactions = $this->fetchAllPointTxsSince($dist->distributor_id, $cutoff, $usdRate);
-                $buckets      = $this->bucketByWeek($transactions, $weekWindows);
+                $transactions = array_map(function (array $row) use ($usdRate) {
+                    $row['_usd_rate'] = $usdRate;
+                    return $row;
+                }, $live['histories'][$dist->distributor_id] ?? []);
+                $buckets = $this->bucketByWeek($transactions, $weekWindows);
 
                 $perDistributor[$dist->distributor_id] = [
                     'distributor' => $dist,
@@ -544,6 +570,13 @@ class FinanceCommissionExportController extends Controller
                     'error' => $e->getMessage(),
                 ]);
             }
+        }
+
+        if ($failed) {
+            return $this->incompleteLiveReport(array_map(fn ($row) => [
+                'distributor_id' => $row['distributor_id'],
+                'error' => 'Commission calculation failed.',
+            ], $failed));
         }
 
         $weekRows = [];
@@ -723,12 +756,12 @@ class FinanceCommissionExportController extends Controller
                     if ($endRaw) {
                         $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
                             ->setTimezone('Asia/Kolkata')
-                            ->subSecond();
+                            ->subSecond()->endOfSecond();
                     } else {
                         $endIst = Carbon::parse(($w['end_date'] ?? '') . ' 00:00:00', 'Asia/Hong_Kong')
                             ->addDay()
                             ->setTimezone('Asia/Kolkata')
-                            ->subSecond();
+                            ->subSecond()->endOfSecond();
                     }
 
                     return [$startIst, $endIst];
@@ -773,12 +806,12 @@ class FinanceCommissionExportController extends Controller
                 if ($endRaw) {
                     $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
                         ->setTimezone('Asia/Kolkata')
-                        ->subSecond();
+                        ->subSecond()->endOfSecond();
                 } elseif (!empty($w['end_date'])) {
                     $endIst = Carbon::parse($w['end_date'] . ' 00:00:00', 'Asia/Hong_Kong')
                         ->addDay()
                         ->setTimezone('Asia/Kolkata')
-                        ->subSecond();
+                        ->subSecond()->endOfSecond();
                 } else {
                     continue;
                 }
@@ -802,97 +835,146 @@ class FinanceCommissionExportController extends Controller
     // ============================================================
 
     /**
-     * Fetch all pointTxs within a week (IST boundaries).
+     * Read directly from the same Ignite endpoint used by IgniteClient::pointTxs().
+     * One outstanding page per BA; bounded concurrency across BAs.
+     * No local ledger, report cache, or background jobs.
      */
-    private function fetchHistoryForWeek(string $baId, Carbon $weekStart, Carbon $weekEnd, float $usdRate): array
+    private function fetchLivePointTxs(array $baIds, Carbon $start, Carbon $end): array
     {
-        $afterId   = 0;
-        $limit     = 500;
-        $guard     = 0;
-        $collected = [];
+        $started = microtime(true);
+        $baIds = array_values(array_unique(array_map('strval', $baIds)));
+        if (!$baIds) {
+            return ['histories' => [], 'failed' => []];
+        }
 
-        do {
-            $resp = $this->ignite->pointTxs($baId, $afterId, $limit);
+        $baseUrl = rtrim((string) config('services.ignite.base_url'), '/');
+        $apiKey = (string) config('services.ignite.api_key');
+        if ($baseUrl === '' || $apiKey === '') {
+            throw new \RuntimeException('Ignite API configuration missing.');
+        }
 
-            if (($resp['code'] ?? null) !== ResultCode::OK->value) {
-                Log::warning("Ignite pointTxs failed for {$baId}", [
-                    'code' => $resp['code'] ?? null,
-                    'msg'  => $resp['msg'] ?? null,
-                ]);
-                break;
-            }
+        // Same authentication and base URL as the supplied Ignite SDK.
+        // Tune with HQ approval; do not send unbounded concurrent requests.
+        $concurrency = max(1, min(20, (int) config('services.ignite.commission_concurrency', 10)));
+        $client = new Client([
+            'timeout' => 30,
+            'connect_timeout' => 5,
+            'http_errors' => false,
+            'allow_redirects' => false,
+            'headers' => [
+                'Authorization' => 'Bearer ' . $apiKey,
+                'Accept' => 'application/json',
+                'User-Agent' => 'IgniteClient-PHP/1.0',
+            ],
+        ]);
 
-            $rawRows = $resp['data']['rows'] ?? [];
-            if (empty($rawRows)) break;
+        $histories = [];
+        $failed = [];
+        $calls = 0;
 
-            foreach ($rawRows as $row) {
-                $created = $row['created_at'] ?? null;
-                if (!$created) continue;
-
-                $dt = Carbon::parse($created, 'Asia/Hong_Kong')
-                    ->setTimezone('Asia/Kolkata');
-
-                if ($dt->gte($weekStart) && $dt->lte($weekEnd)) {
-                    $collected[] = $this->normalizeRow($row, $usdRate);
+        // The next page must wait for the previous page's cursor.
+        // Never stop on an old transaction: Ignite returns rows in ID order.
+        $fetchPage = function (string $baId, int $afterId, int $page, array $collected) use (
+            &$fetchPage, &$calls, $client, $baseUrl, $start, $end
+        ): PromiseInterface {
+            $calls++;
+            return $client->getAsync($baseUrl . '/members/getPointTxs', [
+                'query' => ['ba_id' => $baId, 'after_id' => $afterId, 'limit' => 500],
+            ])->then(function (ResponseInterface $response) use (
+                &$fetchPage, $baId, $afterId, $page, $collected, $start, $end
+            ) {
+                $body = json_decode((string) $response->getBody(), true);
+                $code = $body['code'] ?? null;
+                if ($response->getStatusCode() !== 200 || $code !== ResultCode::OK->value) {
+                    throw new \RuntimeException(
+                        'Ignite pointTxs failed (HTTP ' . $response->getStatusCode()
+                        . ', code ' . (is_int($code) ? $code : 'unknown') . ').'
+                    );
                 }
+
+                $batch = $body['data']['rows'] ?? null;
+                $hasMore = $body['data']['has_more'] ?? null;
+                if (!is_array($batch) || !is_bool($hasMore)) {
+                    throw new \RuntimeException('Invalid Ignite transaction response.');
+                }
+
+                $cursor = $afterId;
+                foreach ($batch as $row) {
+                    $id = (int) ($row['id'] ?? 0);
+                    if ($id <= $cursor || empty($row['created_at'])) {
+                        throw new \RuntimeException('Invalid Ignite transaction ID or date.');
+                    }
+                    $cursor = $id;
+                    $dt = Carbon::parse($row['created_at'], 'Asia/Hong_Kong')
+                        ->setTimezone('Asia/Kolkata');
+
+                    if ($dt->gte($start) && $dt->lte($end)) {
+                        $collected[] = $row;
+                    }
+                }
+
+                if (!$hasMore) {
+                    return $collected;
+                }
+                if ($cursor <= $afterId || $page >= 200) {
+                    throw new \RuntimeException('Ignite pagination incomplete; report not generated.');
+                }
+
+                return $fetchPage($baId, $cursor, $page + 1, $collected);
+            });
+        };
+
+        $requests = function () use ($baIds, $fetchPage) {
+            foreach ($baIds as $baId) {
+                yield $baId => fn () => $fetchPage($baId, 0, 1, []);
             }
+        };
 
-            $afterId = (int) end($rawRows)['id'];
-            $guard++;
-        } while (($resp['data']['has_more'] ?? false) && $guard < 200);
+        $pool = new Pool($client, $requests(), [
+            'concurrency' => $concurrency,
+            'fulfilled' => function ($rows, $baId) use (&$histories) {
+                $histories[$baId] = $rows;
+            },
+            'rejected' => function ($reason, $baId) use (&$failed) {
+                // Return controlled errors only; never expose credentials or response bodies.
+                $error = $reason instanceof \RuntimeException
+                    && (str_starts_with($reason->getMessage(), 'Ignite pointTxs failed (HTTP ')
+                        || in_array($reason->getMessage(), [
+                            'Invalid Ignite transaction response.',
+                            'Invalid Ignite transaction ID or date.',
+                            'Ignite pagination incomplete; report not generated.',
+                        ], true))
+                    ? $reason->getMessage()
+                    : 'Ignite request or transaction parsing failed.';
+                $failed[] = ['distributor_id' => $baId, 'error' => $error];
+                Log::warning('Commission live Ignite request failed', [
+                    'ba_id' => $baId,
+                    'error' => $error,
+                ]);
+            },
+        ]);
+        $pool->promise()->wait();
+        unset($fetchPage);
 
-        return $collected;
+        Log::info('Commission live Ignite fetch completed', [
+            'distributors' => count($baIds),
+            'api_calls' => $calls,
+            'concurrency' => $concurrency,
+            'failed_count' => count($failed),
+            'duration_seconds' => round(microtime(true) - $started, 2),
+        ]);
+
+        return ['histories' => $histories, 'failed' => $failed];
     }
 
-    /**
-     * Fetch ALL pointTxs since a cutoff date (early-break optimization).
-     */
-    private function fetchAllPointTxsSince(string $baId, Carbon $cutoff, float $usdRate, int $maxPages = 200): array
+    private function incompleteLiveReport(array $failed): \Illuminate\Http\JsonResponse
     {
-        $all     = [];
-        $afterId = 0;
-        $guard   = 0;
-
-        do {
-            try {
-                $resp = $this->ignite->pointTxs($baId, $afterId, 500);
-            } catch (\Throwable $e) {
-                Log::warning('pointTxs exception', ['ba_id' => $baId, 'error' => $e->getMessage()]);
-                break;
-            }
-
-            if (($resp['code'] ?? null) !== ResultCode::OK->value) {
-                break;
-            }
-
-            $batch = $resp['data']['rows'] ?? [];
-            if (empty($batch)) break;
-
-            $shouldBreak = false;
-
-            foreach ($batch as $row) {
-                $created = $row['created_at'] ?? null;
-                if (!$created) continue;
-
-                $dt = Carbon::parse($created, 'Asia/Hong_Kong')
-                    ->setTimezone('Asia/Kolkata');
-
-                if ($dt->lt($cutoff)) {
-                    $shouldBreak = true;
-                    break;
-                }
-
-                $row['_usd_rate'] = $usdRate;
-                $all[] = $row;
-            }
-
-            if ($shouldBreak) break;
-
-            $afterId = (int) end($batch)['id'];
-            $guard++;
-        } while (!empty($resp['data']['has_more']) && $guard < $maxPages);
-
-        return $all;
+        return response()->json([
+            'success' => false,
+            'message' => 'Commission report incomplete. Some distributors could not be processed.',
+            'summary' => ['failed_count' => count($failed)],
+            'failed' => $failed,
+        ], 503);
     }
 
     /**
@@ -981,15 +1063,6 @@ class FinanceCommissionExportController extends Controller
         }
 
         return $buckets;
-    }
-
-    /**
-     * Fetch all pointTxs within an arbitrary range (IST boundaries).
-     * Wrapper around fetchHistoryForWeek() — same logic, generic name.
-     */
-    private function fetchHistoryInRange(string $baId, Carbon $start, Carbon $end, float $usdRate): array
-    {
-        return $this->fetchHistoryForWeek($baId, $start, $end, $usdRate);
     }
 
     /**
