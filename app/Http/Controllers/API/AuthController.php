@@ -251,13 +251,13 @@ class AuthController extends Controller
             $roleId = $this->getRoleIdByAccountType($user->account_type);
 
             if (!$roleId) {
-                self::runLogSafely(fn () => Log::error("Role not found for account type: {$user->account_type}"));
+                self::runLogSafely(fn() => Log::error("Role not found for account type: {$user->account_type}"));
                 return false;
             }
 
             $role = Role::find($roleId);
             if (!$role) {
-                self::runLogSafely(fn () => Log::error("Role not found with ID: {$roleId}"));
+                self::runLogSafely(fn() => Log::error("Role not found with ID: {$roleId}"));
                 return false;
             }
 
@@ -273,10 +273,10 @@ class AuthController extends Controller
             $user->update(['role_id' => $roleId]);
             $user->refresh();
 
-            self::runLogSafely(fn () => Log::info("Role assigned to user: {$user->id} - Role ID: {$roleId}"));
+            self::runLogSafely(fn() => Log::info("Role assigned to user: {$user->id} - Role ID: {$roleId}"));
             return true;
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error("Role assignment failed: " . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error("Role assignment failed: " . $e->getMessage()));
             return false;
         }
     }
@@ -506,10 +506,10 @@ class AuthController extends Controller
                 'is_registered' => $user->is_registered,
                 'account_type' => $user->account_type,
                 // Remove this in production
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
+                // ...(app()->environment('testing') ? ['otp' => $otp] : []),
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Send OTP error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Send OTP error: ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
@@ -733,7 +733,7 @@ class AuthController extends Controller
             ]);
         } catch (\Exception $e) {
 
-            self::runLogSafely(fn () => Log::error('Verify OTP error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Verify OTP error: ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
@@ -872,7 +872,7 @@ class AuthController extends Controller
                 try {
                     $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
                 } catch (\Throwable $e) {
-                    self::runLogSafely(fn () => Log::error('Customer registration SMS failed', [
+                    self::runLogSafely(fn() => Log::error('Customer registration SMS failed', [
                         'user_id' => $user->id,
                         'error'   => $e->getMessage(),
                     ]));
@@ -893,7 +893,7 @@ class AuthController extends Controller
                 ] : null
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Customer registration error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Customer registration error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -1275,7 +1275,7 @@ class AuthController extends Controller
             ]);
         } catch (\Exception $e) {
 
-            self::runLogSafely(fn () => Log::error('Check user status error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Check user status error: ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
@@ -1508,7 +1508,7 @@ class AuthController extends Controller
                 'terms_conditions' => $termsConditions,
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Get step data error: ' . $e->getMessage(), [
+            self::runLogSafely(fn() => Log::error('Get step data error: ' . $e->getMessage(), [
                 'step' => $step,
                 'identifier' => $identifier,
             ]));
@@ -1991,9 +1991,9 @@ class AuthController extends Controller
                     'status' => true,
                     'message' => 'Phone OTP sent successfully',
                     'phone' => $foundUser->phone,
-                    ...(app()->environment('testing') ? [
-                        'otp' => $otp
-                    ] : []),
+                    // ...(app()->environment('testing') ? [
+                    //     'otp' => $otp
+                    // ] : []),
                     'expires_in' => 10,
                     'temp_token' => $foundUser->temp_token,
                 ]);
@@ -2122,7 +2122,7 @@ class AuthController extends Controller
 
             try {
 
-                self::runLogSafely(fn () => Log::info('Email OTP: Mailgun request started', [
+                self::runLogSafely(fn() => Log::info('Email OTP: Mailgun request started', [
                     'user_id'      => $foundUser->id,
                     'mailer'       => 'mailgun',
                     'from_address' => config('mail.from.address'),
@@ -2162,7 +2162,7 @@ class AuthController extends Controller
 
                 $mailFailed = true;
 
-                self::runLogSafely(fn () => Log::error('Email OTP: Mailgun failed', [
+                self::runLogSafely(fn() => Log::error('Email OTP: Mailgun failed', [
                     'user_id'   => $foundUser->id,
                     'mailer'    => 'mailgun',
                     'exception' => get_class($mailEx),
@@ -2182,15 +2182,15 @@ class AuthController extends Controller
                     ? 'OTP generated but email delivery failed. Please contact support.'
                     : 'Email OTP sent successfully',
                 'email' => $foundUser->email,
-                ...(app()->environment('testing') ? [
-                    'otp' => $emailOtp
-                ] : []),
+                // ...(app()->environment('testing') ? [
+                //     'otp' => $emailOtp
+                // ] : []),
                 'expires_in' => 10,
                 'temp_token' => $foundUser->temp_token,
             ]);
         } catch (\Exception $e) {
 
-            self::runLogSafely(fn () => Log::error('Send verification OTP error: ' . $e->getMessage(), [
+            self::runLogSafely(fn() => Log::error('Send verification OTP error: ' . $e->getMessage(), [
                 'type'      => $request->type,
                 'email'     => $request->email,
                 'phone'     => $request->phone,
@@ -2328,7 +2328,7 @@ class AuthController extends Controller
                 'temp_token' => $user->temp_token, // Return temp token
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Verify phone OTP error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Verify phone OTP error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -2458,7 +2458,7 @@ class AuthController extends Controller
                 'temp_token' => $user->temp_token, // Return temp token
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Verify email OTP error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Verify email OTP error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -2754,7 +2754,7 @@ class AuthController extends Controller
                 'email_verified' => true,
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Distributor step 1 error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Distributor step 1 error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -2828,7 +2828,7 @@ class AuthController extends Controller
                 'is_custom'   => false,
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Check distributor error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Check distributor error: ' . $e->getMessage()));
             return response()->json([
                 'status'  => false,
                 'message' => 'Something went wrong. Please try again.'
@@ -2851,7 +2851,7 @@ class AuthController extends Controller
 
     /**
      * DISTRIBUTOR: Step 2 - Sponsor & Placement
-    */
+     */
 
     // public function distributorStep2Sponsor(Request $request)
     // {
@@ -3400,7 +3400,7 @@ class AuthController extends Controller
                     'step_duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
                 ], $context));
             } catch (\Throwable $e) {
-                self::runLogSafely(fn () => error_log('[Step2-Sponsor] Logging failed: ' . get_class($e)));
+                self::runLogSafely(fn() => error_log('[Step2-Sponsor] Logging failed: ' . get_class($e)));
             }
         };
 
@@ -3507,7 +3507,6 @@ class AuthController extends Controller
                         'duration_ms' => round((microtime(true) - $sponsorStartedAt) * 1000, 2),
                     ]);
                 }
-
             } catch (\Exception $e) {
 
                 $registrationLog('error', '[Step2-Sponsor] Ignite validateSponsor threw', [
@@ -3614,7 +3613,6 @@ class AuthController extends Controller
                         ),
                         'code' => $placementResponse['code'] ?? null,
                     ]);
-
                 } catch (\Throwable $e) {
 
                     $registrationLog('error', '[Step2-Sponsor] validatePlacement failed', [
@@ -3706,7 +3704,6 @@ class AuthController extends Controller
                             'message' => 'Invalid placement selection.',
                         ], 422);
                     }
-
                 } catch (\Illuminate\Validation\ValidationException $e) {
 
                     $registrationLog('warning', '[STEP2][PLACEMENT_OPTIONS_FAILED]', [
@@ -3773,7 +3770,6 @@ class AuthController extends Controller
                 ],
                 'user' => $user->fresh(),
             ]);
-
         } catch (\Exception $e) {
 
             $registrationLog('error', '[STEP2][EXCEPTION]', [
@@ -4566,7 +4562,7 @@ class AuthController extends Controller
             ]);
 
             if ($validator->fails()) {
-                self::runLogSafely(fn () => Log::warning('[Step3-Aadhaar] Validation failed', [
+                self::runLogSafely(fn() => Log::warning('[Step3-Aadhaar] Validation failed', [
                     'errors' => $validator->errors()->toArray(),
                     'phone'  => $request->phone,
                 ]));
@@ -4580,7 +4576,7 @@ class AuthController extends Controller
             $user = User::where('phone', $request->phone)->first();
 
             if (!$user) {
-                self::runLogSafely(fn () => Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]));
+                self::runLogSafely(fn() => Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]));
 
                 return response()->json([
                     'status'  => false,
@@ -4627,7 +4623,7 @@ class AuthController extends Controller
                 'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]));
+            self::runLogSafely(fn() => Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]));
             return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
         }
     }
@@ -4821,7 +4817,7 @@ class AuthController extends Controller
             ]);
 
             if ($validator->fails()) {
-                self::runLogSafely(fn () => Log::warning('[Step4-PAN] Validation failed', [
+                self::runLogSafely(fn() => Log::warning('[Step4-PAN] Validation failed', [
                     'errors' => $validator->errors()->toArray(),
                     'phone'  => $request->phone,
                 ]));
@@ -4835,7 +4831,7 @@ class AuthController extends Controller
             $user = User::where('phone', $request->phone)->first();
 
             if (!$user) {
-                self::runLogSafely(fn () => Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]));
+                self::runLogSafely(fn() => Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]));
 
                 return response()->json([
                     'status'  => false,
@@ -4851,7 +4847,7 @@ class AuthController extends Controller
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
 
             if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
-                self::runLogSafely(fn () => Log::warning('[Step4-PAN] Aadhaar not verified', [
+                self::runLogSafely(fn() => Log::warning('[Step4-PAN] Aadhaar not verified', [
                     'user_id'          => $user->id,
                     'profile_exists'   => (bool) $distributorProfile,
                     'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
@@ -4880,7 +4876,7 @@ class AuthController extends Controller
             $distributorProfile->refresh();
             $user->refresh();
 
-            self::runLogSafely(fn () => Log::info('[Step4-PAN] Saved to DB', [
+            self::runLogSafely(fn() => Log::info('[Step4-PAN] Saved to DB', [
                 'user_id' => $user->id,
                 'distributor_profile' => [
                     'pan_verified'    => $distributorProfile->pan_verified,
@@ -4904,7 +4900,7 @@ class AuthController extends Controller
                 'pan_name'     => $request->name_as_per_pan,
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('[Step4-PAN] Exception', [
+            self::runLogSafely(fn() => Log::error('[Step4-PAN] Exception', [
                 'message' => $e->getMessage(),
                 'line'    => $e->getLine(),
                 'file'    => $e->getFile(),
@@ -5197,7 +5193,7 @@ class AuthController extends Controller
                 'account_last4'     => substr($request->encrypted_bank_account, -4),
             ]);
 
-            self::runLogSafely(fn () => Log::info('[Step5-Bank] Bank details saved', [
+            self::runLogSafely(fn() => Log::info('[Step5-Bank] Bank details saved', [
                 'user_id'           => $user->id,
                 'ifsc'              => $request->bank_ifsc,
                 'last4'             => substr($request->encrypted_bank_account, -4),
@@ -5227,7 +5223,7 @@ class AuthController extends Controller
                 ],
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Distributor step 5 bank error: ' . $e->getMessage(), [
+            self::runLogSafely(fn() => Log::error('Distributor step 5 bank error: ' . $e->getMessage(), [
                 'line' => $e->getLine(),
                 'file' => $e->getFile(),
             ]));
@@ -5300,7 +5296,7 @@ class AuthController extends Controller
                 'location_consent' => $request->location_consent == 1
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Distributor step 6 location error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Distributor step 6 location error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -6299,7 +6295,7 @@ class AuthController extends Controller
     //     }
     // }
 
-      public function distributorStep7Submit(Request $request)
+    public function distributorStep7Submit(Request $request)
     {
         $startedAt = microtime(true);
         $user = null;
@@ -6307,7 +6303,9 @@ class AuthController extends Controller
             ?? (string) \Illuminate\Support\Str::uuid();
 
         $registrationLog = static function (
-            string $level, string $event, array $context = []
+            string $level,
+            string $event,
+            array $context = []
         ) use ($requestId, $startedAt, &$user): void {
             try {
                 Log::channel('registration')->log($level, $event, array_merge([
@@ -6319,7 +6317,7 @@ class AuthController extends Controller
                 ], $context));
             } catch (\Throwable $e) {
                 // Logging must not interrupt registration.
-                self::runLogSafely(fn () => error_log('Registration logging failed: ' . get_class($e)));
+                self::runLogSafely(fn() => error_log('Registration logging failed: ' . get_class($e)));
             }
         };
 
@@ -6568,47 +6566,47 @@ class AuthController extends Controller
 
                     try {
 
-                    $placementStartedAt = microtime(true);
-                    $registrationLog('info', '[IGNITE][VALIDATE_PLACEMENT][REQUEST]', [
-                        'sponsor_ba_id' => $user->sponsor_id,
-                        'placement_ba_id' => $user->preferred_placement_ba_id,
-                        'side' => $user->placement_leg,
-                    ]);
+                        $placementStartedAt = microtime(true);
+                        $registrationLog('info', '[IGNITE][VALIDATE_PLACEMENT][REQUEST]', [
+                            'sponsor_ba_id' => $user->sponsor_id,
+                            'placement_ba_id' => $user->preferred_placement_ba_id,
+                            'side' => $user->placement_leg,
+                        ]);
 
-                    // NEW: Validate placement directly from Ignite
-                    // $this->validateIgnitePlacement(
-                    //     $user->sponsor_id,
-                    //     $user->preferred_placement_ba_id,
-                    //     $user->placement_leg
-                    // );
-                    $this->validateIgnitePlacement(
-                        $user->sponsor_id,
-                        $user->preferred_placement_ba_id,
-                        $user->placement_leg,
-                        (string) $user->placement_tracking_centre
-                    );
+                        // NEW: Validate placement directly from Ignite
+                        // $this->validateIgnitePlacement(
+                        //     $user->sponsor_id,
+                        //     $user->preferred_placement_ba_id,
+                        //     $user->placement_leg
+                        // );
+                        $this->validateIgnitePlacement(
+                            $user->sponsor_id,
+                            $user->preferred_placement_ba_id,
+                            $user->placement_leg,
+                            (string) $user->placement_tracking_centre
+                        );
 
-                    $registrationLog('info', '[IGNITE][VALIDATE_PLACEMENT][SUCCESS]', [
-                        'api_duration_ms' => round((microtime(true) - $placementStartedAt) * 1000, 2),
-                    ]);
-                    $optionsStartedAt = microtime(true);
-                    $registrationLog('info', '[STEP7][PLACEMENT_OPTIONS][REQUEST]');
+                        $registrationLog('info', '[IGNITE][VALIDATE_PLACEMENT][SUCCESS]', [
+                            'api_duration_ms' => round((microtime(true) - $placementStartedAt) * 1000, 2),
+                        ]);
+                        $optionsStartedAt = microtime(true);
+                        $registrationLog('info', '[STEP7][PLACEMENT_OPTIONS][REQUEST]');
 
-                    // Existing tracking centre validation
-                    $options = $this->getRegistrationPlacementOptions(
-                        $user->sponsor_id,
-                        $user->preferred_placement_ba_id
-                    );
+                        // Existing tracking centre validation
+                        $options = $this->getRegistrationPlacementOptions(
+                            $user->sponsor_id,
+                            $user->preferred_placement_ba_id
+                        );
 
-                    $registrationLog('info', '[STEP7][PLACEMENT_OPTIONS][SUCCESS]', [
-                        'api_duration_ms' => round((microtime(true) - $optionsStartedAt) * 1000, 2),
-                    ]);
-                } catch (\Illuminate\Validation\ValidationException $e) {
-                    $registrationLog('warning', '[STEP7][PLACEMENT_VALIDATION_FAILED]', [
-                        'validation_fields' => array_keys($e->errors()),
-                    ]);
-                    return $this->placementErrorResponse($e);
-                }
+                        $registrationLog('info', '[STEP7][PLACEMENT_OPTIONS][SUCCESS]', [
+                            'api_duration_ms' => round((microtime(true) - $optionsStartedAt) * 1000, 2),
+                        ]);
+                    } catch (\Illuminate\Validation\ValidationException $e) {
+                        $registrationLog('warning', '[STEP7][PLACEMENT_VALIDATION_FAILED]', [
+                            'validation_fields' => array_keys($e->errors()),
+                        ]);
+                        return $this->placementErrorResponse($e);
+                    }
 
                     $selectedTc = collect($options['tracking_centres'])
                         ->firstWhere('value', $user->placement_tracking_centre);
@@ -7173,7 +7171,7 @@ class AuthController extends Controller
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
 
             // Log which credential was used (helpful for audits)
-            self::runLogSafely(fn () => Log::info('Distributor login', [
+            self::runLogSafely(fn() => Log::info('Distributor login', [
                 'user_id'    => $user->id,
                 'login_via'  => $loginType,
                 'ip'         => $request->ip(),
@@ -7214,7 +7212,7 @@ class AuthController extends Controller
                 ] : null,
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Distributor login error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Distributor login error: ' . $e->getMessage()));
             return response()->json([
                 'status'  => false,
                 'message' => $e->getMessage(),
@@ -7268,7 +7266,7 @@ class AuthController extends Controller
                 'distributor_profile' => $distributorProfile
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Get distributor progress error: ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('Get distributor progress error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -7543,7 +7541,7 @@ class AuthController extends Controller
                 'message' => 'Password changed successfully',
             ], 200);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('changePassword error', [
+            self::runLogSafely(fn() => Log::error('changePassword error', [
                 'error' => $e->getMessage(),
                 'user_id' => Auth::id()
             ]));
@@ -8602,7 +8600,7 @@ class AuthController extends Controller
             ], 200);
         } catch (\Throwable $e) {
 
-            self::runLogSafely(fn () => Log::error('Profile API failed.', [
+            self::runLogSafely(fn() => Log::error('Profile API failed.', [
                 'user_id' => auth('sanctum')->id(),
                 'error'   => $e->getMessage(),
             ]));
@@ -8907,7 +8905,7 @@ class AuthController extends Controller
                 (string) ($response['code'] ?? '') !==
                 (string) ResultCode::OK->value
             ) {
-                self::runLogSafely(fn () => Log::warning('[Profile] Ignite memberDetails failed', [
+                self::runLogSafely(fn() => Log::warning('[Profile] Ignite memberDetails failed', [
                     'user_id' => $user->id,
                     'ba_id'   => $baId,
                     'code'    => $response['code'] ?? null,
@@ -8966,7 +8964,7 @@ class AuthController extends Controller
                 ($isQualified && $isActivated)
             );
 
-            self::runLogSafely(fn () => Log::info('[Profile] Ignite membership details', [
+            self::runLogSafely(fn() => Log::info('[Profile] Ignite membership details', [
                 'user_id'                => $user->id,
                 'ba_id'                  => $baId,
                 'qualified_at'           => $result['qualified_at'],
@@ -8978,7 +8976,7 @@ class AuthController extends Controller
             ]));
         } catch (\Throwable $e) {
 
-            self::runLogSafely(fn () => Log::error('[Profile] Ignite memberDetails exception', [
+            self::runLogSafely(fn() => Log::error('[Profile] Ignite memberDetails exception', [
                 'user_id' => $user->id,
                 'ba_id'   => $baId,
                 'error'   => $e->getMessage(),
@@ -9355,7 +9353,7 @@ class AuthController extends Controller
                     );
                     $user->update(['role_id' => $distributorRole->id]);
                 } else {
-                    self::runLogSafely(fn () => Log::error("distributor role not found in database"));
+                    self::runLogSafely(fn() => Log::error("distributor role not found in database"));
                     return response()->json([
                         'status' => false,
                         'message' => 'Role configuration error. Please contact admin.'
@@ -9495,7 +9493,7 @@ class AuthController extends Controller
             $admin = Admin::first();
 
             if (!$admin) {
-                self::runLogSafely(fn () => Log::warning('No admin found in admins table'));
+                self::runLogSafely(fn() => Log::warning('No admin found in admins table'));
                 return;
             }
 
@@ -9512,7 +9510,7 @@ class AuthController extends Controller
                 'updated_at' => now(),
             ]);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error(
+            self::runLogSafely(fn() => Log::error(
                 'Failed to send admin notification: ' . $e->getMessage(),
                 [
                     'type' => $type,
@@ -9638,13 +9636,13 @@ class AuthController extends Controller
                 Mail::mailer('mailgun')->to($user->email)
                     ->send(new PasswordResetOtpMail($user, $otp));
 
-                self::runLogSafely(fn () => Log::info('Password reset OTP accepted by Mailgun', [
+                self::runLogSafely(fn() => Log::info('Password reset OTP accepted by Mailgun', [
                     'user_id' => $user->id,
                     'mailer' => config('mail.default'),
                 ]));
             } catch (\Throwable $mailEx) {
 
-                self::runLogSafely(fn () => Log::error('Mailgun password reset OTP failed', [
+                self::runLogSafely(fn() => Log::error('Mailgun password reset OTP failed', [
                     'user_id' => $user->id,
                     'exception' => get_class($mailEx),
                     'code' => $mailEx->getCode(),
@@ -9659,13 +9657,13 @@ class AuthController extends Controller
             return response()->json([
                 'status' => true,
                 'message' => 'OTP sent to your email',
-                ...(app()->environment('testing') ? [
-                    'otp' => $otp,
-                ] : []),
+                // ...(app()->environment('testing') ? [
+                //     'otp' => $otp,
+                // ] : []),
             ]);
         } catch (\Throwable $e) {
 
-            self::runLogSafely(fn () => Log::error('Forgot password failed', [
+            self::runLogSafely(fn() => Log::error('Forgot password failed', [
                 'exception' => get_class($e),
                 'code' => $e->getCode(),
             ]));
@@ -9897,7 +9895,7 @@ class AuthController extends Controller
                 ],
             ]);
         } catch (\Throwable $e) {
-            self::runLogSafely(fn () => Log::error('[Verify Sponsor] ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('[Verify Sponsor] ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
@@ -9951,7 +9949,7 @@ class AuthController extends Controller
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
-            self::runLogSafely(fn () => Log::error('[Verify Placement] ' . $e->getMessage()));
+            self::runLogSafely(fn() => Log::error('[Verify Placement] ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
@@ -10047,7 +10045,7 @@ class AuthController extends Controller
 
         $response = $this->callRegistrationIgnite('memberDetails', $baId);
 
-        self::runLogSafely(fn () => Log::info('[Ignite] Member details validation', [
+        self::runLogSafely(fn() => Log::info('[Ignite] Member details validation', [
             'ba_id' => $baId,
             'code' => $response['code'] ?? null,
             'message' => $response['msg']
@@ -10083,7 +10081,7 @@ class AuthController extends Controller
                 (string) data_get($fallback, 'data.ba_id', '')
             ));
 
-            self::runLogSafely(fn () => Log::info('[Ignite] Member details fallback', [
+            self::runLogSafely(fn() => Log::info('[Ignite] Member details fallback', [
                 'requested_ba_id' => $baseBaId,
                 'returned_ba_id' => $returnedBaId,
                 'code' => $fallback['code'] ?? null,
@@ -10485,7 +10483,7 @@ class AuthController extends Controller
             // Check the budget before starting each upstream call. An in-flight
             // Ignite request can still run until the SDK's own timeout.
             if ($calls >= 160 || microtime(true) - $start >= 45) {
-                self::runLogSafely(fn () => Log::warning('[Placement] Network search budget exhausted', [
+                self::runLogSafely(fn() => Log::warning('[Placement] Network search budget exhausted', [
                     'calls' => $calls,
                     'elapsed_seconds' => round(microtime(true) - $start, 2),
                     'next_method' => $method,
@@ -10498,7 +10496,7 @@ class AuthController extends Controller
                     ? $this->callRegistrationIgnite($method, $baId)
                     : $this->callRegistrationIgnite($method, $baId, $depth);
             } catch (\Throwable $e) {
-                self::runLogSafely(fn () => Log::warning('[Placement] Ignite read failed', ['method' => $method]));
+                self::runLogSafely(fn() => Log::warning('[Placement] Ignite read failed', ['method' => $method]));
                 $this->placementProblem('preferred_placement_ba_id', 'Ignite is temporarily unavailable. Please retry placement verification.', 503);
             }
         };
@@ -10761,7 +10759,7 @@ class AuthController extends Controller
             ], 200);
         } catch (\Throwable $e) {
 
-            self::runLogSafely(fn () => Log::error('[HQ][WithoutKit] Failed to fetch members', [
+            self::runLogSafely(fn() => Log::error('[HQ][WithoutKit] Failed to fetch members', [
                 'error' => $e->getMessage(),
                 'file'  => $e->getFile(),
                 'line'  => $e->getLine(),
@@ -10775,59 +10773,60 @@ class AuthController extends Controller
     }
 
     private function validateIgnitePlacement(
-    string $sponsorId,
-    string $preferredId,
-    string $placementLeg,
-    string $trackingCentre
-): array {
+        string $sponsorId,
+        string $preferredId,
+        string $placementLeg,
+        string $trackingCentre
+    ): array {
 
-    $startedAt = microtime(true);
+        $startedAt = microtime(true);
 
-    $requestId = request()->attributes->get('registration_request_id')
-        ?? (string) Str::uuid();
+        $requestId = request()->attributes->get('registration_request_id')
+            ?? (string) Str::uuid();
 
-    // Sponsor BA ID without suffix
-    $sponsorBaId = preg_replace(
-        '/(?:-\d{3,})+$/',
-        '',
-        strtoupper(trim($sponsorId))
-    );
+        // Sponsor BA ID without suffix
+        $sponsorBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($sponsorId))
+        );
 
-    // Validate selected tracking centre
-    if (!in_array($trackingCentre, ['001', '002', '003'], true)) {
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'placement_tracking_centre' => 'Invalid tracking centre.',
-        ]);
-    }
+        // Validate selected tracking centre
+        if (!in_array($trackingCentre, ['001', '002', '003'], true)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'placement_tracking_centre' => 'Invalid tracking centre.',
+            ]);
+        }
 
-    // Placement BA ID with selected TC suffix
-    $placementBaId = preg_replace(
-        '/(?:-\d{3,})+$/',
-        '',
-        strtoupper(trim($preferredId))
-    ) . '-' . $trackingCentre;
+        // Placement BA ID with selected TC suffix
+        $placementBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($preferredId))
+        ) . '-' . $trackingCentre;
 
-    // Left = 1, Right = 2
-    $side = match ($placementLeg) {
-        'left' => 1,
-        'right' => 2,
+        // Left = 1, Right = 2
+        $side = match ($placementLeg) {
+            'left' => 1,
+            'right' => 2,
 
-        default => throw
+            default => throw
             \Illuminate\Validation\ValidationException::withMessages([
                 'placement_leg' => 'Invalid placement side.',
             ]),
-    };
+        };
 
-    $context = [
-        'request_id' => $requestId,
-        'endpoint' => '/members/validatePlacement',
-        'sponsor_ba_id' => $sponsorBaId,
-        'placement_ba_id' => $placementBaId,
-        'placement_tracking_centre' => $trackingCentre,
-        'placement_leg' => $placementLeg,
-        'side' => $side,
-    ];
+        $context = [
+            'request_id' => $requestId,
+            'endpoint' => '/members/validatePlacement',
+            'sponsor_ba_id' => $sponsorBaId,
+            'placement_ba_id' => $placementBaId,
+            'placement_tracking_centre' => $trackingCentre,
+            'placement_leg' => $placementLeg,
+            'side' => $side,
+        ];
 
+<<<<<<< Updated upstream
     self::runLogSafely(fn () => Log::channel('registration')->info(
         '[IGNITE][PLACEMENT_HELPER][REQUEST]',
         $context
@@ -10853,58 +10852,83 @@ class AuthController extends Controller
                     2
                 ),
             ])
+=======
+        self::runLogSafely(fn() => Log::channel('registration')->info(
+            '[IGNITE][PLACEMENT_HELPER][REQUEST]',
+            $context
+>>>>>>> Stashed changes
         ));
 
-        $this->placementProblem(
-            'preferred_placement_ba_id',
-            'Unable to validate placement. Please try again.',
-            503
+        try {
+
+            $response = $this->ignite->validatePlacement(
+                $sponsorBaId,
+                $placementBaId,
+                $side
+            );
+        } catch (\Throwable $e) {
+
+            self::runLogSafely(fn() => Log::channel('registration')->error(
+                '[IGNITE][PLACEMENT_HELPER][EXCEPTION]',
+                array_merge($context, [
+                    'exception_type' => get_class($e),
+                    'http_status' => 503,
+                    'duration_ms' => round(
+                        (microtime(true) - $startedAt) * 1000,
+                        2
+                    ),
+                ])
+            ));
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                'Unable to validate placement. Please try again.',
+                503
+            );
+        }
+
+        $code = $response['code'] ?? null;
+
+        $success = (string) ($code ?? '') ===
+            (string) ResultCode::OK->value;
+
+        $context['code'] = $code;
+        $context['success'] = $success;
+        $context['duration_ms'] = round(
+            (microtime(true) - $startedAt) * 1000,
+            2
         );
-    }
 
-    $code = $response['code'] ?? null;
-
-    $success = (string) ($code ?? '') ===
-        (string) ResultCode::OK->value;
-
-    $context['code'] = $code;
-    $context['success'] = $success;
-    $context['duration_ms'] = round(
-        (microtime(true) - $startedAt) * 1000,
-        2
-    );
-
-    self::runLogSafely(fn () => Log::channel('registration')->log(
-        $success ? 'info' : 'warning',
-        '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
-        $context
-    ));
-
-    if (!$success) {
-
-        $serviceError = $code === null || in_array(
-            (string) $code,
-            ['1001', '1002', '1003'],
-            true
-        );
-
-        $status = $serviceError ? 503 : 422;
-
-        self::runLogSafely(fn () => Log::channel('registration')->warning(
-            '[IGNITE][PLACEMENT_HELPER][REJECTED]',
-            array_merge($context, [
-                'http_status' => $status,
-            ])
+        self::runLogSafely(fn() => Log::channel('registration')->log(
+            $success ? 'info' : 'warning',
+            '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
+            $context
         ));
 
-        $this->placementProblem(
-            'preferred_placement_ba_id',
-            ($response['msg'] ?? '') ?: 'Invalid placement selection.',
-            $status
-        );
+        if (!$success) {
+
+            $serviceError = $code === null || in_array(
+                (string) $code,
+                ['1001', '1002', '1003'],
+                true
+            );
+
+            $status = $serviceError ? 503 : 422;
+
+            self::runLogSafely(fn() => Log::channel('registration')->warning(
+                '[IGNITE][PLACEMENT_HELPER][REJECTED]',
+                array_merge($context, [
+                    'http_status' => $status,
+                ])
+            ));
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                ($response['msg'] ?? '') ?: 'Invalid placement selection.',
+                $status
+            );
+        }
+
+        return $response;
     }
-
-    return $response;
-}
-
 }

@@ -5485,7 +5485,7 @@ class CheckoutService
         //             'billing_address_id' => $data['address_id'],
         //             'delivery_address_id' => $data['address_id'],
 
-        //             'order_type' => $useDistributorPrice ? 'distributor' : 'retail',
+        //             'order_type' => $isDistributor ? 'distributor' : 'retail',
 
         //             'subtotal' => round($totals['subtotal'], 2),
 
