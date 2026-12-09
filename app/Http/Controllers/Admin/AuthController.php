@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use App\Services\NotificationService;
-
+use Illuminate\Support\Facades\DB;
 class AuthController extends Controller
 {
 
@@ -2548,139 +2548,725 @@ class AuthController extends Controller
     //     }
     // }
 
-    public function updateStatus(Request $request, int $id)
-    {
-        $request->validate([
-            'kyc_status' => [
-                'required',
-                Rule::in(['verified', 'rejected']),
-            ],
-            'rejection_reason' => 'required_if:kyc_status,rejected|string|max:500|nullable',
-        ]);
+    // public function updateStatus(Request $request, int $id)
+    // {
+    //     $request->validate([
+    //         'kyc_status' => [
+    //             'required',
+    //             Rule::in(['verified', 'rejected']),
+    //         ],
+    //         'rejection_reason' => 'required_if:kyc_status,rejected|string|max:500|nullable',
+    //     ]);
 
-        try {
+    //     try {
+    //         // Find distributor
+    //         $distributor = User::where('id', $id)
+    //             ->where('account_type', 'distributor')
+    //             ->first();
+
+    //         if (!$distributor) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Distributor not found.',
+    //             ], 404);
+    //         }
+
+    //         // Find business profile
+    //         $businessProfile = DistributorProfile::where('user_id', $distributor->id)
+    //             ->first();
+
+    //         if (!$businessProfile) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Business profile not found.',
+    //             ], 404);
+    //         }
+
+    //         $newKycStatus = $request->kyc_status;
+    //         $rejectionReason = $request->rejection_reason ?? null;
+
+    //         // Automatically determine distributor status
+    //         $newDistributorStatus = match ($newKycStatus) {
+    //             'verified' => 'active',
+    //             'rejected' => 'suspended',
+    //         };
+
+    //         // Check if both statuses are already same
+    //         if (
+    //             $businessProfile->kyc_status === $newKycStatus &&
+    //             $distributor->distributor_status === $newDistributorStatus
+    //         ) {
+    //             return response()->json([
+    //                 'success' => true,
+    //                 'message' => 'KYC and distributor status are already updated.',
+    //                 'data' => [
+    //                     'user_id' => $distributor->id,
+    //                     'kyc_status' => $businessProfile->kyc_status,
+    //                     'distributor_status' => $distributor->distributor_status,
+    //                     'rejection_reason' => $businessProfile->rejection_reason,
+    //                 ],
+    //             ], 200);
+    //         }
+
+    //         // Update KYC status
+    //         $businessProfile->kyc_status = $newKycStatus;
+    //         $businessProfile->kyc_status_updated_at = now();
+
+    //         // Store rejection reason if rejected
+    //         if ($newKycStatus === 'rejected') {
+    //             $businessProfile->rejection_reason = $rejectionReason;
+    //         } else {
+    //             // Clear rejection reason if verified
+    //             $businessProfile->rejection_reason = null;
+    //         }
+
+    //         $businessProfile->save();
+
+    //         // Automatically update distributor status
+    //         $distributor->distributor_status = $newDistributorStatus;
+    //         $distributor->save();
+
+    //         $eventType = $newKycStatus === 'verified'
+    //             ? 'distributor_kyc_approved'
+    //             : 'distributor_kyc_rejected';
+
+    //         $templateData = [
+    //             'title'         => $newKycStatus === 'verified' ? 'KYC Verified' : 'KYC Rejected',
+    //             'message'       => $newKycStatus === 'verified'
+    //                 ? 'Your KYC has been verified and your distributor account is now active.'
+    //                 : "Your KYC was rejected. Reason: {$rejectionReason}",
+    //             'customer_name' => $distributor->full_name ?? $distributor->name ?? 'Distributor',
+    //             'phone'         => $distributor->phone,
+    //             'email'         => $distributor->email,
+    //             'approved_at'   => $newKycStatus === 'verified' ? now()->format('d M Y, h:i A') : '',
+    //             'rejected_at'   => $newKycStatus === 'rejected' ? now()->format('d M Y, h:i A') : '',
+    //             'rejection_reason' => $rejectionReason ?? '',
+    //             'url'           => rtrim(config('app.frontend_url', config('app.url')), '/') . '/dashboard',
+    //         ];
+
+    //         try {
+    //             $this->notificationService->sendUserNotification(
+    //                 $distributor,
+    //                 $eventType,
+    //                 $templateData,
+    //                 ['database', 'mail']
+    //             );
+    //         } catch (\Throwable $e) {
+    //             Log::error('KYC status notification failed', [
+    //                 'user_id'    => $distributor->id,
+    //                 'event_type' => $eventType,
+    //                 'error'      => $e->getMessage(),
+    //             ]);
+    //         }
+
+    //         // Send email notification to user with rejection reason if applicable
+    //         // $this->sendKycStatusEmail($distributor, $newKycStatus, $rejectionReason);
+
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'KYC and distributor status updated successfully.',
+    //             'data' => [
+    //                 'user_id' => $distributor->id,
+    //                 'kyc_status' => $businessProfile->kyc_status,
+    //                 'distributor_status' => $distributor->distributor_status,
+    //                 'rejection_reason' => $businessProfile->rejection_reason,
+    //             ],
+    //         ], 200);
+    //     } catch (\Throwable $e) {
+
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Something went wrong.',
+    //             'error' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+
+    public function updateStatus(Request $request, int $id)
+{
+    $request->validate([
+        'kyc_status' => [
+            'required',
+            Rule::in(['verified', 'rejected']),
+        ],
+        'rejection_reason' =>
+            'required_if:kyc_status,rejected|string|max:500|nullable',
+    ]);
+
+    try {
+        $newKycStatus = $request->kyc_status;
+
+        $rejectionReason = $newKycStatus === 'rejected'
+            ? $request->rejection_reason
+            : null;
+
+        $newDistributorStatus = match ($newKycStatus) {
+            'verified' => 'active',
+            'rejected' => 'suspended',
+        };
+
+        $result = DB::transaction(function () use (
+            $id,
+            $newKycStatus,
+            $newDistributorStatus,
+            $rejectionReason
+        ) {
             // Find distributor
             $distributor = User::where('id', $id)
                 ->where('account_type', 'distributor')
+                ->lockForUpdate()
                 ->first();
 
             if (!$distributor) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Distributor not found.',
-                ], 404);
+                return [
+                    'error' => 'Distributor not found.',
+                    'status' => 404,
+                ];
             }
 
-            // Find business profile
-            $businessProfile = DistributorProfile::where('user_id', $distributor->id)
-                ->first();
+            // Find distributor profile
+            $profiles = DistributorProfile::where(
+                'user_id',
+                $distributor->id
+            )
+                ->lockForUpdate()
+                ->limit(2)
+                ->get();
 
-            if (!$businessProfile) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Business profile not found.',
-                ], 404);
+            if ($profiles->isEmpty()) {
+                return [
+                    'error' => 'Business profile not found.',
+                    'status' => 404,
+                ];
             }
 
-            $newKycStatus = $request->kyc_status;
-            $rejectionReason = $request->rejection_reason ?? null;
+            if ($profiles->count() > 1) {
+                return [
+                    'error' => 'Multiple distributor profiles found. Please contact support.',
+                    'status' => 409,
+                ];
+            }
 
-            // Automatically determine distributor status
-            $newDistributorStatus = match ($newKycStatus) {
-                'verified' => 'active',
-                'rejected' => 'suspended',
-            };
+            $businessProfile = $profiles->first();
 
-            // Check if both statuses are already same
-            if (
-                $businessProfile->kyc_status === $newKycStatus &&
-                $distributor->distributor_status === $newDistributorStatus
-            ) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'KYC and distributor status are already updated.',
-                    'data' => [
+            $now = now();
+
+            $statusChanged =
+                $businessProfile->kyc_status !== $newKycStatus ||
+                $distributor->distributor_status !== $newDistributorStatus ||
+                $businessProfile->rejection_reason !== $rejectionReason;
+
+            /*
+            |--------------------------------------------------------------------------
+            | KYC VERIFIED
+            |--------------------------------------------------------------------------
+            */
+
+            if ($newKycStatus === 'verified') {
+
+                // Get original encrypted values
+                $encryptedAadhaar = $businessProfile
+                    ->getRawOriginal('encrypted_aadhaar');
+
+                $encryptedPan = $businessProfile
+                    ->getRawOriginal('encrypted_pan');
+
+                $encryptedBank = $businessProfile
+                    ->getRawOriginal('encrypted_bank_account');
+
+                /*
+                |--------------------------------------------------------------------------
+                | Check required KYC details
+                |--------------------------------------------------------------------------
+                */
+
+                if (empty($encryptedAadhaar)) {
+                    return [
+                        'error' => 'Aadhaar details are missing.',
+                        'status' => 422,
+                    ];
+                }
+
+                if (empty($encryptedPan)) {
+                    return [
+                        'error' => 'PAN details are missing.',
+                        'status' => 422,
+                    ];
+                }
+
+                if (empty($encryptedBank)) {
+                    return [
+                        'error' => 'Bank account details are missing.',
+                        'status' => 422,
+                    ];
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Decrypt existing KYC details
+                |--------------------------------------------------------------------------
+                */
+
+                try {
+                    $aadhaar = $this->decryptKycValue(
+                        $encryptedAadhaar
+                    );
+
+                    $pan = $this->decryptKycValue(
+                        $encryptedPan
+                    );
+
+                    $bankAccount = $this->decryptKycValue(
+                        $encryptedBank
+                    );
+
+                } catch (\Throwable $e) {
+
+                    Log::warning('KYC decryption failed', [
                         'user_id' => $distributor->id,
-                        'kyc_status' => $businessProfile->kyc_status,
-                        'distributor_status' => $distributor->distributor_status,
-                        'rejection_reason' => $businessProfile->rejection_reason,
-                    ],
-                ], 200);
-            }
+                        'exception_type' => get_class($e),
+                    ]);
 
-            // Update KYC status
-            $businessProfile->kyc_status = $newKycStatus;
-            $businessProfile->kyc_status_updated_at = now();
+                    return [
+                        'error' => 'Unable to read existing KYC details. Please verify the submitted documents.',
+                        'status' => 422,
+                    ];
+                }
 
-            // Store rejection reason if rejected
-            if ($newKycStatus === 'rejected') {
-                $businessProfile->rejection_reason = $rejectionReason;
-            } else {
-                // Clear rejection reason if verified
+                /*
+                |--------------------------------------------------------------------------
+                | Normalize and validate Aadhaar, PAN and bank
+                |--------------------------------------------------------------------------
+                */
+
+                $aadhaar = preg_replace(
+                    '/[\s-]+/',
+                    '',
+                    trim($aadhaar)
+                );
+
+                $pan = strtoupper(trim($pan));
+
+                $bankAccount = trim($bankAccount);
+
+                if (!preg_match('/^[0-9]{12}$/D', $aadhaar)) {
+                    return [
+                        'error' => 'Invalid Aadhaar details.',
+                        'status' => 422,
+                    ];
+                }
+
+                if (!preg_match(
+                    '/^[A-Z]{5}[0-9]{4}[A-Z]$/D',
+                    $pan
+                )) {
+                    return [
+                        'error' => 'Invalid PAN details.',
+                        'status' => 422,
+                    ];
+                }
+
+                if (!preg_match('/^[0-9]+$/D', $bankAccount)) {
+                    return [
+                        'error' => 'Invalid bank account details.',
+                        'status' => 422,
+                    ];
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Generate SHA-256 hashes
+                |--------------------------------------------------------------------------
+                |
+                | Generate from actual decrypted identifiers,
+                | not encrypted ciphertext.
+                |
+                */
+
+                $aadhaarHash = hash('sha256', $aadhaar);
+
+                $panHash = hash('sha256', $pan);
+
+                /*
+                |--------------------------------------------------------------------------
+                | Check existing Aadhaar/PAN hash conflicts
+                |--------------------------------------------------------------------------
+                */
+
+                $aadhaarCandidates = array_values(array_unique(
+                    array_filter([
+                        $aadhaarHash,
+                        strtolower(trim(
+                            (string) $businessProfile->aadhaar_hash
+                        )),
+                    ])
+                ));
+
+                $panCandidates = array_values(array_unique(
+                    array_filter([
+                        $panHash,
+                        strtolower(trim(
+                            (string) $businessProfile->pan_hash
+                        )),
+                    ])
+                ));
+
+                $duplicateAadhaar = DistributorProfile::where(
+                    'user_id',
+                    '!=',
+                    $distributor->id
+                )
+                    ->whereIn(
+                        DB::raw('LOWER(TRIM(aadhaar_hash))'),
+                        $aadhaarCandidates
+                    )
+                    ->exists();
+
+                if ($duplicateAadhaar) {
+                    return [
+                        'error' => 'Aadhaar is already associated with another distributor account.',
+                        'status' => 409,
+                    ];
+                }
+
+                $duplicatePan = DistributorProfile::where(
+                    'user_id',
+                    '!=',
+                    $distributor->id
+                )
+                    ->whereIn(
+                        DB::raw('LOWER(TRIM(pan_hash))'),
+                        $panCandidates
+                    )
+                    ->exists();
+
+                if ($duplicatePan) {
+                    return [
+                        'error' => 'PAN is already associated with another distributor account.',
+                        'status' => 409,
+                    ];
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Update missing Aadhaar and PAN hashes
+                |--------------------------------------------------------------------------
+                |
+                | Do not overwrite existing imported hashes.
+                |
+                */
+
+                if (
+                    trim((string) $businessProfile->aadhaar_hash) === ''
+                ) {
+                    $businessProfile->aadhaar_hash = $aadhaarHash;
+                }
+
+                if (
+                    trim((string) $businessProfile->pan_hash) === ''
+                ) {
+                    $businessProfile->pan_hash = $panHash;
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Update Aadhaar verification
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    !$businessProfile->aadhaar_verified ||
+                    empty($businessProfile->aadhaar_verified_at)
+                ) {
+                    $businessProfile->aadhaar_verified_at = $now;
+                }
+
+                $businessProfile->aadhaar_verified = 1;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Update PAN verification
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    !$businessProfile->pan_verified ||
+                    empty($businessProfile->pan_verified_at)
+                ) {
+                    $businessProfile->pan_verified_at = $now;
+                }
+
+                $businessProfile->pan_verified = 1;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Update Bank verification
+                |--------------------------------------------------------------------------
+                */
+
+                $businessProfile->bank_verified = 1;
+
+                // Clear previous rejection reason
                 $businessProfile->rejection_reason = null;
             }
 
-            $businessProfile->save();
+            /*
+            |--------------------------------------------------------------------------
+            | KYC REJECTED
+            |--------------------------------------------------------------------------
+            */
 
-            // Automatically update distributor status
-            $distributor->distributor_status = $newDistributorStatus;
-            $distributor->save();
+            if ($newKycStatus === 'rejected') {
+                $businessProfile->rejection_reason =
+                    $rejectionReason;
+
+                // Preserve individual verification history.
+                // Overall KYC status will be rejected.
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Update overall KYC and distributor status
+            |--------------------------------------------------------------------------
+            */
+
+            $businessProfile->kyc_status = $newKycStatus;
+
+            $distributor->distributor_status =
+                $newDistributorStatus;
+
+            /*
+            |--------------------------------------------------------------------------
+            | Check whether anything needs updating
+            |--------------------------------------------------------------------------
+            |
+            | Even if KYC is already verified, missing hashes
+            | and verification timestamps can still be updated.
+            |
+            */
+
+            $hasChanges =
+                $businessProfile->isDirty() ||
+                $distributor->isDirty() ||
+                empty($businessProfile->reviewed_at) ||
+                empty($businessProfile->kyc_status_updated_at);
+
+            if ($hasChanges) {
+
+                $businessProfile->kyc_status_updated_at = $now;
+
+                $businessProfile->reviewed_at = $now;
+
+                $businessProfile->save();
+
+                if ($distributor->isDirty()) {
+                    $distributor->save();
+                }
+            }
+
+            return [
+                'distributor' => $distributor,
+                'profile' => $businessProfile,
+                'has_changes' => $hasChanges,
+                'status_changed' => $statusChanged,
+            ];
+        });
+
+        /*
+        |--------------------------------------------------------------------------
+        | Handle validation errors
+        |--------------------------------------------------------------------------
+        */
+
+        if (isset($result['error'])) {
+            return response()->json([
+                'success' => false,
+                'message' => $result['error'],
+            ], $result['status']);
+        }
+
+        $distributor = $result['distributor'];
+
+        $businessProfile = $result['profile'];
+
+        /*
+        |--------------------------------------------------------------------------
+        | Send KYC notification
+        |--------------------------------------------------------------------------
+        |
+        | Send only if the actual KYC/distributor status
+        | or rejection reason has changed.
+        |
+        */
+
+        if ($result['status_changed']) {
 
             $eventType = $newKycStatus === 'verified'
                 ? 'distributor_kyc_approved'
                 : 'distributor_kyc_rejected';
 
             $templateData = [
-                'title'         => $newKycStatus === 'verified' ? 'KYC Verified' : 'KYC Rejected',
-                'message'       => $newKycStatus === 'verified'
-                    ? 'Your KYC has been verified and your distributor account is now active.'
+                'title' => $newKycStatus === 'verified'
+                    ? 'KYC Verified'
+                    : 'KYC Rejected',
+
+                'message' => $newKycStatus === 'verified'
+                    ? 'Your KYC has been verified and your distributor account status is now active.'
                     : "Your KYC was rejected. Reason: {$rejectionReason}",
-                'customer_name' => $distributor->full_name ?? $distributor->name ?? 'Distributor',
-                'phone'         => $distributor->phone,
-                'email'         => $distributor->email,
-                'approved_at'   => $newKycStatus === 'verified' ? now()->format('d M Y, h:i A') : '',
-                'rejected_at'   => $newKycStatus === 'rejected' ? now()->format('d M Y, h:i A') : '',
+
+                'customer_name' =>
+                    $distributor->full_name
+                    ?? $distributor->name
+                    ?? 'Distributor',
+
+                'phone' => $distributor->phone,
+
+                'email' => $distributor->email,
+
+                'approved_at' => $newKycStatus === 'verified'
+                    ? now()->format('d M Y, h:i A')
+                    : '',
+
+                'rejected_at' => $newKycStatus === 'rejected'
+                    ? now()->format('d M Y, h:i A')
+                    : '',
+
                 'rejection_reason' => $rejectionReason ?? '',
-                'url'           => rtrim(config('app.frontend_url', config('app.url')), '/') . '/dashboard',
+
+                'url' => rtrim(
+                    config(
+                        'app.frontend_url',
+                        config('app.url')
+                    ),
+                    '/'
+                ) . '/dashboard',
             ];
 
             try {
+
                 $this->notificationService->sendUserNotification(
                     $distributor,
                     $eventType,
                     $templateData,
                     ['database', 'mail']
                 );
+
             } catch (\Throwable $e) {
+
                 Log::error('KYC status notification failed', [
-                    'user_id'    => $distributor->id,
+                    'user_id' => $distributor->id,
                     'event_type' => $eventType,
-                    'error'      => $e->getMessage(),
+                    'exception_type' => get_class($e),
                 ]);
             }
-
-            // Send email notification to user with rejection reason if applicable
-            // $this->sendKycStatusEmail($distributor, $newKycStatus, $rejectionReason);
-
-            return response()->json([
-                'success' => true,
-                'message' => 'KYC and distributor status updated successfully.',
-                'data' => [
-                    'user_id' => $distributor->id,
-                    'kyc_status' => $businessProfile->kyc_status,
-                    'distributor_status' => $distributor->distributor_status,
-                    'rejection_reason' => $businessProfile->rejection_reason,
-                ],
-            ], 200);
-        } catch (\Throwable $e) {
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Something went wrong.',
-                'error' => $e->getMessage(),
-            ], 500);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Final response
+        |--------------------------------------------------------------------------
+        */
+
+        return response()->json([
+            'success' => true,
+
+            'message' => $result['has_changes']
+                ? 'KYC and distributor status updated successfully.'
+                : 'KYC and distributor status are already updated.',
+
+            'data' => [
+                'user_id' => $distributor->id,
+
+                'distributor_id' =>
+                    $distributor->distributor_id,
+
+                'kyc_status' =>
+                    $businessProfile->kyc_status,
+
+                'distributor_status' =>
+                    $distributor->distributor_status,
+
+                'rejection_reason' =>
+                    $businessProfile->rejection_reason,
+
+                'aadhaar_verified' =>
+                    (int) $businessProfile->aadhaar_verified,
+
+                'aadhaar_verified_at' =>
+                    $businessProfile->aadhaar_verified_at,
+
+                'pan_verified' =>
+                    (int) $businessProfile->pan_verified,
+
+                'pan_verified_at' =>
+                    $businessProfile->pan_verified_at,
+
+                'bank_verified' =>
+                    (int) $businessProfile->bank_verified,
+
+                'aadhaar_hash_status' =>
+                    trim((string) $businessProfile->aadhaar_hash) !== ''
+                        ? 'AVAILABLE'
+                        : 'MISSING',
+
+                'pan_hash_status' =>
+                    trim((string) $businessProfile->pan_hash) !== ''
+                        ? 'AVAILABLE'
+                        : 'MISSING',
+
+                'aadhaar_hash_length' =>
+                    strlen((string) $businessProfile->aadhaar_hash),
+
+                'pan_hash_length' =>
+                    strlen((string) $businessProfile->pan_hash),
+
+                'kyc_status_updated_at' =>
+                    $businessProfile->kyc_status_updated_at,
+
+                'reviewed_at' =>
+                    $businessProfile->reviewed_at,
+            ],
+        ], 200);
+
+    } catch (\Throwable $e) {
+
+        Log::error('KYC status update failed', [
+            'user_id' => $id,
+            'exception_type' => get_class($e),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Something went wrong while updating KYC status.',
+        ], 500);
     }
+}
+
+private function decryptKycValue(string $encrypted): string
+{
+    $value = decrypt($encrypted, false);
+
+    // Handle Laravel encrypt() serialized string
+    if (preg_match(
+        '/^s:\d+:"([^"]*)";$/sD',
+        $value,
+        $matches
+    )) {
+        return trim($matches[1]);
+    }
+
+    // Handle serialized integer
+    if (preg_match(
+        '/^i:(\d+);$/D',
+        $value,
+        $matches
+    )) {
+        return $matches[1];
+    }
+
+    // Handle Laravel encryptString()
+    return trim($value);
+}
 
     /**
      * Send KYC status email to user
