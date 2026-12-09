@@ -2680,23 +2680,17 @@ class GenealogyController extends Controller
     }
 
     /**
-     * Get CV counter data for a specific TC account and sales week.
-     *
-     * Returns live CV balances from memberDetails, the week's pairing result
-     * (if settled), and the current rank as both rank_no and rank_name.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return \Illuminate\Http\JsonResponse
+     * Read the selected tracking centre's current balances, pending CV by
+     * original sales week, and the separate settlement/pairing result.
      */
     public function cvCounter(Request $request)
     {
         $user = Auth::user();
-
-        if (!$user->distributor_id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Not registered on Ignite',
-            ], 422);
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+        if (empty($user->distributor_id)) {
+            return response()->json(['success' => false, 'message' => 'Not registered on Ignite'], 422);
         }
 
         $validator = Validator::make($request->all(), [
@@ -2704,76 +2698,236 @@ class GenealogyController extends Controller
             'year'    => 'required|integer|min:2020|max:2100',
             'week_no' => 'required|integer|min:1|max:53',
         ]);
-
         if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'errors'  => $validator->errors(),
-            ], 422);
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
 
-        $baId   = trim($request->ba_id);
-        $year   = (int) $request->year;
+        $baId = trim($request->ba_id);
+        $year = (int) $request->year;
         $weekNo = (int) $request->week_no;
+        $ownBaId = trim((string) $user->distributor_id);
+        $ownBase = preg_replace('/(?:-\d{3,})+$/', '', $ownBaId);
+        // Reject unrelated BA IDs before fetching any of their data.
+        if (!preg_match('/^' . preg_quote($ownBase, '/') . '(?:-\d{3,})*$/D', $baId)) {
+            return response()->json(['success' => false, 'message' => 'This tracking centre does not belong to your account.'], 403);
+        }
 
-        // 1) Live CV from memberDetails
-        $member = $this->fetchMemberDetails($baId);
-
-        // 2) Week's pairing result
-        $pairingRow = null;
+        // Verify actual node ownership using Ignite member IDs, not just a BA prefix.
         try {
-            $resp = $this->ignite->pairings($year, $weekNo, $baId);
-            if (($resp['code'] ?? null) === ResultCode::OK->value) {
-                $pairingRow = $resp['data']['rows'][0] ?? null;
+            $ownResponse = $this->ignite->memberDetails($ownBaId);
+            $ownMember = $ownResponse['data'] ?? [];
+            if (($ownResponse['code'] ?? null) !== ResultCode::OK->value || empty($ownMember['member_id'])) {
+                throw new \RuntimeException('Unable to verify the authenticated Ignite account.');
+            }
+            $memberResponse = $baId === $ownBaId ? $ownResponse : $this->ignite->memberDetails($baId);
+            if (($memberResponse['code'] ?? null) === ResultCode::MEMBER_NOT_FOUND->value) {
+                return response()->json(['success' => false, 'message' => 'Tracking centre not found.'], 404);
+            }
+            $member = $memberResponse['data'] ?? [];
+            if (($memberResponse['code'] ?? null) !== ResultCode::OK->value || empty($member['member_id'])) {
+                throw new \RuntimeException('Unable to read selected Ignite member.');
+            }
+            $ownMainId = (string) (($ownMember['main_member_id'] ?? null) ?:  $ownMember['member_id']);
+            $selectedMainId = (string) (($member['main_member_id'] ?? null) ?:  $member['member_id']);
+            if ($ownMainId !== $selectedMainId) {
+                return response()->json(['success' => false, 'message' => 'This tracking centre does not belong to your account.'], 403);
             }
         } catch (\Throwable $e) {
-            Log::warning('pairings failed', [
-                'ba_id' => $baId,
-                'error' => $e->getMessage(),
-            ]);
+            Log::warning('CV counter member verification failed', ['ba_id' => $baId, 'error' => $e->getMessage()]);
+            return response()->json(['success' => false, 'message' => 'Unable to verify tracking centre with Ignite.'], 503);
         }
 
-        // 3) Rank name lookup from planRanks (cached)
-        $rankNo    = (int) ($member['rank_no'] ?? 0);
-        $rankNames = $this->getRankNames();          // [rank_no => name]
-        $rankName  = $rankNo > 0
-            ? ($rankNames[$rankNo] ?? 'Unranked')
-            : 'Unranked';
-
-        // 4) Week-result rank name (settled week has its own rank_no)
-        $weekRankName = null;
-        if (!empty($pairingRow['rank_no'])) {
-            $weekRankNo   = (int) $pairingRow['rank_no'];
-            $weekRankName = $weekRankNo > 0
-                ? ($rankNames[$weekRankNo] ?? 'Unranked')
-                : 'Unranked';
+        $period = $this->getCvCounterSalesWeek($year, $weekNo);
+        if ($period['status'] === 'invalid_week') {
+            return response()->json(['success' => false, 'message' => 'The selected sales week does not exist in the Ignite calendar.'], 422);
         }
+        $weeklyCv = $this->getCvCounterWeeklyCv($baId, $year, $weekNo, $period['status']);
+
+        // Pairing rows are settlement results, not original sales-week CV credits.
+        $pairingRow = null;
+        $pairingStatus = $period['status'] === 'future' ? 'future_week' : 'api_unavailable';
+        if ($period['status'] !== 'future') {
+            try {
+                $resp = $this->ignite->pairings($year, $weekNo, $baId);
+                if (($resp['code'] ?? null) !== ResultCode::OK->value || !is_array($resp['data']['rows'] ?? null)) {
+                    throw new \RuntimeException('Invalid pairing response or Ignite code ' . ($resp['code'] ?? 'missing'));
+                }
+                $rows = $resp['data']['rows'];
+                if (count($rows) > 1) {
+                    throw new \RuntimeException('Unexpected multiple rows for one tracking centre.');
+                }
+                if ($rows !== []) {
+                    $row = reset($rows);
+                    if (!is_array($row) || (string) ($row['member_id'] ?? '') !== (string) $member['member_id']) {
+                        throw new \RuntimeException('Pairing row does not match the selected tracking centre.');
+                    }
+                    $pairingRow = $row;
+                    $pairingStatus = 'available';
+                } else {
+                    $pairingStatus = match ($period['is_settled']) {
+                        true => 'no_pairing_record',
+                        false => 'pending_settlement',
+                        default => 'settlement_unknown',
+                    };
+                }
+            } catch (\Throwable $e) {
+                Log::warning('CV counter pairings failed', ['ba_id' => $baId, 'year' => $year, 'week_no' => $weekNo, 'error' => $e->getMessage()]);
+            }
+        }
+
+        $rankNo = (int) ($member['rank_no'] ?? 0);
+        $rankNames = $this->getRankNames();
+        $rankName = $rankNames[$rankNo] ?? 'Unranked';
+        $weekRankName = isset($pairingRow['rank_no']) ? ($rankNames[(int) $pairingRow['rank_no']] ?? 'Unranked') : null;
 
         return response()->json([
             'success' => true,
             'data' => [
                 'ba_id' => $baId,
-                'week'  => [
-                    'year'    => $year,
+                'week' => [
+                    'year' => $year,
                     'week_no' => $weekNo,
+                    'start_at' => $period['start_at'],
+                    'end_at' => $period['end_at'], // exclusive, IST
+                    'timezone' => 'Asia/Kolkata',
+                    'is_current' => $period['status'] === 'current',
                 ],
                 'current' => [
-                    'cv_left'           => $member['cv_left']           ?? '0.0000',
-                    'cv_right'          => $member['cv_right']          ?? '0.0000',
-                    'floating_cv_left'  => $member['floating_cv_left']  ?? '0.0000',
-                    'floating_cv_right' => $member['floating_cv_right'] ?? '0.0000',
-                    'total_cv_left'     => $member['total_cv_left']     ?? '0.0000',
-                    'total_cv_right'    => $member['total_cv_right']    ?? '0.0000',
-                    'rank_no'           => $rankNo,
-                    'rank_name'         => $rankName,
-                    'total_steps'       => $member['total_steps']       ?? 0,
+                    'cv_left' => $member['cv_left'] ?? null,
+                    'cv_right' => $member['cv_right'] ?? null,
+                    'floating_cv_left' => $member['floating_cv_left'] ?? null,
+                    'floating_cv_right' => $member['floating_cv_right'] ?? null,
+                    'total_cv_left' => $member['total_cv_left'] ?? null,
+                    'total_cv_right' => $member['total_cv_right'] ?? null,
+                    'rank_no' => $rankNo,
+                    'rank_name' => $rankName,
+                    'total_steps' => $member['total_steps'] ?? null,
                 ],
-                'week_result' => $pairingRow
-                    ? array_merge($pairingRow, ['rank_name' => $weekRankName])
-                    : null,
-                'is_settled'  => $pairingRow !== null,
+                'weekly_cv' => $weeklyCv,
+                'weekly_left_cv' => $weeklyCv['left_cv'],
+                'weekly_right_cv' => $weeklyCv['right_cv'],
+                'week_result' => $pairingRow ? array_merge($pairingRow, ['rank_name' => $weekRankName]) : null,
+                'is_settled' => $period['is_settled'],
+                'calendar_is_settled' => $period['calendar_is_settled'],
+                'settlement_status' => $period['settlement_status'],
+                'pairing_status' => $pairingStatus,
             ],
         ]);
+    }
+
+    /** Resolve a sales week from the live Ignite calendar; do not infer settlement from pairing rows. */
+    private function getCvCounterSalesWeek(int $year, int $weekNo): array
+    {
+        $result = [
+            'status' => 'calendar_unavailable', 'start_at' => null, 'end_at' => null,
+            'is_settled' => null, 'calendar_is_settled' => null, 'settlement_status' => 'unknown',
+        ];
+        try {
+            $resp = $this->ignite->salesCalendar($year);
+            if (($resp['code'] ?? null) !== ResultCode::OK->value || !is_array($resp['data']['months'] ?? null)) {
+                throw new \RuntimeException('Invalid Ignite sales calendar.');
+            }
+            foreach ($resp['data']['months'] as $month) {
+                foreach ($month['weeks'] ?? [] as $week) {
+                    if ((int) ($week['week_no'] ?? 0) !== $weekNo || (int) ($week['year'] ?? $year) !== $year) continue;
+                    if (empty($week['start_at']) || empty($week['end_at'])) {
+                        throw new \RuntimeException('Missing sales week boundaries.');
+                    }
+                    $utc8 = new \DateTimeZone('Asia/Singapore');
+                    $ist = new \DateTimeZone('Asia/Kolkata');
+                    $start = new \DateTimeImmutable($week['start_at'], $utc8);
+                    $end = new \DateTimeImmutable($week['end_at'], $utc8);
+                    if ($end <= $start) throw new \RuntimeException('Invalid sales week boundaries.');
+                    $now = new \DateTimeImmutable('now', $utc8);
+                    $rawSettled = is_bool($week['is_settled'] ?? null) ? $week['is_settled'] : null;
+                    $status = $now < $start ? 'future' : ($now < $end ? 'current' : 'historical');
+                    $settled = $status === 'historical' ? $rawSettled : false;
+                    $settlementStatus = $settled === null ? 'unknown' : ($settled ? 'settled' : 'pending');
+                    // The supplied calendar marked the current week as settled before its end.
+                    if ($status !== 'historical' && $rawSettled === true) {
+                        $settlementStatus = 'calendar_conflict';
+                        Log::warning('Ignite sales week marked settled before end', ['year' => $year, 'week_no' => $weekNo]);
+                    }
+                    return [
+                        'status' => $status,
+                        'start_at' => $start->setTimezone($ist)->format('Y-m-d H:i:s'),
+                        'end_at' => $end->setTimezone($ist)->format('Y-m-d H:i:s'),
+                        'is_settled' => $settled,
+                        'calendar_is_settled' => $rawSettled,
+                        'settlement_status' => $settlementStatus,
+                    ];
+                }
+            }
+            $result['status'] = 'invalid_week';
+        } catch (\Throwable $e) {
+            Log::warning('CV counter sales calendar failed', ['year' => $year, 'week_no' => $weekNo, 'error' => $e->getMessage()]);
+        }
+        return $result;
+    }
+
+    /** Sum signed pending network CV for one original sales week and one authorized TC. */
+    private function getCvCounterWeeklyCv(string $baId, int $year, int $weekNo, string $periodStatus): array
+    {
+        $result = [
+            'year' => $year, 'week_no' => $weekNo, 'week_label' => sprintf('%d-W%02d', $year, $weekNo),
+            'left_cv' => null, 'right_cv' => null, 'total_cv' => null, 'transaction_count' => null,
+            'source' => 'ignite_floating_cv_txs', 'scope' => 'pending_network_cv_by_sales_week',
+            'status' => 'calendar_unavailable',
+        ];
+        if ($periodStatus === 'future') {
+            $result['status'] = 'future_week';
+            return $result;
+        }
+        if (!in_array($periodStatus, ['current', 'historical'], true)) return $result;
+
+        try {
+            $afterId = 0;
+            $left = 0.0;
+            $right = 0.0;
+            $count = 0;
+            for ($page = 0; $page < 100; $page++) {
+                $resp = $this->ignite->floatingCvTxs($baId, $afterId, 500);
+                $data = $resp['data'] ?? [];
+                if (($resp['code'] ?? null) !== ResultCode::OK->value || !is_array($data['rows'] ?? null) || !is_bool($data['has_more'] ?? null)) {
+                    throw new \RuntimeException('Invalid floating CV response or Ignite code ' . ($resp['code'] ?? 'missing'));
+                }
+                $lastId = $afterId;
+                foreach ($data['rows'] as $row) {
+                    $id = (int) ($row['id'] ?? 0);
+                    $rowYear = (int) ($row['sales_week']['year'] ?? 0);
+                    $rowWeek = (int) ($row['sales_week']['week_no'] ?? 0);
+                    $side = (int) ($row['side'] ?? 0);
+                    $amount = $row['amount'] ?? null;
+                    if ($id <= $lastId || $rowYear < 1 || $rowWeek < 1 || $rowWeek > 53 || !in_array($side, [1, 2], true) || !is_numeric($amount) || !is_finite((float) $amount)) {
+                        throw new \RuntimeException('Invalid CV row or pagination cursor.');
+                    }
+                    $lastId = $id;
+                    if ($rowYear !== $year || $rowWeek !== $weekNo) continue;
+                    if ($side === 1) $left += (float) $amount;
+                    else $right += (float) $amount;
+                    $count++;
+                }
+                if (!$data['has_more']) {
+                    $result['transaction_count'] = $count;
+                    if ($periodStatus === 'historical' && $count === 0) {
+                        $result['status'] = 'historical_unavailable';
+                        return $result;
+                    }
+                    $result['left_cv'] = round($left, 4);
+                    $result['right_cv'] = round($right, 4);
+                    $result['total_cv'] = round($left + $right, 4);
+                    $result['status'] = $periodStatus === 'current' ? 'current_pending' : 'historical_pending_only';
+                    return $result;
+                }
+                if ($lastId <= $afterId) throw new \RuntimeException('CV pagination did not advance.');
+                $afterId = $lastId;
+            }
+            throw new \RuntimeException('CV pagination safety limit reached.');
+        } catch (\Throwable $e) {
+            Log::warning('CV counter weekly CV failed', ['ba_id' => $baId, 'year' => $year, 'week_no' => $weekNo, 'error' => $e->getMessage()]);
+            $result['status'] = 'api_unavailable';
+            return $result;
+        }
     }
 
     /**
