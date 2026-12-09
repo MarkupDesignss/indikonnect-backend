@@ -295,11 +295,21 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            if (!self::validPortalPhone((string) $request->phone)) {
+                return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'customer-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
             if (Cache::has($this->registrationPhoneChallengeKey((string) $request->phone))) {
                 $this->placementProblem('phone', 'A distributor verification is pending for this phone.', 409);
             }
             $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
+            if ($request->input('intent') === 'login' && (!$user || !$user->is_registered)) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in. Please complete registration or contact support.', 422);
+            }
+            if ($user && !$user->is_active) {
+                return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
+            }
             // Check if user exists and is a registered distributor
             if ($user && ($user->account_type !== 'customer' || !empty($user->distributor_id))) {
                 return response()->json([
@@ -365,6 +375,9 @@ class AuthController extends Controller
                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
+            if ($request->input('intent') === 'login' && $request->attributes->get('registration_conflict_code') === 'DUPLICATE_PHONE') {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in with this mobile number. Please contact support to verify account ownership.', 409);
+            }
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Send OTP error: ' . $e->getMessage()));
@@ -498,6 +511,10 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            if (!self::validPortalPhone((string) $request->phone)) {
+                return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'customer-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) { return $limited; }
             $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
@@ -4808,7 +4825,7 @@ class AuthController extends Controller
         }
     }
 
-    private function compareRegistrationKycOwners(string $type, string $value, int $ownerId): void
+    private function compareRegistrationKycOwners(string $type, string $value, int $ownerId, bool $strictUnreadable = true): void
     {
         $field = 'encrypted_' . $type;
         $legacyField = $type === 'aadhaar' ? 'complete_aadhar_card' : 'complete_pan_card';
@@ -4846,7 +4863,7 @@ class AuthController extends Controller
                 $duplicate();
             }
         }
-        if ($unreadable) {
+        if ($unreadable && $strictUnreadable) {
             $this->registrationAudit('[REGISTRATION][KYC_COMPARISON_UNAVAILABLE]', ['identity_type' => $type], 'warning');
             $this->placementProblem($field, 'Identity validation is temporarily unavailable. Please contact support or try again later.', 503);
         }
@@ -7438,11 +7455,12 @@ class AuthController extends Controller
     // }
     public function distributorLogin(Request $request)
     {
+        $accountLock = null;
         try {
             $validator = Validator::make($request->all(), [
                 'email'          => 'nullable|required_without:distributor_id|email',
-                'distributor_id' => 'nullable|required_without:email|string',
-                'password'       => 'required|string',
+                'distributor_id' => 'nullable|required_without:email|string|max:64',
+                'password'       => 'required|string|max:1024',
             ]);
 
             if ($validator->fails()) {
@@ -7452,34 +7470,41 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            /*
-             * Build the base query — only distributor accounts.
-             */
-            $userQuery = User::where('account_type', 'distributor');
-
-            /*
-             * Determine which credential was supplied.
-             * (Both could technically be sent — email takes priority,
-             *  but you can also reject that case if you want strictness.)
-             */
-            if ($request->filled('email')) {
-                $userQuery->where('email', $request->email);
-                $loginType = 'email';
+            // Never select an account by an ambiguous contact. A supplied BA ID
+            // takes precedence; an additional email must match that exact account.
+            $loginType = $request->filled('distributor_id') ? 'distributor_id' : 'email';
+            if ($loginType === 'distributor_id') {
+                $ba = $this->registrationBaBase((string) $request->distributor_id);
+                if (!preg_match('/^[A-Z0-9]+$/D', $ba)) {
+                    return $this->portalAuthError('INVALID_CREDENTIALS', 'Enter a valid BA ID and password.', 422);
+                }
+                $matches = User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->limit(2)->get();
             } else {
-                $userQuery->where('distributor_id', $request->distributor_id);
-                $loginType = 'distributor_id';
+                $matches = self::contactLookupQuery('email', (string) $request->email)->useWritePdo()->limit(2)->get();
+            }
+            if ($matches->count() > 1) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', $loginType === 'email'
+                    ? 'Unable to sign in with this email. Please use your BA ID and password or contact support.'
+                    : 'Account ownership requires review. Please contact support.', 409);
+            }
+            $user = $matches->first();
+            if (!$user || $user->account_type !== 'distributor' || ($request->filled('email') &&
+                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
+                return $this->portalAuthError('INVALID_CREDENTIALS', 'Invalid login details. Please check your BA ID or email and password.', 422);
+            }
+            $accountLock = $this->portalAccountLock((int) $user->id);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            // Revalidate the selected identity after taking the account lock.
+            if ($user->account_type !== 'distributor' || ($loginType === 'distributor_id' &&
+                $this->registrationBaBase((string) $user->distributor_id) !== $ba) || ($request->filled('email') &&
+                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
+                return $this->portalAuthError('INVALID_CREDENTIALS', 'Invalid login details. Please try again.', 422);
+            }
+            if ($loginType === 'email' && self::contactLookupQuery('email', (string) $user->email)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Please use your BA ID and password or contact support.', 409);
             }
 
-            $user = $userQuery->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => $loginType === 'email'
-                        ? 'No distributor account found with this email.'
-                        : 'No distributor account found with this distributor ID.',
-                ], 422);
-            }
+            if ($limited = $this->portalRateLimit($request, 'distributor-password', (string) $user->id, 10, 100, 600)) { return $limited; }
 
             // Check if user is registered
             if ($user->is_registered == 0) {
@@ -7493,7 +7518,7 @@ class AuthController extends Controller
             if (empty($user->password)) {
                 return response()->json([
                     'status'  => false,
-                    'message' => 'Password not set. Please use OTP login or reset your password.',
+                    'message' => 'Password not set. Please use account recovery or contact support.',
                 ], 422);
             }
 
@@ -7525,6 +7550,10 @@ class AuthController extends Controller
             //     ], 422);
             // }
 
+            // Known BA/KYC ownership conflicts require manual review.
+            $this->assertPortalIdentity($user);
+            $contactReview = $this->portalContactReview($user);
+
             // Generate tokens
             $token        = $user->createToken('distributor-auth')->plainTextToken;
             $refreshToken = Str::random(100);
@@ -7555,6 +7584,8 @@ class AuthController extends Controller
                 'token'         => $token,
                 'expires_in'    => 3600,
                 'refresh_token' => $refreshToken,
+                'contact_review_required' => $contactReview,
+                'contact_review_message' => $contactReview ? 'Please contact support to resolve your shared contact details.' : null,
                 'user'          => [
                     'id'                 => $user->id,
                     'full_name'          => $user->full_name,
@@ -7583,12 +7614,13 @@ class AuthController extends Controller
                     'registration_completed' => $distributorProfile->registration_completed,
                 ] : null,
             ]);
-        } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Distributor login error: ' . $e->getMessage()));
-            return response()->json([
-                'status'  => false,
-                'message' => $e->getMessage(),
-            ], 500);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('Distributor login failed', ['exception' => get_class($e)]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to sign in right now. Please try again later.', 503);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
         }
     }
 
@@ -7812,9 +7844,10 @@ class AuthController extends Controller
      */
     public function refreshToken(Request $request)
     {
+        $accountLock = null;
         try {
             $request->validate([
-                'refresh_token' => 'required'
+                'refresh_token' => 'required|string|max:200'
             ]);
 
             $hashedToken = hash('sha256', $request->refresh_token);
@@ -7828,7 +7861,10 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            if ($refreshToken->expires_at->isPast()) {
+            $accountLock = $this->portalAccountLock((int) $refreshToken->user_id);
+            $refreshToken = RefreshToken::where('token', $hashedToken)->first();
+            if (!$refreshToken) { return $this->portalAuthError('INVALID_REFRESH_TOKEN', 'Invalid refresh token. Please sign in again.', 401); }
+            if (!$refreshToken->expires_at || $refreshToken->expires_at->isPast()) {
                 $refreshToken->delete();
                 return response()->json([
                     'status' => false,
@@ -7836,7 +7872,13 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::find($refreshToken->user_id);
+            $user = User::query()->useWritePdo()->find($refreshToken->user_id);
+            if (!$user || !$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer', 'distributor'], true)) {
+                $refreshToken->delete();
+                return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
+            }
+            if ($user->account_type === 'distributor') { $this->assertPortalIdentity($user); }
+            else { $this->assertCustomerPortalPhone($user); }
             $newAccessToken = $user->createToken('auth_token')->plainTextToken;
 
             $newRefreshToken = Str::random(100);
@@ -7853,11 +7895,13 @@ class AuthController extends Controller
                 'expires_in' => 3600,
                 'refresh_token' => $newRefreshToken
             ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('Token refresh failed', ['exception' => get_class($e)]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to refresh session. Please try again.', 503);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
         }
     }
 
@@ -9941,197 +9985,249 @@ class AuthController extends Controller
     /**
      * Forgot Password - Send OTP
      */
+    private function portalAuthError(string $code, string $message, int $status): JsonResponse
+    {
+        return response()->json(['status' => false, 'message' => $message, 'code' => $code,
+            'retryable' => in_array($status, [429, 503], true)], $status);
+    }
+
+    private static function validPortalPhone(string $phone): bool
+    {
+        return preg_match('/^\+?[0-9]{10,15}$/D', self::contactPhoneKey($phone)) === 1;
+    }
+
+    private function portalAccountLock(int $userId)
+    {
+        $lock = Cache::lock('idk:portal:account:' . $userId, 120);
+        if (!$lock->get()) {
+            $this->placementProblem('account', 'Account access is busy. Please try again shortly.', 503);
+        }
+        return $lock;
+    }
+
+    private function portalReviewRequired(User $user): never
+    {
+        self::runLogSafely(fn () => Log::warning('[AUTH][IDENTITY_REVIEW_REQUIRED]', ['user_id' => $user->id]));
+        $this->duplicateRegistration('account', 'IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409);
+    }
+
+    private function assertCustomerPortalPhone(User $user): void
+    {
+        if (empty($user->phone) || !self::validPortalPhone((string) $user->phone) || !empty($user->distributor_id) ||
+            self::contactLookupQuery('phone', (string) $user->phone)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+            $this->portalReviewRequired($user);
+        }
+        $this->assertHistoricalContactOwner('phone', (string) $user->phone, (int) $user->id);
+    }
+
+    private function portalContactReview(User $user): bool
+    {
+        foreach (['email', 'phone'] as $field) {
+            if (empty($user->{$field})) { continue; }
+            if (self::contactLookupQuery($field, (string) $user->{$field})->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+                return true;
+            }
+            try { $this->assertHistoricalContactOwner($field, (string) $user->{$field}, (int) $user->id); }
+            catch (\Illuminate\Validation\ValidationException $e) {
+                if ($e->status !== 409) { throw $e; }
+                request()->attributes->remove('registration_conflict_code');
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Gate only confirmed comparable KYC conflicts and BA ownership conflicts.
+     *  Historical unknown hashing algorithms/missing KYC are not proof of identity.
+     */
+    private function assertPortalIdentity(User $user): void
+    {
+        $ba = $this->registrationBaBase((string) $user->distributor_id);
+        if (!$user->is_active || !$user->is_registered || !preg_match('/^[A-Z0-9]+$/D', $ba) ||
+            in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true) ||
+            User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->where('id', '<>', $user->id)->exists()) {
+            $this->portalReviewRequired($user);
+        }
+        if (\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities') &&
+            DB::table('ignite_registration_legacy_identities')->useWritePdo()->where('ba_id', $ba)->where('user_id', '<>', $user->id)->exists()) {
+            $this->portalReviewRequired($user);
+        }
+        $profiles = DB::table('distributor_profiles')->useWritePdo()->where('user_id', $user->id)
+            ->get(['encrypted_aadhaar', 'encrypted_pan', 'aadhaar_hash', 'pan_hash']);
+        foreach (['aadhaar' => 'complete_aadhar_card', 'pan' => 'complete_pan_card'] as $type => $legacyField) {
+            $field = 'encrypted_' . $type;
+            $hashField = $type . '_hash';
+            $stored = [$user->{$legacyField}];
+            foreach ($profiles as $profile) {
+                $stored[] = $profile->{$field};
+                $hash = strtolower(trim((string) $profile->{$hashField}));
+                // Same stored 64-digit hexadecimal hash is a review signal; do not infer the hashing algorithm.
+                if (preg_match('/^[a-f0-9]{64}$/D', $hash) && DB::table('distributor_profiles')->useWritePdo()
+                    ->where('user_id', '<>', $user->id)->whereRaw('LOWER(TRIM(`' . $hashField . '`)) = ?', [$hash])->exists()) {
+                    $this->portalReviewRequired($user);
+                }
+            }
+            $values = [];
+            foreach ($stored as $item) {
+                if ($item === null || trim((string) $item) === '') { continue; }
+                $value = self::readRegistrationKyc($type, $item);
+                if ($value === null) {
+                    // Unknown own encrypted identity must be reviewed; unrelated unreadable
+                    // accounts do not cause a blanket outage of legacy login.
+                    $this->portalReviewRequired($user);
+                }
+                $values[] = $value;
+            }
+            if (count(array_unique($values)) > 1) { $this->portalReviewRequired($user); }
+            foreach (array_unique($values) as $value) {
+                try { $this->compareRegistrationKycOwners($type, $value, (int) $user->id, false); }
+                catch (\Illuminate\Validation\ValidationException $e) {
+                    if ($e->status === 409) { $this->portalReviewRequired($user); }
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    /** Enforce limits for each identifier and for IPs; no raw identifiers in cache keys. */
+    private function portalRateLimit(Request $request, string $purpose, string $identifier, int $perIdentity, int $perIp, int $seconds): ?JsonResponse
+    {
+        $prefix = 'idk:auth:' . $purpose . ':';
+        $keys = [[$prefix . 'identity:' . hash_hmac('sha256', $identifier, (string) config('app.key')), $perIdentity],
+            [$prefix . 'ip:' . hash('sha256', (string) $request->ip()), $perIp]];
+        foreach ($keys as [$key, $limit]) {
+            if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($key, $limit)) {
+                return $this->portalAuthError('TOO_MANY_ATTEMPTS', 'Too many attempts. Please try again later.', 429);
+            }
+        }
+        foreach ($keys as [$key, $limit]) { \Illuminate\Support\Facades\RateLimiter::hit($key, $seconds); }
+        return null;
+    }
+
+    /** A shared email is never a recovery factor, even with an explicit BA ID. */
+    private function portalRecoveryUser(Request $request): ?User
+    {
+        $matches = self::contactLookupQuery('email', (string) $request->email)->useWritePdo()->limit(2)->get();
+        if ($matches->count() !== 1) { return null; }
+        $user = $matches->first();
+        if ($user->account_type !== 'distributor' || !$user->is_active || !$user->is_registered || !$user->email_verified_at ||
+            in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true)) { return null; }
+        if ($request->filled('distributor_id') && $this->registrationBaBase((string) $request->distributor_id) !== $this->registrationBaBase((string) $user->distributor_id)) { return null; }
+        $this->assertHistoricalContactOwner('email', (string) $user->email, (int) $user->id);
+        return $user;
+    }
+
+    private function portalRecoveryKey(User $user): string
+    {
+        return 'idk:auth:reset:v2:' . $user->id . ':' . hash_hmac('sha256', self::contactEmailKey((string) $user->email), (string) config('app.key'));
+    }
+
+    private function portalRecoveryVersion(User $user): string
+    {
+        return hash_hmac('sha256', json_encode([(int) $user->id, (string) $user->distributor_id, self::contactEmailKey((string) $user->email), (string) $user->password], JSON_THROW_ON_ERROR), (string) config('app.key'));
+    }
+
+    /** All reset stages use the same account lock as login and refresh. */
+    private function portalPasswordRecovery(Request $request, string $stage): JsonResponse
+    {
+        $contactLocks = [];
+        $accountLock = null;
+        try {
+            $rules = ['email' => 'required|email|max:255', 'distributor_id' => 'nullable|string|max:64'];
+            if ($stage === 'verify') { $rules['otp'] = 'required|digits:6'; }
+            if ($stage === 'reset') {
+                $rules['reset_token'] = 'required|string|size:64';
+                $rules['password'] = ['required', 'string', 'max:72', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->mixedCase()->numbers()->symbols()];
+            }
+            $validator = Validator::make($request->all(), $rules);
+            if ($validator->fails()) {
+                return response()->json(['status' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'reset-' . $stage, self::contactEmailKey((string) $request->email), $stage === 'send' ? 3 : 5, 30, 600)) { return $limited; }
+            $contactLocks = $this->registrationContactLocks($request);
+            $user = $this->portalRecoveryUser($request);
+            if (!$user) { return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to recover this account online. Please contact support to verify ownership.', 409); }
+            $accountLock = $this->portalAccountLock((int) $user->id);
+            $confirmed = $this->portalRecoveryUser($request);
+            if (!$confirmed || (int) $confirmed->id !== (int) $user->id) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Account details changed. Please contact support.', 409);
+            }
+            $user = $confirmed;
+            $this->assertPortalIdentity($user);
+            $key = $this->portalRecoveryKey($user);
+            $version = $this->portalRecoveryVersion($user);
+            if ($stage === 'send') {
+                // Separate from registration/login OTP columns. Invalidate all previous reset proofs.
+                Cache::forget($key);
+                $otp = (string) random_int(100000, 999999);
+                $record = ['phase' => 'otp', 'proof' => hash_hmac('sha256', $key . ':' . $otp, (string) config('app.key')),
+                    'version' => $version, 'expires_at' => now()->addMinutes(10)->timestamp, 'attempts' => 0];
+                if (!Cache::put($key, $record, 600)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start recovery. Please try again.', 503); }
+                try { Mail::mailer('mailgun')->to(trim((string) $user->email))->send(new PasswordResetOtpMail($user, $otp)); }
+                catch (\Throwable $e) {
+                    Cache::forget($key);
+                    self::runLogSafely(fn () => Log::error('[AUTH][RESET_DELIVERY_FAILED]', ['user_id' => $user->id, 'exception' => get_class($e)]));
+                    return $this->portalAuthError('OTP_DELIVERY_FAILED', 'Unable to send OTP. Please try again later.', 503);
+                }
+                return response()->json(['status' => true, 'message' => 'OTP sent to your email', 'expires_in' => 600]);
+            }
+            $record = Cache::get($key);
+            if (!is_array($record) || !hash_equals($version, (string) ($record['version'] ?? '')) || ($record['expires_at'] ?? 0) <= now()->timestamp) {
+                Cache::forget($key);
+                return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Recovery expired. Please request a new OTP.', 422);
+            }
+            if ($stage === 'verify') {
+                if (($record['phase'] ?? '') !== 'otp') { return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Request a new OTP to restart recovery.', 422); }
+                if (!hash_equals((string) $record['proof'], hash_hmac('sha256', $key . ':' . (string) $request->otp, (string) config('app.key')))) {
+                    $record['attempts']++;
+                    if ($record['attempts'] >= 5) { Cache::forget($key); }
+                    else { Cache::put($key, $record, max(1, $record['expires_at'] - now()->timestamp)); }
+                    return $this->portalAuthError('INVALID_OTP', 'Invalid or expired OTP. Please try again.', 422);
+                }
+                $token = bin2hex(random_bytes(32));
+                // OTP is consumed immediately, replaced by a single-use proof bound to this exact user.
+                if (!Cache::put($key, ['phase' => 'verified', 'proof' => hash('sha256', $token), 'version' => $version,
+                    'expires_at' => now()->addMinutes(5)->timestamp], 300)) {
+                    Cache::forget($key);
+                    return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to verify recovery. Please request a new OTP.', 503);
+                }
+                return response()->json(['status' => true, 'message' => 'OTP verified successfully', 'reset_token' => $token, 'expires_in' => 300]);
+            }
+            if (($record['phase'] ?? '') !== 'verified' || !hash_equals((string) $record['proof'], hash('sha256', (string) $request->reset_token))) {
+                return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Please verify your OTP before resetting your password.', 422);
+            }
+            // MyISAM cannot roll back. Consume proof and revoke old sessions before updating password.
+            if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete recovery. Please restart.', 503); }
+            $user->tokens()->delete();
+            RefreshToken::where('user_id', $user->id)->delete();
+            $user->update(['password' => Hash::make((string) $request->password), 'otp' => null, 'otp_expires_at' => null,
+                'remember_token' => null, 'temp_token' => null, 'temp_verification_token' => null]);
+            self::runLogSafely(fn () => Log::info('[AUTH][PASSWORD_RESET_COMPLETED]', ['user_id' => $user->id]));
+            return response()->json(['status' => true, 'message' => 'Password reset successfully. Please sign in again.']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('[AUTH][RECOVERY_FAILED]', ['exception' => get_class($e), 'stage' => $stage]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete account recovery. Please try again later.', 503);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+        }
+    }
+
     public function forgotPassword(Request $request)
     {
-        try {
-            $validator = Validator::make($request->all(), [
-                'email' => 'required|email|max:255',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
-            }
-
-            $user = User::where('email', $request->email)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Email not registered',
-                ], 422);
-            }
-
-            if ($user->is_registered == 0) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete your registration first',
-                ], 422);
-            }
-
-            if ($user->account_type == 'customer') {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please enter a valid email address registered with a Distributor account.',
-                ], 422);
-            }
-
-            // Generate secure OTP
-            $otp = random_int(100000, 999999);
-
-            // Store OTP with expiry
-            $user->update([
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(10),
-            ]);
-
-            // Send OTP through Mailgun API
-            try {
-                // Mail::raw(
-                //     "Your IndieKonnect password reset OTP is {$otp}. "
-                //     . "This OTP is valid for 10 minutes. "
-                //     . "Please do not share this OTP with anyone.",
-                //     function ($message) use ($user) {
-                //         $message->to($user->email)
-                //             ->subject('IndieKonnect Password Reset OTP');
-                //     }
-                // );
-                // Mail::mailer('mailgun')->raw(
-                //     "Your IndieKonnect password reset OTP is {$otp}. "
-                //         . "This OTP is valid for 10 minutes. "
-                //         . "Please do not share this OTP with anyone.",
-                //     function ($message) use ($user) {
-                //         $message->to($user->email)
-                //             ->subject('IndieKonnect Password Reset OTP');
-                //     }
-                // );
-                Mail::mailer('mailgun')->to($user->email)
-                    ->send(new PasswordResetOtpMail($user, $otp));
-
-                self::runLogSafely(fn () => Log::info('Password reset OTP accepted by Mailgun', [
-                    'user_id' => $user->id,
-                    'mailer' => config('mail.default'),
-                ]));
-            } catch (\Throwable $mailEx) {
-
-                self::runLogSafely(fn () => Log::error('Mailgun password reset OTP failed', [
-                    'user_id' => $user->id,
-                    'exception' => get_class($mailEx),
-                    'code' => $mailEx->getCode(),
-                ]));
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Unable to send OTP. Please try again.',
-                ], 503);
-            }
-
-            return response()->json([
-                'status' => true,
-                'message' => 'OTP sent to your email',
-                ...(app()->environment('testing') ? [
-                    'otp' => $otp,
-                ] : []),
-            ]);
-        } catch (\Throwable $e) {
-
-            self::runLogSafely(fn () => Log::error('Forgot password failed', [
-                'exception' => get_class($e),
-                'code' => $e->getCode(),
-            ]));
-
-            return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong. Please try again later.',
-            ], 500);
-        }
+        return $this->portalPasswordRecovery($request, 'send');
     }
 
-    /**
-     * Verify reset password OTP
-     */
     public function verifyResetOtp(Request $request)
     {
-        try {
-            $request->validate([
-                'email' => 'required|email|max:255',
-                'otp' => 'required|digits:6'
-            ]);
-
-            $user = User::where('email', $request->email)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'User not found'
-                ], 422);
-            }
-
-            if ($user->otp != $request->otp) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid OTP'
-                ], 422);
-            }
-
-            if (Carbon::now()->gt($user->otp_expires_at)) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'OTP expired'
-                ], 422);
-            }
-
-            return response()->json([
-                'status' => true,
-                'message' => 'OTP verified successfully'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ]);
-        }
+        return $this->portalPasswordRecovery($request, 'verify');
     }
 
-    /**
-     * Reset password
-     */
     public function resetPassword(Request $request)
     {
-        try {
-            $request->validate([
-                'email' => 'required|email|max:255|exists:users,email',
-                'password' => 'required|string|min:8|confirmed'
-            ]);
-
-            $user = User::where('email', $request->email)->first();
-
-            $updateData = [
-                'otp' => null,
-                'otp_expires_at' => null,
-                'password' => Hash::make($request->password)
-            ];
-
-            $user->update($updateData);
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Password reset successfully'
-            ]);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Validation error',
-                'errors' => $e->errors()
-            ], 422);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
-        }
+        return $this->portalPasswordRecovery($request, 'reset');
     }
 
     /**
@@ -10633,7 +10729,7 @@ class AuthController extends Controller
         if (in_array($e->status, [409, 422], true) && in_array($code, [
             'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
             'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
-            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN',
+            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN', 'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED',
         ], true)) {
             $body['code'] = $code;
         }
