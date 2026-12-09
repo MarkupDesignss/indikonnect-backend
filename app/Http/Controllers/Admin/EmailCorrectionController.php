@@ -29,6 +29,10 @@ class EmailCorrectionController extends Controller
             return view('emails.correction-invalid');
         }
 
+        if (!$req->user || app(\App\Http\Controllers\API\AuthController::class)->hasUnresolvedContactConflict($req->user)) {
+            return back()->withErrors(['new_email'=>'This account requires secure identity correction. Please contact support.']);
+        }
+
         $validator = Validator::make($request->all(), [
             'new_email' => 'required|email|max:255|unique:users,email',
         ]);

@@ -137,6 +137,11 @@ class PhoneChangeController extends Controller
                 ->withErrors(['phone' => 'This phone number is already registered to another user.']);
         }
 
+        $account = User::query()->useWritePdo()->find($cr->user_id);
+        if (!$account || app(\App\Http\Controllers\API\AuthController::class)->hasUnresolvedContactConflict($account)) {
+            return back()->withErrors(['phone'=>'This account requires secure identity correction. Please contact support.']);
+        }
+
         DB::transaction(function () use ($cr, $phone) {
             User::where('id', $cr->user_id)->update([
                 'phone' => $phone,

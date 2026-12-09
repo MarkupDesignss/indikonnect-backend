@@ -185,6 +185,7 @@ class AuthController extends Controller
             ], 422);
         }
 
+        $this->enforcePortalIdentity($user);
         $token = $user->createToken('auth_token')->plainTextToken;
         $refreshToken = Str::random(100);
 
@@ -375,7 +376,7 @@ class AuthController extends Controller
                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
-            if ($request->input('intent') === 'login' && $request->attributes->get('registration_conflict_code') === 'DUPLICATE_PHONE') {
+            if ($request->attributes->get('registration_conflict_code') === 'DUPLICATE_PHONE' && $request->input('intent') !== 'signup') {
                 return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in with this mobile number. Please contact support to verify account ownership.', 409);
             }
             return $this->placementErrorResponse($e);
@@ -497,6 +498,7 @@ class AuthController extends Controller
     public function verifyOtp(Request $request)
     {
         $contactLocks = [];
+        $accountLock = null;
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
@@ -524,6 +526,13 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $accountLock = $this->portalAccountLock((int)$user->id);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            if (self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone) ||
+                self::contactLookupQuery('phone',(string)$user->phone)->useWritePdo()->where('id','<>',$user->id)->exists()) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED','Account details changed. Please start again or contact support.',409);
+            }
+            $this->assertHistoricalContactOwner('phone',(string)$user->phone,(int)$user->id);
             if ($user->account_type !== 'customer' || !empty($user->distributor_id)) {
                 return response()->json(['status' => false, 'message' => 'Please use distributor login or registration.'], 409);
             }
@@ -555,6 +564,7 @@ class AuthController extends Controller
                 'otp' => null,
                 'otp_expires_at' => null,
                 'phone_verified' => 1,
+                'phone_verified_at' => now(),
             ]);
 
             /*
@@ -566,6 +576,8 @@ class AuthController extends Controller
                 $user->is_registered == 1 &&
                 $user->account_type === 'customer'
             ) {
+                $this->assertPortalIdentity($user);
+                if ($this->identityConflicts($user)) { return $this->beginIdentityCorrection($user, true); }
                 // Generate login token
                 $token = $user->createToken('customer-login')->plainTextToken;
 
@@ -624,6 +636,7 @@ class AuthController extends Controller
                 'message' => 'Something went wrong'
             ], 500);
         } finally {
+            if ($accountLock) { $accountLock->release(); }
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
@@ -2144,7 +2157,7 @@ class AuthController extends Controller
         if (!in_array($field, ['phone', 'email', 'temp_token'], true) || trim($value) === '') {
             return null;
         }
-        $query = $this->registrationContactQuery($field, $value);
+        $query = $this->registrationContactQuery($field, $value)->useWritePdo();
         if ($field === 'temp_token') {
             $query->where('is_registered', 0);
         }
@@ -7552,7 +7565,7 @@ class AuthController extends Controller
 
             // Known BA/KYC ownership conflicts require manual review.
             $this->assertPortalIdentity($user);
-            $contactReview = $this->portalContactReview($user);
+            if ($this->identityConflicts($user)) { return $this->beginIdentityCorrection($user); }
 
             // Generate tokens
             $token        = $user->createToken('distributor-auth')->plainTextToken;
@@ -7584,8 +7597,6 @@ class AuthController extends Controller
                 'token'         => $token,
                 'expires_in'    => 3600,
                 'refresh_token' => $refreshToken,
-                'contact_review_required' => $contactReview,
-                'contact_review_message' => $contactReview ? 'Please contact support to resolve your shared contact details.' : null,
                 'user'          => [
                     'id'                 => $user->id,
                     'full_name'          => $user->full_name,
@@ -7877,8 +7888,7 @@ class AuthController extends Controller
                 $refreshToken->delete();
                 return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
             }
-            if ($user->account_type === 'distributor') { $this->assertPortalIdentity($user); }
-            else { $this->assertCustomerPortalPhone($user); }
+            $this->enforcePortalIdentity($user);
             $newAccessToken = $user->createToken('auth_token')->plainTextToken;
 
             $newRefreshToken = Str::random(100);
@@ -9675,6 +9685,9 @@ class AuthController extends Controller
         DYNAMIC VALIDATION
         --------------------------------
         */
+            if ($request->filled('phone') && self::contactPhoneKey((string)$request->phone) !== self::contactPhoneKey((string)$user->phone)) {
+                return $this->portalAuthError('CONTACT_VERIFICATION_REQUIRED', 'Contact changes require verified account recovery. Please contact support.', 409);
+            }
             $accountType = $request->account_type ?? $user->account_type;
 
             $rules = [
@@ -9743,7 +9756,7 @@ class AuthController extends Controller
         */
             $data = [
                 'full_name' => $request->full_name ?? $user->full_name,
-                'phone' => $request->phone ?? $user->phone,
+                'phone' => $user->phone,
                 'country' => $request->country ?? $user->country,
             ];
 
@@ -9985,6 +9998,245 @@ class AuthController extends Controller
     /**
      * Forgot Password - Send OTP
      */
+    /** Detect real duplicates, including historical ownership claims. Missing fields are not duplicates. */
+    private function identityConflicts(User $user): array
+    {
+        $conflicts = [];
+        foreach (['email', 'phone'] as $field) {
+            $value = trim((string) $user->{$field});
+            if ($value === '') { continue; }
+            if (self::contactLookupQuery($field, $value)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+                $conflicts[] = $field;
+                continue;
+            }
+            try { $this->assertHistoricalContactOwner($field, $value, (int) $user->id); }
+            catch (\Illuminate\Validation\ValidationException $e) {
+                if ($e->status !== 409) { throw $e; }
+                request()->attributes->remove('registration_conflict_code');
+                $conflicts[] = $field;
+            }
+        }
+        return $conflicts;
+    }
+
+    /** Also used by middleware for previously issued sessions. Never returns credentials or correction tokens. */
+    public function hasUnresolvedContactConflict(User $user): bool
+    { return (bool)$this->identityConflicts($user); }
+
+    public function enforcePortalIdentity(User $user): void
+    {
+        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) {
+            $this->portalReviewRequired($user);
+        }
+        $this->assertPortalIdentity($user);
+        if ($this->identityConflicts($user)) {
+            $this->duplicateRegistration('account', 'IDENTITY_UPDATE_REQUIRED', 'Please correct your contact details before signing in. Return to login or contact support.', 409);
+        }
+    }
+
+    private function identityVersion(User $user): string
+    {
+        return hash_hmac('sha256', json_encode([(int)$user->id, $user->account_type, (string)$user->distributor_id,
+            (string)$user->email, (string)$user->phone, (string)$user->password, (string)$user->email_verified_at,
+            (string)$user->phone_verified_at, (bool)$user->is_active, (bool)$user->is_registered, (string)$user->distributor_status], JSON_THROW_ON_ERROR), (string)config('app.key'));
+    }
+
+    private function identityFactorEligible(User $user, string $factor): bool
+    {
+        $value = trim((string)$user->{$factor});
+        if ($value === '' || in_array($factor, $this->identityConflicts($user), true)) { return false; }
+        return $factor === 'email' ? (bool)$user->email_verified_at && filter_var($value, FILTER_VALIDATE_EMAIL) !== false
+            : (bool)$user->phone_verified_at && self::validPortalPhone($value);
+    }
+
+    /** A correction capability is not a Sanctum token. It is scoped to one user and one contact. */
+    private function beginIdentityCorrection(User $user, bool $phoneOtpProven = false, bool $customerStart = false): JsonResponse
+    {
+        $this->assertPortalIdentity($user);
+        $fields = $this->identityConflicts($user);
+        if (count($fields) !== 1) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409); }
+        $field = $fields[0];
+        $factor = $field === 'email' ? 'phone' : 'email';
+        if ($customerStart && ($user->account_type !== 'customer' || $field !== 'phone')) {
+            return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
+        }
+        if (!$this->identityFactorEligible($user, $factor)) {
+            return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'No independent verified contact is available. Please contact support.', 409);
+        }
+        $token = bin2hex(random_bytes(32));
+        $key = 'idk:identity:correction:v1:' . hash('sha256', $token);
+        $phase = $phoneOtpProven && $factor === 'phone' ? 'owner_verified' : 'owner_pending';
+        $record = ['uid'=>(int)$user->id, 'version'=>$this->identityVersion($user), 'field'=>$field, 'factor'=>$factor,
+            'phase'=>$phase, 'expires'=>now()->addMinutes(15)->timestamp];
+        if (!Cache::put($key, $record, 900)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503); }
+        return response()->json(['status'=>false, 'code'=>'IDENTITY_UPDATE_REQUIRED', 'message'=>'Please verify ownership and update your contact details before signing in.',
+            'portal_access'=>false, 'correction_token'=>$token, 'field'=>$field, 'factor'=>$factor, 'phase'=>$phase, 'expires_in'=>900], 409)->header('Cache-Control','no-store');
+    }
+
+    /** Customer whose phone is ambiguous may prove a unique, previously verified email, for correction ONLY. */
+    public function startCustomerIdentityCorrection(Request $request): JsonResponse
+    {
+        $request->validate(['phone'=>'required|string|max:24','email'=>'required|email|max:255']);
+        $lock = null;
+        try {
+            if ($limited = $this->portalRateLimit($request, 'identity-start', self::contactPhoneKey((string)$request->phone), 5, 25, 900)) { return $limited; }
+            $matches = self::contactLookupQuery('email', (string)$request->email)->useWritePdo()->limit(2)->get();
+            $user = $matches->count() === 1 ? $matches->first() : null;
+            if (!$user || $user->account_type !== 'customer' || !$user->is_registered || !$user->is_active ||
+                self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone)) {
+                return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
+            }
+            $lock = $this->portalAccountLock((int)$user->id);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            if ($user->account_type !== 'customer' || self::contactEmailKey((string)$user->email) !== self::contactEmailKey((string)$request->email) ||
+                self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone)) {
+                return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
+            }
+            return $this->beginIdentityCorrection($user, false, true);
+        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
+        catch (\Throwable $e) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503); }
+        finally { if ($lock) { $lock->release(); } }
+    }
+
+    private function identitySendOtp(User $user, string $field, string $destination, string $otp): void
+    {
+        if ($field === 'phone') { $this->deliverRegistrationSms(self::contactPhoneKey($destination), $otp); }
+        else { Mail::mailer('mailgun')->to($destination)->send(new EmailVerificationOtpMail($user, $otp)); }
+    }
+
+    private function identityNewValue(string $field, string $value): string
+    {
+        $value = $field === 'email' ? self::contactEmailKey($value) : self::contactPhoneKey($value);
+        if (($field === 'email' && !filter_var($value, FILTER_VALIDATE_EMAIL)) ||
+            ($field === 'phone' && !preg_match('/^\+91[6-9][0-9]{9}$/D', $value))) {
+            $this->duplicateRegistration($field, 'INVALID_CONTACT', 'Enter a valid new contact.', 422);
+        }
+        return $value;
+    }
+
+    private function assertIdentityNewUnique(User $user, string $field, string $value): void
+    {
+        if (self::contactLookupQuery($field, $value)->useWritePdo()->exists()) {
+            $this->duplicateRegistration($field, $field === 'email' ? 'DUPLICATE_EMAIL' : 'DUPLICATE_PHONE', 'This contact is already in use. Enter a different one.', 409);
+        }
+        $this->assertHistoricalContactOwner($field, $value, (int)$user->id);
+    }
+
+    /** Admin-only, after independently verifying ownership against a support case. No automatic account merge. */
+    public function authorizeIdentityCorrection(Request $request): JsonResponse
+    {
+        $admin = $request->user();
+        abort_unless($admin instanceof Admin && $admin->hasPermission('identity-correction'), 403);
+        $request->validate(['user_id'=>'required|integer|min:1','field'=>'required|in:phone,email','new_contact'=>'required|string|max:255',
+            'case_reference'=>'required|string|max:100','ownership_verified'=>'required|accepted']);
+        $lock = null;
+        try {
+            $lock = $this->portalAccountLock((int)$request->user_id);
+            $user = User::query()->useWritePdo()->find($request->user_id);
+            if (!$user) { return $this->portalAuthError('ACCOUNT_UNAVAILABLE','Account not found.',404); }
+            $this->assertPortalIdentity($user);
+            $field = (string)$request->field;
+            if (!in_array($field,$this->identityConflicts($user),true)) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED','Selected field has no current duplicate conflict.',409); }
+            $new = $this->identityNewValue($field,(string)$request->new_contact);
+            $this->assertIdentityNewUnique($user,$field,$new);
+            $token = bin2hex(random_bytes(32));
+            $key = 'idk:identity:correction:v1:' . hash('sha256',$token);
+            $record = ['uid'=>(int)$user->id,'version'=>$this->identityVersion($user),'field'=>$field,'factor'=>null,
+                'phase'=>'owner_verified','expires'=>now()->addMinutes(15)->timestamp,'admin_id'=>(int)$admin->id,'approved_candidate'=>$new];
+            if (!Cache::put($key,$record,900)) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to issue correction code.',503); }
+            self::runLogSafely(fn()=>Log::notice('[AUTH][ADMIN_CORRECTION_AUTHORIZED]',['admin_id'=>$admin->id,'user_id'=>$user->id,'field'=>$field,
+                'case_ref'=>hash_hmac('sha256',(string)$request->case_reference,(string)config('app.key'))]));
+            return response()->json(['status'=>true,'correction_token'=>$token,'field'=>$field,'expires_in'=>900,
+                'message'=>'Deliver this code only via the independently verified support channel. Never use the shared contact.'])->header('Cache-Control','no-store');
+        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
+        catch (\Throwable $e) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to authorize correction.',503); }
+        finally { if ($lock) { $lock->release(); } }
+    }
+
+    /** Four stages. No user id, target field, or ownership flag is accepted from the client. */
+    public function identityCorrection(Request $request, string $stage): JsonResponse
+    {
+        $rules = ['correction_token'=>'required|string|size:64|regex:/^[a-f0-9]+$/D'];
+        if ($stage === 'new-send') { $rules['new_contact'] = 'required|string|max:255'; }
+        if (in_array($stage, ['owner-verify','complete'], true)) { $rules['otp'] = 'required|digits:6'; }
+        $request->validate($rules);
+        $accountLock = null; $contactLocks = [];
+        $key = 'idk:identity:correction:v1:' . hash('sha256', (string)$request->correction_token);
+        try {
+            $record = Cache::get($key);
+            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422); }
+            if ($limited = $this->portalRateLimit($request, 'identity-'.$stage, (string)$record['uid'], in_array($stage,['owner-send','new-send'],true) ? 3 : 8, 40, 900)) { return $limited; }
+            // Match registration's canonical locks and acquire contact before account.
+            $candidate = null;
+            if ($stage === 'new-send' || $stage === 'complete') {
+                $candidate = $stage === 'new-send' ? $this->identityNewValue($record['field'], (string)$request->new_contact) : ($record['candidate'] ?? null);
+                if (!$candidate) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Request a new verification code first.', 422); }
+                $contactLocks = $this->registrationContactLocks(Request::create('/', 'POST', [$record['field']=>$candidate]));
+            }
+            $accountLock = $this->portalAccountLock((int)$record['uid']);
+            $record = Cache::get($key);
+            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422); }
+            $user = User::query()->useWritePdo()->find($record['uid']);
+            if (!$user || !hash_equals($record['version'], $this->identityVersion($user))) { Cache::forget($key); return $this->portalAuthError('CORRECTION_EXPIRED', 'Account details changed. Start again from login.', 422); }
+            $this->assertPortalIdentity($user);
+            $currentConflicts = $this->identityConflicts($user);
+            $adminApproved = isset($record['admin_id']);
+            if ($adminApproved ? !in_array($record['field'],$currentConflicts,true) :
+                ($currentConflicts !== [$record['field']] || !$this->identityFactorEligible($user,$record['factor']))) {
+                Cache::forget($key); return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account details need review. Sign in again or contact support.', 409);
+            }
+            if ($stage === 'complete' && ($record['candidate'] ?? null) !== $candidate) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification changed. Request a new code.', 422); }
+            $phase = $record['phase'];
+            if ($stage === 'inspect') { return response()->json(['status'=>true,'field'=>$record['field'],'factor'=>$record['factor'],'phase'=>$phase])->header('Cache-Control','no-store'); }
+            if ($adminApproved && $stage === 'new-send' && $candidate !== $record['approved_candidate']) { return $this->portalAuthError('INVALID_CONTACT','Enter the contact approved by support.',422); }
+            if ($stage === 'owner-send' || $stage === 'new-send') {
+                $owner = $stage === 'owner-send';
+                if (($owner && !in_array($phase,['owner_pending','owner_otp'],true)) || (!$owner && !in_array($phase,['owner_verified','new_otp'],true))) {
+                    return $this->portalAuthError('OWNERSHIP_PROOF_REQUIRED', 'Verify your existing account first.', 422);
+                }
+                if (!$owner) { $this->assertIdentityNewUnique($user, $record['field'], $candidate); $record['candidate'] = $candidate; }
+                $otp = (string)random_int(100000,999999);
+                $record['phase'] = $owner ? 'owner_otp' : 'new_otp';
+                $record['otp_hash'] = hash_hmac('sha256', $key.':'.$record['phase'].':'.$otp, (string)config('app.key'));
+                $record['otp_expires'] = min($record['expires'], now()->addMinutes(5)->timestamp);
+                $record['attempts'] = 0;
+                if (!Cache::put($key,$record,max(1,$record['expires']-now()->timestamp))) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to send code.',503); }
+                try { $this->identitySendOtp($user, $owner ? $record['factor'] : $record['field'], $owner ? (string)$user->{$record['factor']} : $candidate, $otp); }
+                catch (\Throwable $e) { Cache::forget($key); return $this->portalAuthError('OTP_DELIVERY_FAILED','Unable to deliver code. Restart from login.',503); }
+                return response()->json(['status'=>true,'message'=>'Verification code sent.','phase'=>$record['phase']])->header('Cache-Control','no-store');
+            }
+            $expected = $stage === 'owner-verify' ? 'owner_otp' : 'new_otp';
+            if ($phase !== $expected || ($record['otp_expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('INVALID_OTP','Code expired. Request a new code.',422); }
+            if (!hash_equals((string)$record['otp_hash'], hash_hmac('sha256',$key.':'.$phase.':'.(string)$request->otp,(string)config('app.key')))) {
+                $record['attempts']++;
+                if ($record['attempts'] >= 5) { Cache::forget($key); }
+                else { Cache::put($key,$record,max(1,$record['expires']-now()->timestamp)); }
+                return $this->portalAuthError('INVALID_OTP','Incorrect or expired code.',422);
+            }
+            if ($stage === 'owner-verify') {
+                unset($record['otp_hash'],$record['otp_expires'],$record['attempts']); $record['phase']='owner_verified';
+                if (!Cache::put($key,$record,max(1,$record['expires']-now()->timestamp))) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to confirm verification.',503); }
+                return response()->json(['status'=>true,'phase'=>'owner_verified','message'=>'Account ownership verified.']);
+            }
+            $this->assertIdentityNewUnique($user,$record['field'],$candidate);
+            // MyISAM cannot roll back. Consume proof and revoke sessions before the one-row update.
+            if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to complete verification. Restart.',503); }
+            $user->tokens()->delete(); RefreshToken::where('user_id',$user->id)->delete();
+            $field = $record['field']; $old = (string)$user->{$field};
+            $updates = [$field=>$candidate, $field.'_verified_at'=>now(), 'otp'=>null,'otp_expires_at'=>null,
+                'email_otp'=>null,'email_otp_expires_at'=>null,'temp_token'=>null,'temp_verification_token'=>null,'remember_token'=>null];
+            if ($field === 'phone') { $updates['phone_verified']=1; }
+            $user->update($updates);
+            self::runLogSafely(fn()=>Log::info('[AUTH][CONTACT_CORRECTED]', ['user_id'=>$user->id,'field'=>$field,
+                'admin_id'=>$record['admin_id'] ?? null,'old_ref'=>hash_hmac('sha256',$old,(string)config('app.key')),'new_ref'=>hash_hmac('sha256',$candidate,(string)config('app.key'))]));
+            $user->refresh(); $this->assertPortalIdentity($user);
+            $remaining = $this->identityConflicts($user);
+            return response()->json(['status'=>true,'message'=>$remaining ? 'Contact updated. Contact support to resolve remaining conflicts.' : 'Contact updated. Please sign in again.', 'requires_login'=>true,'remaining_conflicts'=>$remaining]);
+        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
+        catch (\Throwable $e) { self::runLogSafely(fn()=>Log::error('[AUTH][CORRECTION_FAILED]',['stage'=>$stage,'exception'=>get_class($e)])); return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to complete verification. Please try again or contact support.',503); }
+        finally { if ($accountLock) { $accountLock->release(); } foreach (array_reverse($contactLocks) as $lock) { $lock->release(); } }
+    }
+
     private function portalAuthError(string $code, string $message, int $status): JsonResponse
     {
         return response()->json(['status' => false, 'message' => $message, 'code' => $code,
@@ -10011,46 +10263,25 @@ class AuthController extends Controller
         $this->duplicateRegistration('account', 'IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409);
     }
 
-    private function assertCustomerPortalPhone(User $user): void
-    {
-        if (empty($user->phone) || !self::validPortalPhone((string) $user->phone) || !empty($user->distributor_id) ||
-            self::contactLookupQuery('phone', (string) $user->phone)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
-            $this->portalReviewRequired($user);
-        }
-        $this->assertHistoricalContactOwner('phone', (string) $user->phone, (int) $user->id);
-    }
-
-    private function portalContactReview(User $user): bool
-    {
-        foreach (['email', 'phone'] as $field) {
-            if (empty($user->{$field})) { continue; }
-            if (self::contactLookupQuery($field, (string) $user->{$field})->useWritePdo()->where('id', '<>', $user->id)->exists()) {
-                return true;
-            }
-            try { $this->assertHistoricalContactOwner($field, (string) $user->{$field}, (int) $user->id); }
-            catch (\Illuminate\Validation\ValidationException $e) {
-                if ($e->status !== 409) { throw $e; }
-                request()->attributes->remove('registration_conflict_code');
-                return true;
-            }
-        }
-        return false;
-    }
-
     /** Gate only confirmed comparable KYC conflicts and BA ownership conflicts.
      *  Historical unknown hashing algorithms/missing KYC are not proof of identity.
      */
     private function assertPortalIdentity(User $user): void
     {
-        $ba = $this->registrationBaBase((string) $user->distributor_id);
-        if (!$user->is_active || !$user->is_registered || !preg_match('/^[A-Z0-9]+$/D', $ba) ||
-            in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true) ||
-            User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->where('id', '<>', $user->id)->exists()) {
-            $this->portalReviewRequired($user);
-        }
-        if (\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities') &&
-            DB::table('ignite_registration_legacy_identities')->useWritePdo()->where('ba_id', $ba)->where('user_id', '<>', $user->id)->exists()) {
-            $this->portalReviewRequired($user);
+        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) { $this->portalReviewRequired($user); }
+        if ($user->account_type === 'customer') {
+            if (!empty($user->distributor_id)) { $this->portalReviewRequired($user); }
+        } else {
+            $ba = $this->registrationBaBase((string) $user->distributor_id);
+            if (!$user->is_active || !$user->is_registered || !preg_match('/^[A-Z0-9]+$/D', $ba) ||
+                in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true) ||
+                User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->where('id', '<>', $user->id)->exists()) {
+                $this->portalReviewRequired($user);
+            }
+            if (\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities') &&
+                DB::table('ignite_registration_legacy_identities')->useWritePdo()->where('ba_id', $ba)->where('user_id', '<>', $user->id)->exists()) {
+                $this->portalReviewRequired($user);
+            }
         }
         $profiles = DB::table('distributor_profiles')->useWritePdo()->where('user_id', $user->id)
             ->get(['encrypted_aadhaar', 'encrypted_pan', 'aadhaar_hash', 'pan_hash']);
@@ -10729,7 +10960,7 @@ class AuthController extends Controller
         if (in_array($e->status, [409, 422], true) && in_array($code, [
             'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
             'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
-            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN', 'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED',
+            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN', 'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED', 'IDENTITY_UPDATE_REQUIRED', 'INVALID_CONTACT',
         ], true)) {
             $body['code'] = $code;
         }

@@ -27,6 +27,8 @@ return Application::configure(basePath: dirname(__DIR__))
             RegistrationLogger::class
         );
 
+        $middleware->appendToGroup('api', \App\Http\Middleware\RequireResolvedPortalIdentity::class);
+
         // Middleware aliases
         $middleware->alias([
             'admin' => EnsureAdmin::class,

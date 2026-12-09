@@ -1079,6 +1079,15 @@ Route::post(
 Route::post('/upload-products/csv', [ProductController::class, 'upload']);
 Route::get('/reports/sales', [ProductController::class, 'salesReport']);
 
+// Mandatory pre-login identity correction (no Sanctum portal token is issued).
+Route::prefix('identity')->middleware('throttle:30,1')->group(function () {
+    Route::post('customer-start', [APIAuthController::class, 'startCustomerIdentityCorrection']);
+    Route::post('{stage}', [APIAuthController::class, 'identityCorrection'])
+        ->whereIn('stage', ['owner-send','owner-verify','new-send','complete','inspect']);
+});
+Route::post('admin/identity-correction/authorize', [APIAuthController::class, 'authorizeIdentityCorrection'])
+    ->middleware(['auth:sanctum','admin','permission:identity-correction','throttle:10,1']);
+
 Route::post('/correction/request', [CorrectionApiController::class, 'store']);
 Route::get('/correction/reasons', [CorrectionApiController::class, 'reasons']);
 
