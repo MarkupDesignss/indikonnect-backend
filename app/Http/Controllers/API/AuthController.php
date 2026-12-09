@@ -32,6 +32,7 @@ use Illuminate\Support\Facades\Password;
 use App\Services\AirtelSmsService;
 use App\Services\NotificationService;
 use App\Services\KycVerificationService;
+use App\Services\Identity\RegistrationContact;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
 use Illuminate\Http\JsonResponse;
@@ -283,7 +284,8 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15'
+                'phone' => 'required|string|min:10|max:15',
+                'intent' => 'sometimes|in:signup,login'
             ]);
 
             if ($validator->fails()) {
@@ -302,11 +304,16 @@ class AuthController extends Controller
             if ($user && ($user->account_type !== 'customer' || !empty($user->distributor_id))) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
+                    'message' => $user->is_registered ? 'An account already exists. Please use distributor login.' : 'Distributor registration already exists. Please resume it or contact support.',
+                    'code' => $user->is_registered ? 'ACCOUNT_ALREADY_REGISTERED' : 'REGISTRATION_IN_PROGRESS',
                     'account_type' => 'distributor',
-                    'is_registered' => true,
+                    'is_registered' => (bool) $user->is_registered,
                     'phone' => $request->phone
                 ], 403);
+            }
+
+            if ($user && $user->is_registered && $request->input('intent') === 'signup') {
+                $this->duplicateRegistration('phone', 'ACCOUNT_ALREADY_REGISTERED', 'An account already exists with these details. Please sign in.', 422);
             }
 
             // ========== STATIC OTP MAPPING ==========
@@ -648,6 +655,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $this->assertHistoricalContactOwner('email', (string) $request->email, (int) $user->id);
             $emailExists = $this->registrationContactQuery('email', (string) $request->email)
                 ->when($user->id, function ($query) use ($user) {
                     return $query->where('id', '!=', $user->id);
@@ -655,10 +663,7 @@ class AuthController extends Controller
                 ->exists();
 
             if ($emailExists) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Email is already registered. Please use a different email.'
-                ], 422);
+                $this->duplicateRegistration('email', 'EMAIL_ALREADY_IN_USE', 'An account already exists with these details. Please sign in or contact support.', 422);
             }
 
             if (!empty($user->distributor_id) || $user->account_type !== 'customer') {
@@ -676,6 +681,11 @@ class AuthController extends Controller
 
             if ($user->is_registered == 1) {
                 return response()->json(['status' => false, 'message' => 'Account already registered. Please login.'], 422);
+            }
+
+            if ($user->email_verified_at && !empty($user->email) &&
+                RegistrationContact::emailKey((string) $user->email) !== RegistrationContact::emailKey((string) $request->email)) {
+                $this->duplicateRegistration('email', 'CONTACT_OWNERSHIP_CONFLICT', 'Please use the verified email or contact support.');
             }
 
             // Complete registration
@@ -1027,7 +1037,7 @@ class AuthController extends Controller
             $phoneUser = $request->filled('phone') ? $this->registrationUserBy('phone', (string) $request->phone, true) : null;
             $emailUser = $request->filled('email') ? $this->registrationUserBy('email', (string) $request->email, true) : null;
             if ($phoneUser && $emailUser && $phoneUser->id !== $emailUser->id) {
-                $this->placementProblem('phone', 'Registration contacts belong to different accounts. Contact support.', 409);
+                $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration contacts belong to different accounts. Please contact support.');
             }
             $user = $phoneUser ?? $emailUser;
 
@@ -1063,7 +1073,8 @@ class AuthController extends Controller
                     'status' => false,
                     'exists' => true,
                     'is_registered' => true,
-                    'message' => 'This email or phone is already registered with a Distributor account. Please login or use a different email.',
+                    'code' => 'ACCOUNT_ALREADY_REGISTERED',
+                    'message' => 'An account already exists with these details. Please use distributor login or contact support.',
                     'role' => $user->role
                 ], 422);
             }
@@ -1081,7 +1092,8 @@ class AuthController extends Controller
                     'status' => false,
                     'exists' => true,
                     'is_registered' => true,
-                    'message' => 'This email or phone is already registered with a Customer account. Please use a different email.',
+                    'code' => 'ACCOUNT_ALREADY_REGISTERED',
+                    'message' => 'An account already exists with these details. Please sign in to your customer account or contact support.',
                     'role' => $user->role
                 ], 422);
             }
@@ -1861,14 +1873,10 @@ class AuthController extends Controller
         }
     }
 
-    // Indian legacy aliases only; do not reinterpret international numbers.
+    // All registration entry points use the same canonical contact keys.
     private function registrationPhoneAliases(string $phone): array
     {
-        $phone = trim($phone);
-        if (preg_match('/^(?:\+91|91)?([6-9][0-9]{9})$/D', $phone, $m)) {
-            return ['+91' . $m[1], $m[1], '91' . $m[1]];
-        }
-        return [$phone];
+        return RegistrationContact::phoneAliases($phone);
     }
 
     private function registrationContactLocks(Request $request): array
@@ -1892,13 +1900,31 @@ class AuthController extends Controller
 
     private function registrationContactQuery(string $field, string $value)
     {
-        if ($field === 'phone') {
-            return User::whereIn(DB::raw('TRIM(phone)'), $this->registrationPhoneAliases($value));
+        return RegistrationContact::query($field, $value);
+    }
+
+    private function duplicateRegistration(string $field, string $code, string $message, int $status = 409): never
+    {
+        request()->attributes->set('registration_conflict_code', $code);
+        $this->placementProblem($field, $message, $status);
+    }
+
+    /** A contact held by a trusted original BA snapshot cannot be claimed by a different account. */
+    private function assertHistoricalContactOwner(string $field, string $value, ?int $ownerId): void
+    {
+        if (!in_array($field, ['phone', 'email'], true) || trim($value) === '') { return; }
+        // This table is supplied by the existing BA ownership migration, not a new schema change.
+        if (!\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities')) { return; }
+        $key = (string) config('app.key');
+        $values = $field === 'phone'
+            ? array_unique(array_merge(RegistrationContact::phoneAliases($value), [RegistrationContact::legacyPhoneKey($value), trim($value)]))
+            : [RegistrationContact::emailKey($value)];
+        $hashes = array_map(static fn ($v) => hash_hmac('sha256', $v, $key), $values);
+        $query = DB::table('ignite_registration_legacy_identities')->whereIn($field . '_hash', $hashes);
+        if ($ownerId !== null) { $query->where('user_id', '!=', $ownerId); }
+        if ($query->exists()) {
+            $this->duplicateRegistration($field, 'HISTORICAL_IDENTITY_CONFLICT', 'These details require existing account verification. Please contact support.');
         }
-        if ($field === 'email') {
-            return User::whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($value))]);
-        }
-        return User::whereRaw('BINARY temp_token = ?', [$value]);
     }
 
     private function historicalRegistrationIdentity(User $user): bool
@@ -1911,7 +1937,7 @@ class AuthController extends Controller
         if (!hash_equals($row->email_hash, $hash) || !hash_equals($row->name_hash, $name)) { return false; }
         if ($row->phone_hash !== null) {
             if (empty($user->phone)) { return false; }
-            $phone = hash_hmac('sha256', $this->registrationPhoneAliases((string) $user->phone)[0], (string) config('app.key'));
+            $phone = hash_hmac('sha256', RegistrationContact::legacyPhoneKey((string) $user->phone), (string) config('app.key'));
             if (!hash_equals($row->phone_hash, $phone)) { return false; }
         }
         return true;
@@ -1974,6 +2000,7 @@ class AuthController extends Controller
             !$user->email_verified_at || !$this->hasRegistrationProof($user, 'email')) {
             $this->placementProblem('phone', 'Verify your original BA email first.', 409);
         }
+        $this->assertHistoricalContactOwner('phone', $phone, (int) $user->id);
         if ($this->registrationContactQuery('phone', $phone)->exists()) {
             $this->placementProblem('phone', 'Phone is already linked to an account. Contact support.', 409);
         }
@@ -2018,6 +2045,7 @@ class AuthController extends Controller
                 $this->registrationContactQuery('phone', $phone)->exists()) {
                 $this->placementProblem('phone', 'Registration contact changed. Verify again or contact support.', 409);
             }
+            $this->assertHistoricalContactOwner('phone', $phone, (int) $locked->id);
             $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
             $locked->update(['phone' => $this->registrationPhoneAliases($phone)[0], 'phone_verified' => 1,
                 'phone_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null]);
@@ -2047,9 +2075,10 @@ class AuthController extends Controller
         $matches = $query->limit(2)->get();
         if ($matches->count() > 1) {
             $this->registrationAudit('[REGISTRATION][AMBIGUOUS_IDENTIFIER_BLOCKED]', ['identifier_type' => $field, 'user_ids' => $matches->pluck('id')->all()], 'warning');
-            $this->placementProblem('phone', 'Multiple registration records found. Please contact support.', 409);
+            $this->duplicateRegistration($field, 'DUPLICATE_' . strtoupper($field), 'Multiple accounts match these details. Please contact support to verify account ownership.');
         }
         $user = $matches->first();
+        $this->assertHistoricalContactOwner($field, $value, $user ? (int) $user->id : null);
         if ($user) {
             request()->attributes->set('ignite_trace_user_id', $user->id);
             request()->attributes->set('ignite_trace_ba_id', $user->distributor_id);
@@ -2069,7 +2098,7 @@ class AuthController extends Controller
         $alternate = $request->filled($other)
             ? $this->registrationUserBy($other, (string) $request->input($other), true) : null;
         if ($exact && (($byToken && $byToken->id !== $exact->id) || ($alternate && $alternate->id !== $exact->id))) {
-            $this->placementProblem($field, 'Registration details belong to different accounts. Please contact support.', 409);
+            $this->duplicateRegistration($field, 'CONTACT_OWNERSHIP_CONFLICT', 'Registration details belong to different accounts. Please contact support.');
         }
         if ($exact) {
             if ($request->filled($other) && !empty($exact->{$other}) &&
@@ -2082,12 +2111,12 @@ class AuthController extends Controller
                 $this->placementProblem($field, 'Invalid registration account.', 409);
             }
             if ($exact->is_registered) {
-                $this->placementProblem($field, 'This contact is already registered.', 422);
+                $this->duplicateRegistration($field, 'ACCOUNT_ALREADY_REGISTERED', 'An account already exists with these details. Please sign in or contact support.', 422);
             }
             return $exact;
         }
         if ($byToken && $alternate && $byToken->id !== $alternate->id) {
-            $this->placementProblem($field, 'Registration details belong to different accounts. Please contact support.', 409);
+            $this->duplicateRegistration($field, 'CONTACT_OWNERSHIP_CONFLICT', 'Registration details belong to different accounts. Please contact support.');
         }
         $draft = $byToken ?? $alternate;
         if (!$draft) {
@@ -3023,13 +3052,7 @@ class AuthController extends Controller
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
-                'email' => [
-                    'required',
-                    'email',
-                    Rule::unique('users', 'email')->where(function ($query) {
-                        return $query->where('is_registered', 1);
-                    })
-                ],
+                'email' => 'required|email',
                 'full_name' => 'required|string|max:255',
 
                 'account_type' => 'nullable',
@@ -3059,6 +3082,16 @@ class AuthController extends Controller
             if ($user->is_registered) {
                 return response()->json(['status' => false, 'message' => 'User is already registered.'], 422);
             }
+            // Check if email is already used by another registered user
+            $this->assertHistoricalContactOwner('email', (string) $request->email, (int) $user->id);
+            $existingEmail = $this->registrationContactQuery('email', (string) $request->email)
+                ->where('id', '!=', $user->id)
+                ->first();
+
+            if ($existingEmail) {
+                $this->duplicateRegistration('email', 'EMAIL_ALREADY_IN_USE', 'An account already exists with these details. Please sign in or contact support.', 422);
+            }
+
             if (strcasecmp(trim((string) $user->email), trim((string) $request->email)) !== 0) {
                 return response()->json(['status' => false, 'message' => 'Please use your verified email address.'], 422);
             }
@@ -3079,18 +3112,6 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Check if email is already used by another registered user
-            $existingEmail = $this->registrationContactQuery('email', (string) $request->email)
-                ->where('id', '!=', $user->id)
-                ->first();
-
-            if ($existingEmail) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'This email is already registered with another account.'
-                ], 422);
-            }
-
             if (!empty($user->distributor_id) &&
                 (mb_strtoupper(trim((string) $user->full_name), 'UTF-8') !== mb_strtoupper(trim((string) $request->full_name), 'UTF-8') ||
                 (!empty($user->date_of_birth) && Carbon::parse($user->date_of_birth)->toDateString() !== Carbon::parse($request->date_of_birth)->toDateString()))) {
@@ -3102,6 +3123,24 @@ class AuthController extends Controller
             if ($intent && in_array($intent->attempt_status, ['pending','issued','legacy_review'], true)) {
                 $this->placementProblem('phone', 'A registration attempt already exists. Continue Step 7 or contact support.', 409);
             }
+            // Same name/DOB is only a review signal, never proof of duplicate ownership.
+            // Logging is best-effort and must not stop legitimate registration.
+            try {
+                $name = preg_replace('/\s+/u', ' ', trim((string) $request->full_name));
+                $candidateIds = User::query()->where('id', '!=', $user->id)
+                    ->where('date_of_birth', Carbon::parse($request->date_of_birth)->toDateString())
+                    ->whereRaw("LOWER(TRIM(REGEXP_REPLACE(full_name, '[[:space:]]+', ' '))) = LOWER(?)", [$name])
+                    ->limit(20)->pluck('id')->all();
+                if ($candidateIds) {
+                    $this->registrationAudit('[REGISTRATION][POSSIBLE_IDENTITY_DUPLICATE]', [
+                        'user_id' => $user->id, 'candidate_user_ids' => $candidateIds,
+                        'match_type' => 'name_and_date_of_birth',
+                    ], 'warning');
+                }
+            } catch (\Throwable $ignored) {
+                // Optional review signal must not affect the existing signup flow.
+            }
+
             // Update user with personal information
             $user->update([
                 'full_name' => $request->full_name,
@@ -10372,8 +10411,12 @@ class AuthController extends Controller
             'errors' => $e->errors(),
             'retryable' => $e->status === 503,
         ];
-        if ($e->status === 409 && request()->attributes->get('registration_conflict_code') === 'EXISTING_BA_ID_CONFLICT') {
-            $body['code'] = 'EXISTING_BA_ID_CONFLICT';
+        $code = request()->attributes->get('registration_conflict_code');
+        if (in_array($e->status, [409, 422], true) && in_array($code, [
+            'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
+            'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
+        ], true)) {
+            $body['code'] = $code;
         }
         return response()->json($body, $e->status);
     }
