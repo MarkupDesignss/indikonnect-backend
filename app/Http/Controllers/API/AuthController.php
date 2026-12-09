@@ -9998,13 +9998,19 @@ class AuthController extends Controller
     /**
      * Forgot Password - Send OTP
      */
-    /** Detect real duplicates, including historical ownership claims. Missing fields are not duplicates. */
+    /** Detect duplicate contacts and missing required distributor contacts.
+     * A missing contact is a correction requirement, not a duplicate database value.
+     * Preserve the existing customer registration/contact policy.
+     */
     private function identityConflicts(User $user): array
     {
         $conflicts = [];
         foreach (['email', 'phone'] as $field) {
             $value = trim((string) $user->{$field});
-            if ($value === '') { continue; }
+            if ($value === '') {
+                if ($user->account_type === 'distributor') { $conflicts[] = $field; }
+                continue;
+            }
             if (self::contactLookupQuery($field, $value)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
                 $conflicts[] = $field;
                 continue;
@@ -10136,7 +10142,7 @@ class AuthController extends Controller
             if (!$user) { return $this->portalAuthError('ACCOUNT_UNAVAILABLE','Account not found.',404); }
             $this->assertPortalIdentity($user);
             $field = (string)$request->field;
-            if (!in_array($field,$this->identityConflicts($user),true)) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED','Selected field has no current duplicate conflict.',409); }
+            if (!in_array($field,$this->identityConflicts($user),true)) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED','Selected field has no current missing or duplicate contact conflict.',409); }
             $new = $this->identityNewValue($field,(string)$request->new_contact);
             $this->assertIdentityNewUnique($user,$field,$new);
             $token = bin2hex(random_bytes(32));
