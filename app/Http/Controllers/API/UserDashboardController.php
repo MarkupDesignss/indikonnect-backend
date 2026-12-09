@@ -168,8 +168,59 @@ class UserDashboardController extends Controller
         $salesCalendar = null;
 
         if ($user->isDistributor() && $user->distributor_id) {
+            // Weekly CV is selected by Ignite sales year and week, not by the live balance.
+            $validator = Validator::make($request->query(), [
+                'year' => 'sometimes|required|integer|min:2000|max:2100',
+                'week_no' => 'sometimes|required|integer|min:1|max:53',
+            ]);
+            if ($validator->fails()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $validator->errors()->first(),
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+
+            $selectedYear = (int) $request->query('year', now()->year);
+            $selectedWeekNo = $request->query('week_no') !== null
+                ? (int) $request->query('week_no') : null;
+            $salesCalendar = $this->getSalesCalendar($selectedYear);
+            $currentWeek = $this->findWeeklyCvPeriod($salesCalendar);
+
+            // Ignite sales years can extend into the next calendar year.
+            if ($request->query('year') === null && !$currentWeek) {
+                $previousCalendar = $this->getSalesCalendar($selectedYear - 1);
+                $previousCurrent = $this->findWeeklyCvPeriod($previousCalendar);
+                if ($previousCurrent) {
+                    $salesCalendar = $previousCalendar;
+                    $selectedYear = (int) ($previousCalendar['year'] ?? ($selectedYear - 1));
+                    $currentWeek = $previousCurrent;
+                }
+            }
+
+            $selectedWeek = $selectedWeekNo !== null
+                ? $this->findWeeklyCvPeriod($salesCalendar, $selectedWeekNo)
+                : $currentWeek;
+
+            if ($salesCalendar && $selectedWeekNo !== null && !$selectedWeek) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Invalid Ignite sales week for the selected year.',
+                ], 422);
+            }
+
+            $selectedWeekNo = $selectedWeekNo ?? ($selectedWeek['week_no'] ?? null);
             $igniteData = $this->getIgniteMemberDetails($user->distributor_id);
-            $salesCalendar = $this->getSalesCalendar((int) now()->year);
+            $weeklyBuckets = $selectedWeek
+                ? $this->getFloatingCvBySalesWeek($user->distributor_id) : null;
+            $weeklyCv = $this->buildWeeklyCvResult(
+                $selectedYear, $selectedWeekNo, $selectedWeek, $weeklyBuckets
+            );
+
+            // Additive fields: never replace the existing lifetime/floating balances.
+            $igniteData['weekly_cv'] = $weeklyCv;
+            $igniteData['weekly_left_cv'] = $weeklyCv['left_cv'];
+            $igniteData['weekly_right_cv'] = $weeklyCv['right_cv'];
 
             // ----------  TDS summary ----------
             $profile     = \App\Models\DistributorProfile::where('user_id', $user->id)->first();
@@ -441,6 +492,130 @@ class UserDashboardController extends Controller
             ]);
             return null;
         }
+    }
+
+    /**
+     * Resolve the requested sales week or the actual current week in IST.
+     * Use the calendar boundaries rather than a potentially cached is_current flag.
+     */
+    private function findWeeklyCvPeriod(?array $calendar, ?int $weekNo = null): ?array
+    {
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('Asia/Kolkata'));
+        foreach ($calendar['all_months'] ?? [] as $month) {
+            foreach ($month['weeks'] ?? [] as $week) {
+                if ($weekNo !== null) {
+                    if ((int) ($week['week_no'] ?? 0) === $weekNo) {
+                        return $week;
+                    }
+                    continue;
+                }
+                if (empty($week['start']) || empty($week['end'])) continue;
+                $start = new \DateTimeImmutable($week['start'], $now->getTimezone());
+                $end = new \DateTimeImmutable($week['end'], $now->getTimezone());
+                if ($now >= $start && $now < $end->modify('+1 second')) {
+                    return $week;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Read all outstanding network CV transactions once and group by ORIGINAL sales week.
+     * Signed amounts include refunds and placement adjustments. Do not group by settlement week.
+     * Null means the read was unsuccessful/incomplete, never a confirmed zero balance.
+     */
+    private function getFloatingCvBySalesWeek(string $baId): ?array
+    {
+        try {
+            $afterId = 0;
+            $buckets = [];
+            for ($page = 0; $page < 100; $page++) {
+                $response = $this->ignite->floatingCvTxs($baId, $afterId, 500);
+                if (($response['code'] ?? null) !== ResultCode::OK->value) {
+                    throw new \RuntimeException('Ignite floating CV API returned code ' . ($response['code'] ?? 'missing'));
+                }
+                $data = $response['data'] ?? [];
+                if (!is_array($data['rows'] ?? null) || !is_bool($data['has_more'] ?? null)) {
+                    throw new \RuntimeException('Invalid floating CV response.');
+                }
+                $lastId = $afterId;
+                foreach ($data['rows'] as $row) {
+                    $id = (int) ($row['id'] ?? 0);
+                    $year = (int) ($row['sales_week']['year'] ?? 0);
+                    $week = (int) ($row['sales_week']['week_no'] ?? 0);
+                    $side = (int) ($row['side'] ?? 0);
+                    $amount = $row['amount'] ?? null;
+                    if ($id <= $lastId || $year < 1 || $week < 1 || $week > 53
+                        || !in_array($side, [1, 2], true) || !is_numeric($amount)
+                        || !is_finite((float) $amount)) {
+                        throw new \RuntimeException('Invalid floating CV transaction or cursor.');
+                    }
+                    $lastId = $id;
+                    $key = sprintf('%d-W%02d', $year, $week);
+                    $buckets[$key] ??= ['left_cv' => 0.0, 'right_cv' => 0.0, 'transaction_count' => 0];
+                    $field = $side === 1 ? 'left_cv' : 'right_cv';
+                    $buckets[$key][$field] += (float) $amount;
+                    $buckets[$key]['transaction_count']++;
+                }
+                if (!$data['has_more']) return $buckets;
+                if ($lastId <= $afterId) {
+                    throw new \RuntimeException('Floating CV pagination did not advance.');
+                }
+                $afterId = $lastId;
+            }
+            throw new \RuntimeException('Floating CV pagination safety limit reached.');
+        } catch (\Throwable $e) {
+            Log::warning('Ignite weekly CV fetch failed', ['ba_id' => $baId, 'error' => $e->getMessage()]);
+            return null;
+        }
+    }
+
+    /**
+     * Report only what the SDK can establish. Historical rows may already have settled.
+     * Do not present absent historical floating rows as zero historical CV earned.
+     */
+    private function buildWeeklyCvResult(int $year, ?int $weekNo, ?array $week, ?array $buckets): array
+    {
+        $result = [
+            'year' => $year,
+            'week_no' => $weekNo,
+            'week_label' => $weekNo !== null ? sprintf('%d-W%02d', $year, $weekNo) : null,
+            'left_cv' => null,
+            'right_cv' => null,
+            'total_cv' => null,
+            'transaction_count' => null,
+            'source' => 'ignite_floating_cv_txs',
+            'scope' => 'pending_network_cv_by_sales_week',
+            'status' => 'calendar_unavailable',
+        ];
+        if (!$week || !$weekNo || empty($week['start']) || empty($week['end'])) return $result;
+
+        $tz = new \DateTimeZone('Asia/Kolkata');
+        $now = new \DateTimeImmutable('now', $tz);
+        $start = new \DateTimeImmutable($week['start'], $tz);
+        $end = new \DateTimeImmutable($week['end'], $tz);
+        if ($now < $start) {
+            $result['status'] = 'future_week';
+            return $result;
+        }
+        if ($buckets === null) {
+            $result['status'] = 'api_unavailable';
+            return $result;
+        }
+        $bucket = $buckets[$result['week_label']] ?? null;
+        $isCurrent = $now < $end->modify('+1 second');
+        if (!$isCurrent && $bucket === null) {
+            $result['status'] = 'historical_unavailable';
+            $result['transaction_count'] = 0; // no pending rows; historical total is unknown
+            return $result;
+        }
+        $result['left_cv'] = round((float) ($bucket['left_cv'] ?? 0), 4);
+        $result['right_cv'] = round((float) ($bucket['right_cv'] ?? 0), 4);
+        $result['total_cv'] = round($result['left_cv'] + $result['right_cv'], 4);
+        $result['transaction_count'] = (int) ($bucket['transaction_count'] ?? 0);
+        $result['status'] = $isCurrent ? 'current_pending' : 'historical_pending_only';
+        return $result;
     }
 
     /**
@@ -2094,6 +2269,30 @@ class UserDashboardController extends Controller
                 Log::warning('sales_period / sales_calendar_history build failed', [
                     'error' => $e->getMessage(),
                 ]);
+            }
+
+            // Sales-week pending network CV is independent of the existing settled ledger buckets.
+            if ($user->distributor_id && ($salesCalendarHistory || $salesPeriod)) {
+                $weeklyBuckets = $this->getFloatingCvBySalesWeek($user->distributor_id);
+                foreach ($salesCalendarHistory as &$historyWeek) {
+                    $weeklyCv = $this->buildWeeklyCvResult(
+                        (int) $historyWeek['year'], (int) $historyWeek['week_no'],
+                        $historyWeek, $weeklyBuckets
+                    );
+                    $historyWeek['weekly_cv'] = $weeklyCv;
+                    $historyWeek['weekly_left_cv'] = $weeklyCv['left_cv'];
+                    $historyWeek['weekly_right_cv'] = $weeklyCv['right_cv'];
+                }
+                unset($historyWeek);
+                if ($salesPeriod) {
+                    $weeklyCv = $this->buildWeeklyCvResult(
+                        (int) $salesPeriod['year'], (int) $salesPeriod['week_no'],
+                        $salesPeriod, $weeklyBuckets
+                    );
+                    $salesPeriod['weekly_cv'] = $weeklyCv;
+                    $salesPeriod['weekly_left_cv'] = $weeklyCv['left_cv'];
+                    $salesPeriod['weekly_right_cv'] = $weeklyCv['right_cv'];
+                }
             }
 
             // ---------------------------------------------------------------
