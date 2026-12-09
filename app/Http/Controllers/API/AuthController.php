@@ -32,7 +32,7 @@ use Illuminate\Support\Facades\Password;
 use App\Services\AirtelSmsService;
 use App\Services\NotificationService;
 use App\Services\KycVerificationService;
-use App\Services\Identity\RegistrationContact;
+use Illuminate\Database\Eloquent\Builder;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
 use Illuminate\Http\JsonResponse;
@@ -684,7 +684,7 @@ class AuthController extends Controller
             }
 
             if ($user->email_verified_at && !empty($user->email) &&
-                RegistrationContact::emailKey((string) $user->email) !== RegistrationContact::emailKey((string) $request->email)) {
+                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email)) {
                 $this->duplicateRegistration('email', 'CONTACT_OWNERSHIP_CONFLICT', 'Please use the verified email or contact support.');
             }
 
@@ -1873,10 +1873,69 @@ class AuthController extends Controller
         }
     }
 
+    // Contact normalization and lookup: self-contained duplicate prevention.
+    private static function contactCompactPhone(string $value): string
+    {
+        return preg_replace('/[\s().-]+/u', '', trim($value)) ?? trim($value);
+    }
+
+    private static function contactPhoneAliases(string $value): array
+    {
+        $raw = trim($value);
+        $compact = self::contactCompactPhone($raw);
+        // India-local formats only. Keep explicitly foreign country codes distinct.
+        if (preg_match('/^(?:\+91|0091|91|0)?([0-9]{10})$/D', $compact, $m)) {
+            $n = $m[1];
+            return ['+91'.$n, $n, '91'.$n, '0'.$n, '0091'.$n];
+        }
+        if (preg_match('/^\+[0-9]{7,15}$/D', $compact)) {
+            return [$compact];
+        }
+        return [$raw];
+    }
+
+    private static function contactPhoneKey(string $value): string
+    {
+        return self::contactPhoneAliases($value)[0];
+    }
+
+    private static function contactEmailKey(string $value): string
+    {
+        return strtolower(trim($value));
+    }
+
+    // The existing trusted snapshot importer used this older algorithm. Do not
+    // invalidate already-approved historical identities by changing their HMAC.
+    private static function contactLegacyPhoneKey(string $value): string
+    {
+        $value = trim($value);
+        return preg_match('/^(?:\+91|91)?([6-9][0-9]{9})$/D', $value, $m)
+            ? '+91'.$m[1] : $value;
+    }
+
+    private static function contactLookupQuery(string $field, string $value): Builder
+    {
+        if ($field === 'phone') {
+            $aliases = self::contactPhoneAliases($value);
+            return User::query()->where(function (Builder $q) use ($aliases, $value) {
+                $q->whereIn(DB::raw('TRIM(phone)'), $aliases)
+                  ->orWhereIn(DB::raw("REGEXP_REPLACE(phone, '[[:space:]().-]', '')"), $aliases)
+                  ->orWhere('phone', trim($value));
+            });
+        }
+        if ($field === 'email') {
+            return User::query()->whereRaw("LOWER(REGEXP_REPLACE(email, '^[[:space:]]+|[[:space:]]+$', '')) = ?", [self::contactEmailKey($value)]);
+        }
+        if ($field === 'temp_token') {
+            return User::query()->whereRaw('BINARY temp_token = ?', [$value]);
+        }
+        throw new \InvalidArgumentException('Unsupported registration identifier.');
+    }
+
     // All registration entry points use the same canonical contact keys.
     private function registrationPhoneAliases(string $phone): array
     {
-        return RegistrationContact::phoneAliases($phone);
+        return self::contactPhoneAliases($phone);
     }
 
     private function registrationContactLocks(Request $request): array
@@ -1900,7 +1959,7 @@ class AuthController extends Controller
 
     private function registrationContactQuery(string $field, string $value)
     {
-        return RegistrationContact::query($field, $value);
+        return self::contactLookupQuery($field, $value);
     }
 
     private function duplicateRegistration(string $field, string $code, string $message, int $status = 409): never
@@ -1917,8 +1976,8 @@ class AuthController extends Controller
         if (!\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities')) { return; }
         $key = (string) config('app.key');
         $values = $field === 'phone'
-            ? array_unique(array_merge(RegistrationContact::phoneAliases($value), [RegistrationContact::legacyPhoneKey($value), trim($value)]))
-            : [RegistrationContact::emailKey($value)];
+            ? array_unique(array_merge(self::contactPhoneAliases($value), [self::contactLegacyPhoneKey($value), trim($value)]))
+            : [self::contactEmailKey($value)];
         $hashes = array_map(static fn ($v) => hash_hmac('sha256', $v, $key), $values);
         $query = DB::table('ignite_registration_legacy_identities')->whereIn($field . '_hash', $hashes);
         if ($ownerId !== null) { $query->where('user_id', '!=', $ownerId); }
@@ -1937,7 +1996,7 @@ class AuthController extends Controller
         if (!hash_equals($row->email_hash, $hash) || !hash_equals($row->name_hash, $name)) { return false; }
         if ($row->phone_hash !== null) {
             if (empty($user->phone)) { return false; }
-            $phone = hash_hmac('sha256', RegistrationContact::legacyPhoneKey((string) $user->phone), (string) config('app.key'));
+            $phone = hash_hmac('sha256', self::contactLegacyPhoneKey((string) $user->phone), (string) config('app.key'));
             if (!hash_equals($row->phone_hash, $phone)) { return false; }
         }
         return true;
@@ -4679,8 +4738,140 @@ class AuthController extends Controller
     //     }
     // }
 
+    /** Normalize complete identifiers only; never treat a masked value as identity. */
+    private static function normalizeRegistrationKyc(string $type, mixed $value): ?string
+    {
+        if (!is_string($value) && !is_int($value)) { return null; }
+        $value = strtoupper(trim((string) $value));
+        if ($type === 'aadhaar') {
+            $value = preg_replace('/[\s-]+/u', '', $value);
+            return is_string($value) && preg_match('/^[0-9]{12}$/D', $value) ? $value : null;
+        }
+        return $type === 'pan' && preg_match('/^[A-Z]{5}[0-9]{4}[A-Z]$/D', $value) ? $value : null;
+    }
+
+    /** Existing Laravel encrypt() data, encryptString() data, or historical full plaintext. */
+    private static function readRegistrationKyc(string $type, mixed $stored): ?string
+    {
+        if ($stored === null || $stored === '') { return null; }
+        if (($plain = self::normalizeRegistrationKyc($type, $stored)) !== null) { return $plain; }
+        if (!is_string($stored)) { return null; }
+        // Avoid unserializing arbitrary PHP objects. Existing encrypt() stores a serialized string.
+        try {
+            $decoded = decrypt($stored, false);
+            if (($plain = self::normalizeRegistrationKyc($type, $decoded)) !== null) { return $plain; }
+            if (is_string($decoded) && preg_match('/^s:[0-9]+:"([^"]*)";$/sD', $decoded, $match)) {
+                return self::normalizeRegistrationKyc($type, $match[1]);
+            }
+            if (is_string($decoded) && preg_match('/^i:([0-9]+);$/D', $decoded, $match)) {
+                return self::normalizeRegistrationKyc($type, $match[1]);
+            }
+        } catch (\Throwable $e) { /* Never log ciphertext or decrypted identifiers. */ }
+        return null;
+    }
+
+    /** MySQL/MariaDB session locks serialize signup KYC writes and final submission.
+     *  No reliance on transactional row locks on the existing MyISAM tables.
+     */
+    private function acquireRegistrationKycLock(string $scope, array &$locks): void
+    {
+        $key = 'idk:kyc:' . substr(hash_hmac('sha256', $scope, (string) config('app.key')), 0, 48);
+        if (in_array($key, $locks, true)) { return; }
+        try {
+            $row = DB::connection()->selectOne('SELECT GET_LOCK(?, 5) AS acquired', [$key], false);
+        } catch (\Throwable $e) {
+            $this->placementProblem('kyc', 'Identity checks are temporarily unavailable. Please try again later.', 503);
+        }
+        if ((int) ($row->acquired ?? 0) !== 1) {
+            $this->placementProblem('kyc', 'Identity checks are busy. Please try again shortly.', 503);
+        }
+        $locks[] = $key;
+    }
+
+    private function releaseRegistrationKycLocks(array $locks): void
+    {
+        foreach (array_reverse($locks) as $key) {
+            self::runLogSafely(fn () => DB::connection()->selectOne('SELECT RELEASE_LOCK(?) AS released', [$key], false));
+        }
+    }
+
+    /** Do not create an additional identity or proceed on unreadable full KYC data. */
+    private function assertUniqueRegistrationKyc(string $type, string $value, int $ownerId): void
+    {
+        try {
+            $this->compareRegistrationKycOwners($type, $value, $ownerId);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('[REGISTRATION][KYC_CHECK_FAILED]', ['identity_type' => $type, 'exception_type' => get_class($e)]));
+            $this->placementProblem('encrypted_' . $type, 'Identity validation is temporarily unavailable. Please try again later.', 503);
+        }
+    }
+
+    private function compareRegistrationKycOwners(string $type, string $value, int $ownerId): void
+    {
+        $field = 'encrypted_' . $type;
+        $legacyField = $type === 'aadhaar' ? 'complete_aadhar_card' : 'complete_pan_card';
+        $hashField = $type . '_hash';
+        $label = $type === 'aadhaar' ? 'Aadhaar' : 'PAN';
+        $duplicate = function () use ($field, $type, $label, $ownerId): never {
+            $this->registrationAudit('[REGISTRATION][DUPLICATE_KYC_BLOCKED]', ['user_id' => $ownerId, 'identity_type' => $type], 'warning');
+            $this->duplicateRegistration($field, 'DUPLICATE_' . strtoupper($type), "$label details conflict with an existing account. Please contact support to verify your identity.");
+        };
+        $unreadable = false;
+        // Search all accounts, regardless of role/status or verification flags. No writes to owners.
+        foreach (DB::table('users')->useWritePdo()->where('id', '<>', $ownerId)->whereNotNull($legacyField)->where($legacyField, '<>', '')->select('id', $legacyField)->lazyById(250) as $row) {
+            $plain = self::readRegistrationKyc($type, $row->{$legacyField});
+            if ($plain !== null && hash_equals($plain, $value)) { $duplicate(); }
+            // Known non-identity placeholders and masked values cannot prove ownership.
+            if ($plain === null && !in_array(trim((string) $row->{$legacyField}), ['', '-', 'NULL', 'N/A'], true)) { $unreadable = true; }
+        }
+        foreach (DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereNotNull($field)->where($field, '<>', '')->select('id', $field)->lazyById(250) as $row) {
+            $plain = self::readRegistrationKyc($type, $row->{$field});
+            if ($plain !== null && hash_equals($plain, $value)) { $duplicate(); }
+            if ($plain === null) { $unreadable = true; }
+        }
+        // A 64-character legacy hash does not identify its algorithm. Match a plain
+        // SHA-256 candidate where it agrees; non-matches are NOT proof of uniqueness.
+        // Never overwrite imported hashes or expose newly calculated hashes.
+        $candidate = hash('sha256', $value);
+        $schema = DB::connection()->getSchemaBuilder();
+        if ($schema->hasColumn('distributor_profiles', $hashField) &&
+            DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereRaw('LOWER(TRIM(`' . $hashField . '`)) = ?', [$candidate])->exists()) {
+            $duplicate();
+        }
+        if ($schema->hasTable('legacy_import_customers_bas') && $schema->hasColumns('legacy_import_customers_bas', ['user_id', 'source_data'])) {
+            if (DB::table('legacy_import_customers_bas')->useWritePdo()->where(function ($q) use ($ownerId) { $q->whereNull('user_id')->orWhere('user_id', '<>', $ownerId); })
+                ->whereRaw('LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(source_data, ?)))) = ?', ['$.' . $hashField, $candidate])->exists()) {
+                $duplicate();
+            }
+        }
+        if ($unreadable) {
+            $this->registrationAudit('[REGISTRATION][KYC_COMPARISON_UNAVAILABLE]', ['identity_type' => $type], 'warning');
+            $this->placementProblem($field, 'Identity validation is temporarily unavailable. Please contact support or try again later.', 503);
+        }
+    }
+
+    private function registrationKycValueOrFail(string $type, mixed $stored): string
+    {
+        $value = self::readRegistrationKyc($type, $stored);
+        if ($value === null) {
+            $this->placementProblem('encrypted_' . $type, 'Unable to validate the saved identity details. Please contact support.', 422);
+        }
+        return $value;
+    }
+
+    /** Existing OTP flow remains unchanged; do not accept KYC for unverified drafts. */
+    private function requireRegistrationKycContacts(User $user): void
+    {
+        if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
+            $this->placementProblem('phone', 'Please verify your email and mobile number before submitting identity details.', 422);
+        }
+    }
+
     public function distributorStep3Aadhaar(Request $request)
     {
+        $kycLocks = [];
         try {
             $validator = Validator::make($request->all(), [
                 'phone'             => 'required|min:10|max:15',
@@ -4713,6 +4904,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+            $user->refresh();
+            $this->protectExistingRegistrationOwner($user);
             if ($user->is_registered || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -4722,7 +4916,13 @@ class AuthController extends Controller
                 return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
             }
 
-            $aadhaarNumber = $request->encrypted_aadhaar;
+            $this->requireRegistrationKycContacts($user);
+            $aadhaarNumber = self::normalizeRegistrationKyc('aadhaar', $request->encrypted_aadhaar);
+            if ($aadhaarNumber === null) {
+                $this->placementProblem('encrypted_aadhaar', 'Please enter a valid 12-digit Aadhaar number.', 422);
+            }
+            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaarNumber, $kycLocks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaarNumber, (int) $user->id);
 
             DB::transaction(function () use ($user, $request, $aadhaarNumber) {
                 DistributorProfile::updateOrCreate(
@@ -4756,6 +4956,8 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]));
             return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
         }
     }
 
@@ -4939,6 +5141,7 @@ class AuthController extends Controller
 
     public function distributorStep4Pan(Request $request)
     {
+        $kycLocks = [];
         try {
             $validator = Validator::make($request->all(), [
                 'phone'           => 'required|min:10|max:15',
@@ -4970,6 +5173,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+            $user->refresh();
+            $this->protectExistingRegistrationOwner($user);
             if ($user->is_registered || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -4990,7 +5196,16 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $pan = strtoupper($request->encrypted_pan);
+            $this->requireRegistrationKycContacts($user);
+            $aadhaar = $this->registrationKycValueOrFail('aadhaar', $distributorProfile->encrypted_aadhaar);
+            $pan = self::normalizeRegistrationKyc('pan', $request->encrypted_pan);
+            if ($pan === null) {
+                $this->placementProblem('encrypted_pan', 'Please enter a valid PAN number.', 422);
+            }
+            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaar, $kycLocks);
+            $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
+            $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
 
             $distributorProfile->update([
                 'encrypted_pan'   => encrypt($pan),
@@ -5033,17 +5248,10 @@ class AuthController extends Controller
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('[Step4-PAN] Exception', [
-                'message' => $e->getMessage(),
-                'line'    => $e->getLine(),
-                'file'    => $e->getFile(),
-                'trace'   => $e->getTraceAsString(),
-            ]));
-
-            return response()->json([
-                'status'  => false,
-                'message' => $e->getMessage(),
-            ], 500);
+            self::runLogSafely(fn () => Log::error('[Step4-PAN] Save failed', ['exception_type' => get_class($e)]));
+            return response()->json(['status' => false, 'message' => 'Unable to save PAN details.'], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
         }
     }
 
@@ -6538,6 +6746,7 @@ class AuthController extends Controller
         $startedAt = microtime(true);
         $user = null;
         $submitLock = null;
+        $kycLocks = [];
         $lockAcquired = false;
         $requestId = $request->attributes->get('registration_request_id')
             ?? (string) \Illuminate\Support\Str::uuid();
@@ -6666,6 +6875,7 @@ class AuthController extends Controller
             if (!$lockAcquired) {
                 return response()->json(['status' => false, 'message' => 'Registration is already being processed. Please retry.'], 409);
             }
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
             $user->refresh();
             $this->protectExistingRegistrationOwner($user);
             if ($user->account_type !== 'distributor') {
@@ -6789,6 +6999,13 @@ class AuthController extends Controller
                 $this->registrationAudit('[REGISTRATION][ROLE_CONFIGURATION_MISSING]', [], 'error');
                 $this->placementProblem('role', 'Distributor role configuration is missing. Contact support.', 503);
             }
+            // Last identity check BEFORE any external registration or existing-BA finalization.
+            $aadhaar = $this->registrationKycValueOrFail('aadhaar', $distributorProfile->encrypted_aadhaar);
+            $pan = $this->registrationKycValueOrFail('pan', $distributorProfile->encrypted_pan);
+            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaar, $kycLocks);
+            $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
+            $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
             $verifiedExistingFields = null;
             if (empty($user->distributor_id)) {
                 // A known migrated-member approval must not be converted into a new BA.
@@ -7082,6 +7299,7 @@ class AuthController extends Controller
                 'message' => $e->getMessage()
             ], 500);
         } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
             if ($lockAcquired && $submitLock) {
                 self::runLogSafely(fn () => $submitLock->release());
             }
@@ -10415,6 +10633,7 @@ class AuthController extends Controller
         if (in_array($e->status, [409, 422], true) && in_array($code, [
             'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
             'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
+            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN',
         ], true)) {
             $body['code'] = $code;
         }
