@@ -210,7 +210,21 @@ class UserDashboardController extends Controller
             }
 
             $selectedWeekNo = $selectedWeekNo ?? ($selectedWeek['week_no'] ?? null);
-            $igniteData = $this->getIgniteMemberDetails($user->distributor_id);
+            $igniteData = $this->getIgniteMemberDetails(
+                $user->distributor_id, $selectedYear, $selectedWeekNo, $selectedWeek
+            );
+            if ($igniteData === null) {
+                $unavailable = $this->emptyWeeklyDashboardEarnings(
+                    $selectedYear, $selectedWeekNo, 'member_unavailable'
+                );
+                $igniteData = [
+                    'retail_profit_usd' => null,
+                    'retail_profit_inr' => null,
+                    'weekly_pairing_usd' => null,
+                    'weekly_pairing_inr' => null,
+                    'weekly_earnings' => $unavailable,
+                ];
+            }
             $weeklyBuckets = $selectedWeek
                 ? $this->getFloatingCvBySalesWeek($user->distributor_id) : null;
             $weeklyCv = $this->buildWeeklyCvResult(
@@ -284,7 +298,12 @@ class UserDashboardController extends Controller
      * Get Ignite member details (rank, CV, balances) for a distributor.
      * All USD money fields now carry an INR equivalent.
      */
-    private function getIgniteMemberDetails(string $baId): ?array
+    private function getIgniteMemberDetails(
+        string $baId,
+        int $year,
+        ?int $weekNo,
+        ?array $week
+    ): ?array
     {
         try {
             $response = $this->ignite->memberDetails($baId);
@@ -378,17 +397,18 @@ class UserDashboardController extends Controller
                 return $tx;
             }, $history);
 
-            $retailProfitUsd   = 0;
-            $weeklyPairingUsd  = 0;
-            $unilevelGreenCoin = 0;
+            // Account-level commission is credited to the main BA, including TC payouts.
+            $mainBaId = trim((string) ($data['main_ba_id'] ?? ''));
+            if ($mainBaId === '') {
+                $mainBaId = $baId;
+            }
+            $weeklyEarnings = $this->getWeeklyDashboardEarnings(
+                $mainBaId, $year, $weekNo, $week, $usdRate
+            );
 
+            // Preserve existing history-derived green totals and all wallet fields.
+            $unilevelGreenCoin = 0;
             foreach ($history as $tx) {
-                if ($tx['description'] === 'comm_retail' && $tx['point_type'] === 'cash_bal') {
-                    $retailProfitUsd += (float) $tx['amount_usd'];
-                }
-                if ($tx['description'] === 'comm_pairing' && $tx['point_type'] === 'cash_bal') {
-                    $weeklyPairingUsd += (float) $tx['amount_usd'];
-                }
                 if ($tx['point_type'] === 'green_bal') {
                     $unilevelGreenCoin += (float) $tx['amount_usd'];
                 }
@@ -414,11 +434,12 @@ class UserDashboardController extends Controller
                 // Dashboard Widgets Data — now with INR everywhere
                 'strong_leg'              => $strongLeg,
 
-                'retail_profit_usd' => round($retailProfitUsd, 2),
-                'retail_profit_inr' => round($retailProfitUsd * $usdRate, 2),
+                'retail_profit_usd' => $weeklyEarnings['retail_profit_usd'],
+                'retail_profit_inr' => $weeklyEarnings['retail_profit_inr'],
 
-                'weekly_pairing_usd'      => round($weeklyPairingUsd, 2),
-                'weekly_pairing_inr'      => round($weeklyPairingUsd * $usdRate, 2),
+                'weekly_pairing_usd' => $weeklyEarnings['weekly_pairing_usd'],
+                'weekly_pairing_inr' => $weeklyEarnings['weekly_pairing_inr'],
+                'weekly_earnings' => $weeklyEarnings,
 
                 'unilevel_green_coin'     => round($unilevelGreenCoin, 2),
                 'unilevel_green_value_usd' => round($unilevelGreenValueUsd, 2),
@@ -492,6 +513,172 @@ class UserDashboardController extends Controller
             ]);
             return null;
         }
+    }
+
+    /**
+     * Account-level booked cash earnings for the selected Ignite sales week.
+     *
+     * Pairing cash for every TC lands on the main account. pointTxs and pairings
+     * report the same payout: never add the two. Legacy payouts may exist only
+     * in the ledger. Match the scheduled payout day in Ignite's UTC+8 timezone.
+     * Retail profit is cash posted inside the sales-week interval, not order CV
+     * or the original order's sales week. Signed entries are retained.
+     * Null means unavailable, not a confirmed zero. All amounts are gross ledger
+     * credits, not the cash wallet balance or a net bank payout.
+     */
+    private function getWeeklyDashboardEarnings(
+        string $mainBaId,
+        int $year,
+        ?int $weekNo,
+        ?array $week,
+        float $usdRate
+    ): array {
+        $result = $this->emptyWeeklyDashboardEarnings($year, $weekNo, 'calendar_unavailable');
+        if (!$weekNo || !$week || empty($week['start']) || empty($week['end']) || empty($week['payout_date'])) {
+            return $result;
+        }
+
+        try {
+            $ist = new \DateTimeZone('Asia/Kolkata');
+            $igniteTz = new \DateTimeZone('Asia/Singapore');
+            $now = new \DateTimeImmutable('now', $ist);
+            $start = new \DateTimeImmutable($week['start'], $ist);
+            // getSalesCalendar returns the inclusive final second; use exclusive end.
+            $end = (new \DateTimeImmutable($week['end'], $ist))->modify('+1 second');
+            $payout = new \DateTimeImmutable($week['payout_date'], $ist);
+            if ($end <= $start || $payout < $end) {
+                throw new \RuntimeException('Invalid sales-week boundaries.');
+            }
+            $payoutDay = $payout->setTimezone($igniteTz)->format('Y-m-d');
+            $result['start'] = $start->format('Y-m-d H:i:s');
+            $result['end'] = $week['end'];
+            $result['payout_date'] = $week['payout_date'];
+            $result['calendar_is_settled'] = (bool) ($week['is_settled'] ?? false);
+            if ($now < $start) {
+                $result['status'] = $result['pairing_status'] = $result['retail_status'] = 'future_week';
+                return $result;
+            }
+
+            $result['status'] = $result['pairing_status'] = $result['retail_status'] = 'api_unavailable';
+            $afterId = 0;
+            $retailUsd = 0.0;
+            $pairingUsd = 0.0;
+            $retailCount = 0;
+            $pairingCount = 0;
+            $complete = false;
+
+            // The SDK sorts by ID, not transaction date. Scan all pages: imported
+            // historical transactions can have higher IDs than newer dated rows.
+            for ($page = 0; $page < 100; $page++) {
+                $resp = $this->ignite->pointTxs($mainBaId, $afterId, 500);
+                if (($resp['code'] ?? null) !== ResultCode::OK->value) {
+                    throw new \RuntimeException('Ignite pointTxs code ' . ($resp['code'] ?? 'missing'));
+                }
+                $data = $resp['data'] ?? [];
+                if (!is_array($data['rows'] ?? null) || !is_bool($data['has_more'] ?? null)) {
+                    throw new \RuntimeException('Invalid Ignite pointTxs envelope.');
+                }
+                $lastId = $afterId;
+                foreach ($data['rows'] as $tx) {
+                    $id = (int) ($tx['id'] ?? 0);
+                    if ($id <= $lastId) {
+                        throw new \RuntimeException('Invalid or repeated Ignite transaction cursor.');
+                    }
+                    $lastId = $id;
+                    if (($tx['point_type'] ?? null) !== 'cash_bal') continue;
+                    $desc = $tx['description'] ?? null;
+                    if (!in_array($desc, ['comm_retail', 'comm_pairing'], true)) continue;
+
+                    $amount = $tx['amount'] ?? null;
+                    $created = $tx['created_at'] ?? null;
+                    if (!is_string($created) || !preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/D', $created)
+                        || !is_numeric($amount) || !is_finite((float) $amount)) {
+                        throw new \RuntimeException('Invalid Ignite cash transaction.');
+                    }
+                    $postedAt = new \DateTimeImmutable($created, $igniteTz);
+                    $parseErrors = \DateTimeImmutable::getLastErrors();
+                    if ($parseErrors !== false && ($parseErrors['warning_count'] || $parseErrors['error_count'])) {
+                        throw new \RuntimeException('Invalid Ignite cash transaction date.');
+                    }
+
+                    if ($desc === 'comm_retail' && $postedAt >= $start && $postedAt < $end) {
+                        $retailUsd += (float) $amount;
+                        $retailCount++;
+                    } elseif ($desc === 'comm_pairing' && $postedAt->format('Y-m-d') === $payoutDay) {
+                        $pairingUsd += (float) $amount;
+                        $pairingCount++;
+                    }
+                }
+                if (!$data['has_more']) {
+                    $complete = true;
+                    break;
+                }
+                if ($lastId <= $afterId) {
+                    throw new \RuntimeException('Ignite pointTxs pagination did not advance.');
+                }
+                $afterId = $lastId;
+            }
+            if (!$complete) throw new \RuntimeException('Ignite pointTxs pagination limit reached.');
+
+            $retailUsd = round($retailUsd, 4);
+            $pairingUsd = round($pairingUsd, 4);
+            $validRate = is_finite($usdRate) && $usdRate > 0;
+            $result['retail_profit_usd'] = round($retailUsd, 2);
+            $result['retail_profit_inr'] = $validRate ? round($retailUsd * $usdRate, 2) : null;
+            $result['weekly_pairing_usd'] = round($pairingUsd, 2);
+            $result['weekly_pairing_inr'] = $validRate ? round($pairingUsd * $usdRate, 2) : null;
+            $result['retail_transaction_count'] = $retailCount;
+            $result['pairing_transaction_count'] = $pairingCount;
+            $result['exchange_rate'] = $validRate ? $usdRate : null;
+            $result['status'] = $validRate ? 'ok' : 'exchange_rate_unavailable';
+            $result['retail_status'] = $now < $end ? 'current_to_date' : 'posted_in_sales_week';
+            $result['pairing_status'] = $pairingCount > 0 ? 'recorded_payout'
+                : ($now < $payout ? 'pending_settlement'
+                    : ($result['calendar_is_settled'] ? 'no_recorded_payout' : 'settlement_unconfirmed'));
+            // Keep the original Ignite flag visible rather than silently treating
+            // the current week as settled when its scheduled payout is still ahead.
+            $result['settlement_status'] = $now < $payout
+                ? ($result['calendar_is_settled'] ? 'calendar_conflict' : 'pending_settlement')
+                : ($result['calendar_is_settled'] ? 'settled' : 'settlement_unconfirmed');
+            return $result;
+        } catch (\Throwable $e) {
+            Log::warning('Ignite weekly dashboard earnings unavailable', [
+                'ba_id' => $mainBaId,
+                'year' => $year,
+                'week_no' => $weekNo,
+                'error' => $e->getMessage(),
+            ]);
+            // Never return partial totals from a failed paginated fetch.
+            $result['status'] = $result['pairing_status'] = $result['retail_status'] = 'api_unavailable';
+            return $result;
+        }
+    }
+
+    private function emptyWeeklyDashboardEarnings(int $year, ?int $weekNo, string $status): array
+    {
+        return [
+            'year' => $year,
+            'week_no' => $weekNo,
+            'week_label' => $weekNo !== null ? sprintf('%d-W%02d', $year, $weekNo) : null,
+            'start' => null,
+            'end' => null,
+            'payout_date' => null,
+            'retail_profit_usd' => null,
+            'retail_profit_inr' => null,
+            'weekly_pairing_usd' => null,
+            'weekly_pairing_inr' => null,
+            'retail_transaction_count' => null,
+            'pairing_transaction_count' => null,
+            'exchange_rate' => null,
+            'source' => 'ignite_point_txs',
+            'retail_scope' => 'cash_posted_in_sales_week',
+            'pairing_scope' => 'cash_posted_on_scheduled_payout_day_utc8',
+            'calendar_is_settled' => null,
+            'settlement_status' => null,
+            'status' => $status,
+            'retail_status' => $status,
+            'pairing_status' => $status,
+        ];
     }
 
     /**
