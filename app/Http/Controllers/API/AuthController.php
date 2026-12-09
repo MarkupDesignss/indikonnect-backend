@@ -4800,6 +4800,40 @@ class AuthController extends Controller
         return null;
     }
 
+    /** Local v1 fingerprint. Never hash ciphertext or accept a hash from the request.
+     *  Keep the application key stable; imported hash algorithms remain unknown.
+     */
+    private static function registrationKycHash(string $type, string $value): string
+    {
+        $normalized = self::normalizeRegistrationKyc($type, $value);
+        $key = (string) config('app.key');
+        if ($normalized === null || trim($key) === '') {
+            throw new \RuntimeException('KYC fingerprint configuration or input is invalid.');
+        }
+        return hash_hmac('sha256', 'indiekonnect:kyc:v1:' . $type . ':' . $normalized, $key);
+    }
+
+    /** Preserve imported fingerprints. A locally generated fingerprint may be
+     *  replaced only when it is proven to match the previous readable value.
+     *  A legacy fingerprint with no comparable saved value requires review.
+     */
+    private function registrationKycHashForWrite(string $type, string $value, DistributorProfile $profile): string
+    {
+        $candidate = self::registrationKycHash($type, $value);
+        $existing = trim((string) $profile->getRawOriginal($type . '_hash'));
+        if ($existing === '') { return $candidate; }
+        if (!preg_match('/^[a-fA-F0-9]{64}$/D', $existing)) {
+            $this->placementProblem('encrypted_' . $type, 'Existing identity details require review. Please contact support.', 409);
+        }
+        $old = self::readRegistrationKyc($type, $profile->getRawOriginal('encrypted_' . $type));
+        if (hash_equals(strtolower($existing), $candidate) || hash_equals(strtolower($existing), hash('sha256', $value))) {
+            return $existing;
+        }
+        if ($old !== null && hash_equals($old, $value)) { return $existing; }
+        if ($old !== null && hash_equals(strtolower($existing), self::registrationKycHash($type, $old))) { return $candidate; }
+        $this->placementProblem('encrypted_' . $type, 'Existing identity details require review. Please contact support.', 409);
+    }
+
     /** MySQL/MariaDB session locks serialize signup KYC writes and final submission.
      *  No reliance on transactional row locks on the existing MyISAM tables.
      */
@@ -4865,9 +4899,10 @@ class AuthController extends Controller
         // SHA-256 candidate where it agrees; non-matches are NOT proof of uniqueness.
         // Never overwrite imported hashes or expose newly calculated hashes.
         $candidate = hash('sha256', $value);
+        $localCandidate = self::registrationKycHash($type, $value);
         $schema = DB::connection()->getSchemaBuilder();
         if ($schema->hasColumn('distributor_profiles', $hashField) &&
-            DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereRaw('LOWER(TRIM(`' . $hashField . '`)) = ?', [$candidate])->exists()) {
+            DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereRaw('LOWER(TRIM(`' . $hashField . '`)) IN (?, ?)', [$candidate, $localCandidate])->exists()) {
             $duplicate();
         }
         if ($schema->hasTable('legacy_import_customers_bas') && $schema->hasColumns('legacy_import_customers_bas', ['user_id', 'source_data'])) {
@@ -4955,16 +4990,18 @@ class AuthController extends Controller
             $this->assertUniqueRegistrationKyc('aadhaar', $aadhaarNumber, (int) $user->id);
 
             DB::transaction(function () use ($user, $request, $aadhaarNumber) {
-                DistributorProfile::updateOrCreate(
-                    ['user_id' => $user->id],
-                    [
-                        'encrypted_aadhaar' => encrypt($aadhaarNumber),
-                        'aadhaar_consent' => $request->aadhaar_consent,
-                        'aadhaar_verified' => 0,
-                        'aadhaar_verified_at' => null,
-                        'kyc_status' => 'pending',
-                    ]
-                );
+                $profile = DistributorProfile::query()->useWritePdo()->firstOrNew(['user_id' => $user->id]);
+                $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaarNumber, $profile);
+                $profile->fill([
+                    'encrypted_aadhaar' => encrypt($aadhaarNumber),
+                    'aadhaar_consent' => $request->aadhaar_consent,
+                    'aadhaar_verified' => 0,
+                    'aadhaar_verified_at' => null,
+                    'kyc_status' => 'pending',
+                ]);
+                // Set server-generated value explicitly; not a client-fillable field.
+                $profile->forceFill(['aadhaar_hash' => $aadhaarHash]);
+                if (!$profile->save()) { throw new \RuntimeException('Unable to persist Aadhaar identity.'); }
                 $user->update([
                     'registration_step' => max($user->registration_step ?? 0, 3),
                     'aadhaar_last4' => substr($aadhaarNumber, -4),
@@ -5237,12 +5274,16 @@ class AuthController extends Controller
             $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
             $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
 
-            $distributorProfile->update([
+            $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaar, $distributorProfile);
+            $panHash = $this->registrationKycHashForWrite('pan', $pan, $distributorProfile);
+            $distributorProfile->fill([
                 'encrypted_pan'   => encrypt($pan),
                 'pan_verified'    => 0,
                 'pan_verified_at' => null,
                 'kyc_status'      => 'pending',
             ]);
+            $distributorProfile->forceFill(['aadhaar_hash' => $aadhaarHash, 'pan_hash' => $panHash]);
+            if (!$distributorProfile->save()) { throw new \RuntimeException('Unable to persist PAN identity.'); }
 
             $user->update([
                 'registration_step' => max($user->registration_step ?? 0, 4),
@@ -7036,6 +7077,14 @@ class AuthController extends Controller
             $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
             $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
             $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
+            // Resume older drafts that submitted KYC before fingerprint persistence.
+            // Do this before Ignite is called, with the existing identity locks held.
+            $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaar, $distributorProfile);
+            $panHash = $this->registrationKycHashForWrite('pan', $pan, $distributorProfile);
+            $distributorProfile->forceFill(['aadhaar_hash' => $aadhaarHash, 'pan_hash' => $panHash]);
+            if ($distributorProfile->isDirty() && !$distributorProfile->save()) {
+                $this->placementProblem('kyc', 'Unable to save identity details. Please try again later.', 503);
+            }
             $verifiedExistingFields = null;
             if (empty($user->distributor_id)) {
                 // A known migrated-member approval must not be converted into a new BA.
@@ -9754,6 +9803,21 @@ class AuthController extends Controller
         UPDATE USER DATA
         --------------------------------
         */
+            // KYC changes must use the controlled registration / verified support flow.
+            // Allow an unchanged value echoed by existing clients; ignore blank optional fields.
+            // Reject new or changed identities BEFORE making unrelated profile writes.
+            if ($accountType === 'distributor') {
+                $existingProfile = DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first();
+                foreach (['aadhaar', 'pan'] as $identityType) {
+                    $identityField = 'encrypted_' . $identityType;
+                    if (!$request->filled($identityField)) { continue; }
+                    $incoming = self::readRegistrationKyc($identityType, $request->input($identityField));
+                    $existing = self::readRegistrationKyc($identityType, $existingProfile?->getRawOriginal($identityField));
+                    if ($incoming === null || $existing === null || !hash_equals($existing, $incoming)) {
+                        return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Identity changes require verified registration or support. Please contact support.', 409);
+                    }
+                }
+            }
             $data = [
                 'full_name' => $request->full_name ?? $user->full_name,
                 'phone' => $user->phone,
@@ -9825,13 +9889,8 @@ class AuthController extends Controller
                     'user_id' => $user->id,
                 ];
 
-                // Only update KYC fields if provided
-                if ($request->has('encrypted_aadhaar')) {
-                    $businessData['encrypted_aadhaar'] = $request->encrypted_aadhaar;
-                }
-                if ($request->has('encrypted_pan')) {
-                    $businessData['encrypted_pan'] = $request->encrypted_pan;
-                }
+                // Aadhaar/PAN are never rewritten through a generic profile update.
+                // Other existing business profile fields retain their original behavior.
                 if ($request->has('encrypted_bank_account')) {
                     $businessData['encrypted_bank_account'] = $request->encrypted_bank_account;
                 }
