@@ -121,11 +121,41 @@ final class VerifiedKyc
         if($u->account_type!=='distributor'||!$u->is_registered||(int)$u->registration_step<7||!$u->is_active||empty($u->distributor_id)||!$p->registration_completed||!in_array($p->application_status,['submitted','under_review','approved'],true)||in_array($u->distributor_status,['suspended','withdrawn','closed'],true)) DigiLockerClient::fail('Registration is not eligible for approval.',403);
         self::assertComplete($u,$p,false);
     }
-    public static function assertApproved(User $u,DistributorProfile $p): void {
-        self::assertApproval($u,$p);
-        $e=DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->first();
-        if(!$e||!$e->approved_at||!$e->approved_by||$p->application_status!=='approved'||$p->kyc_status!=='verified'||$u->distributor_status!=='active') DigiLockerClient::fail('KYC approval is required before portal access.',403);
+public static function assertApproved(
+    User $u,
+    DistributorProfile $p
+): void {
+    // Existing account status validation
+    if (
+        $u->account_type !== 'distributor' ||
+        !$u->is_active ||
+        !$u->is_registered ||
+        $u->distributor_status !== 'active' ||
+        $p->kyc_status !== 'verified' ||
+        $p->application_status !== 'approved' ||
+        (int) $p->user_id !== (int) $u->id
+    ) {
+        DigiLockerClient::fail(
+            'KYC approval is required before portal access.',
+            403
+        );
     }
+
+    // Standard DigiLocker verification
+    self::assertApproval($u, $p);
+
+    $e = DB::table('idk_kyc_evidence')
+        ->useWritePdo()
+        ->where('user_id', $u->id)
+        ->first();
+
+    if (!$e || !$e->approved_at || !$e->approved_by) {
+        DigiLockerClient::fail(
+            'KYC approval is required before portal access.',
+            403
+        );
+    }
+}
     public static function approve(int $id,\App\Models\Admin $admin): void {
         if (!$admin->hasPermission((string)config('digilocker.approval_permission','kyc.approve'))) DigiLockerClient::fail('KYC approval permission required.',403);
         DB::transaction(function()use($id,$admin){
