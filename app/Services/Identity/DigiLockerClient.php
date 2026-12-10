@@ -13,13 +13,30 @@ final class DigiLockerClient
     public static function fail(string $message = 'Identity verification is temporarily unavailable.', int $status = 503): never {
         throw ValidationException::withMessages(['kyc' => $message])->status($status);
     }
+    /** Starting a hosted session does not establish or approve identity ownership. */
+    public function readyForInitiation(): void {
+        if (!config('digilocker.contract_verified') ||
+            strlen((string)config('digilocker.fingerprint_key')) < 43 ||
+            !config('digilocker.success_status') || !config('digilocker.pan_issuer') ||
+            !config('digilocker.redirect_url') || !config('services.kyc.api_key') ||
+            !config('services.kyc.api_secret')) self::fail();
+        $base = (string)config('services.kyc.base_url');
+        if (!in_array($base, ['https://api.sandbox.co.in','https://test-api.sandbox.co.in'], true)) self::fail();
+        if (app()->environment('production') && ($base !== 'https://api.sandbox.co.in' || config('services.kyc.environment') !== 'live')) self::fail();
+        $redirect = (string)config('digilocker.redirect_url');
+        if (parse_url($redirect, PHP_URL_SCHEME) !== 'https' || !parse_url($redirect, PHP_URL_HOST)) self::fail();
+    }
     public function ready(): void {
         if (!config('digilocker.contract_verified') || !config('digilocker.legacy_reconciled') || !config('digilocker.subject_stability_confirmed') ||
             strlen((string)config('digilocker.fingerprint_key')) < 43 || !config('digilocker.success_status') ||
             !config('digilocker.pan_issuer') || !config('digilocker.redirect_url') ||
             !config('services.kyc.api_key') || !config('services.kyc.api_secret')) self::fail();
-        $rows=\Illuminate\Support\Facades\DB::select("SELECT DISTINCT INDEX_NAME AS idx FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 AND INDEX_NAME IN ('idk_kyc_email_unique','idk_kyc_phone_unique','idk_kyc_ba_unique')");
-        if(count($rows)!==3) self::fail('Identity database constraints are not installed.',503);
+        try {
+            $missing = $this->missingIdentityIndexes();
+        } catch (\Throwable $e) {
+            self::fail('Identity database constraints could not be verified.',503);
+        }
+        if ($missing !== []) self::fail('Identity database constraints are not installed.',503);
         $base = (string)config('services.kyc.base_url');
         if (!in_array($base, ['https://api.sandbox.co.in','https://test-api.sandbox.co.in'], true)) self::fail();
         if (app()->environment('production') && ($base !== 'https://api.sandbox.co.in' || config('services.kyc.environment') !== 'live')) self::fail();
@@ -40,17 +57,43 @@ final class DigiLockerClient
         $base = (string) config('services.kyc.base_url');
         $checks['provider_url_allowed'] = in_array($base, ['https://api.sandbox.co.in','https://test-api.sandbox.co.in'], true);
         $checks['production_provider_mode_valid'] = !app()->environment('production') || ($base === 'https://api.sandbox.co.in' && config('services.kyc.environment') === 'live');
-        $names = ['idk_kyc_email_unique','idk_kyc_phone_unique','idk_kyc_ba_unique'];
         try {
-            $rows = \Illuminate\Support\Facades\DB::select("SELECT DISTINCT INDEX_NAME AS idx FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 AND INDEX_NAME IN ('idk_kyc_email_unique','idk_kyc_phone_unique','idk_kyc_ba_unique')");
-            $installed = array_map(static fn ($row) => $row->idx, $rows);
-            $missing = array_values(array_diff($names, $installed));
+            $missing = $this->missingIdentityIndexes();
             $checks['database_constraints_installed'] = count($missing) === 0;
         } catch (\Throwable $e) {
             $missing = null;
             $checks['database_constraints_installed'] = false;
         }
         return ['ready' => !in_array(false, $checks, true), 'checks' => $checks, 'missing_indexes' => $missing];
+    }
+
+    /** Require a full-column, single-column unique index for each identity field.
+     * Index names are diagnostic labels only; composite or prefix indexes do not qualify.
+     * Read the primary connection, not a potentially lagging read replica.
+     */
+    private function missingIdentityIndexes(): array {
+        $required = [
+            'email' => 'idk_kyc_email_unique',
+            'phone' => 'idk_kyc_phone_unique',
+            'distributor_id' => 'idk_kyc_ba_unique',
+        ];
+        $rows = \Illuminate\Support\Facades\DB::connection()->select(
+            "SELECT INDEX_NAME AS idx, COLUMN_NAME AS col, SUB_PART AS sub_part, NON_UNIQUE AS non_unique
+             FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'", [], false
+        );
+        $indexes = [];
+        foreach ($rows as $row) {
+            $indexes[$row->idx][] = $row;
+        }
+        foreach ($indexes as $parts) {
+            if (count($parts) !== 1) continue;
+            $part = $parts[0];
+            if ((int)$part->non_unique === 0 && $part->sub_part === null && is_string($part->col)) {
+                unset($required[$part->col]);
+            }
+        }
+        return array_values($required);
     }
 
     /** CLI-only provider probe on an isolated non-production installation with test credentials.
@@ -106,7 +149,13 @@ final class DigiLockerClient
         } catch (ValidationException $e) { throw $e; } catch (\Throwable $e) { self::fail(); }
     }
     private function call(string $method,string $path,array $body = []): array {
-        $this->ready();
+        // Only the exact hosted-session creation operation uses the initiation gate.
+        // Document, status, PAN and bank requests retain full verification readiness.
+        if ($method === 'POST' && $path === '/kyc/digilocker/sessions/init') {
+            $this->readyForInitiation();
+        } else {
+            $this->ready();
+        }
         try {
             $client = Http::acceptJson()->asJson()->withHeaders(['Authorization'=>$this->token(),'x-api-key'=>config('services.kyc.api_key'),'x-api-version'=>config('services.kyc.api_version','1.0.0')])->withOptions(['allow_redirects'=>false])->connectTimeout(5)->timeout(20);
             $r = $method === 'GET' ? $client->get(config('services.kyc.base_url').$path) : $client->post(config('services.kyc.base_url').$path,$body);
