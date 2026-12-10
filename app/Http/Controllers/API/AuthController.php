@@ -1850,11 +1850,66 @@ class AuthController extends Controller
         ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), (string) config('app.key'));
     }
 
+    /** A BA must agree with every independently recorded mapping for this user. */
+    private function registrationBaEvidenceMatches(string $candidate, array $evidence): bool
+    {
+        $base = $this->registrationBaBase($candidate);
+        if (!preg_match('/^[A-Z0-9]+$/D', $base)) { return false; }
+        foreach ($evidence as $value) {
+            if ($value === null || trim((string) $value) === '') { continue; }
+            if ($this->registrationBaBase((string) $value) !== $base) { return false; }
+        }
+        return true;
+    }
+
+    /** Read only trusted mapping sources; never create an approval from the current users row. */
+    private function registrationBaEvidence(User $user, bool $portal = false): array
+    {
+        $legacy = (!$portal || \Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities'))
+            ? DB::table('ignite_registration_legacy_identities')->useWritePdo()->where('user_id', $user->id)->value('ba_id') : null;
+        $state = (!$portal || \Illuminate\Support\Facades\Schema::hasTable('ignite_registration_states'))
+            ? DB::table('ignite_registration_states')->useWritePdo()->where('user_id', $user->id)->first() : null;
+        $approvals = config('services.ignite.verified_existing_ba_identities', []);
+        $entry = is_array($approvals) ? ($approvals[$user->id] ?? null) : null;
+        return [
+            'historical_ba' => $legacy,
+            'approved_ba' => $state->approved_ba_id ?? null,
+            'issued_ba' => $state->issued_ba_id ?? null,
+            'configured_ba' => is_array($entry) ? ($entry['ba_id'] ?? null) : null,
+        ];
+    }
+
+    /** Reservations in another user's durable state or configured approval count as ownership too. */
+    private function registrationBaReservedByOther(User $user, string $baId, bool $portal = false): bool
+    {
+        $base = $this->registrationBaBase($baId);
+        $aliases = [$base, $base . '-001'];
+        if ((!$portal || \Illuminate\Support\Facades\Schema::hasTable('ignite_registration_states')) &&
+            DB::table('ignite_registration_states')->useWritePdo()->where('user_id', '<>', $user->id)
+                ->where(function ($query) use ($aliases) {
+                    $query->whereIn(DB::raw('UPPER(TRIM(approved_ba_id))'), $aliases)
+                        ->orWhereIn(DB::raw('UPPER(TRIM(issued_ba_id))'), $aliases);
+                })->exists()) {
+            return true;
+        }
+        $approvals = config('services.ignite.verified_existing_ba_identities', []);
+        foreach (is_array($approvals) ? $approvals : [] as $id => $entry) {
+            if ((string) $id !== (string) $user->id && is_array($entry) &&
+                $this->registrationBaBase((string) ($entry['ba_id'] ?? '')) === $base) { return true; }
+        }
+        return false;
+    }
+
     /** Approvals must come from independently checked original identity, never the suspect current row. */
     private function registrationBaOwnerApproved(User $user, string $baId): bool
     {
         if (empty($user->phone) || empty($user->email) || empty($user->full_name)) { return false; }
         $base = $this->registrationBaBase($baId);
+        if (!$this->registrationBaEvidenceMatches($base, $this->registrationBaEvidence($user)) ||
+            (!empty($user->distributor_id) && !$this->registrationBaEvidenceMatches($base, [$user->distributor_id]))) {
+            $this->rejectUnexpectedRegistrationBa($user, $base, 'Contradictory original, approved or issued BA mapping');
+        }
+        $this->assertUniqueRegistrationBa($user, $base);
         $hash = $this->registrationIdentityHash($user);
         $approved = config('services.ignite.verified_existing_ba_identities', []);
         $entry = is_array($approved) ? ($approved[$user->id] ?? null) : null;
@@ -2171,6 +2226,21 @@ class AuthController extends Controller
         if ($user) {
             request()->attributes->set('ignite_trace_user_id', $user->id);
             request()->attributes->set('ignite_trace_ba_id', $user->distributor_id);
+            if (!$user->is_registered) {
+                $evidence = $this->registrationBaEvidence($user);
+                if (!empty($user->distributor_id)) {
+                    $this->assertUniqueRegistrationBa($user, (string) $user->distributor_id);
+                } else {
+                    // A missing local BA is not evidence that an imported user is fresh.
+                    // Preserve the existing durable issued-attempt replay path, but never
+                    // re-register a user with a historical/approved mapping.
+                    foreach (['historical_ba', 'approved_ba', 'configured_ba'] as $source) {
+                        if (!empty($evidence[$source])) {
+                            $this->rejectUnexpectedRegistrationBa($user, (string) $evidence[$source], 'Original BA missing from local user; support reconciliation required');
+                        }
+                    }
+                }
+            }
             if (!$otpPhase || !$this->historicalRegistrationIdentity($user)) {
                 $this->protectExistingRegistrationOwner($user);
             }
@@ -2241,9 +2311,14 @@ class AuthController extends Controller
         if ($base === '' || !preg_match('/^[A-Z0-9]+$/', $base)) {
             $this->placementProblem('ba_id', 'Invalid main BA ID.');
         }
-        if (User::whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$base, $base . '-001'])->where('id', '!=', $user->id)->exists() ||
-            DB::table('ignite_registration_legacy_identities')->where('ba_id', $base)->where('user_id', '!=', $user->id)->exists()) {
-            $this->placementProblem('ba_id', 'This BA ID is already linked to another account. Contact support.', 409);
+        if (!$this->registrationBaEvidenceMatches($base, $this->registrationBaEvidence($user)) ||
+            (!empty($user->distributor_id) && !$this->registrationBaEvidenceMatches($base, [$user->distributor_id]))) {
+            $this->rejectUnexpectedRegistrationBa($user, $base, 'Contradictory original, approved or issued BA mapping');
+        }
+        if (User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$base, $base . '-001'])->where('id', '!=', $user->id)->exists() ||
+            DB::table('ignite_registration_legacy_identities')->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(ba_id))'), [$base, $base . '-001'])->where('user_id', '!=', $user->id)->exists() ||
+            $this->registrationBaReservedByOther($user, $base)) {
+            $this->rejectUnexpectedRegistrationBa($user, $base, 'BA ID already belongs to or is reserved for another user');
         }
     }
 
@@ -3983,7 +4058,19 @@ class AuthController extends Controller
                 if ($current && in_array($current->attempt_status, ['pending','issued','legacy_review'], true)) {
                     $this->placementProblem('ba_id', 'A registration attempt already exists. Retry Step 7 or contact support.', 409);
                 }
-                if ($existingBa !== '') { $this->assertUniqueRegistrationBa($locked, $existingBa); }
+                if ($existingBa !== '') {
+                    $this->assertUniqueRegistrationBa($locked, $existingBa);
+                    if (!$this->registrationBaOwnerApproved($locked, $existingBa)) {
+                        $this->rejectUnexpectedRegistrationBa($locked, $existingBa, 'Existing BA ownership approval changed before saving Step 2');
+                    }
+                } else {
+                    $evidence = $this->registrationBaEvidence($locked);
+                    foreach ($evidence as $recordedBa) {
+                        if (!empty($recordedBa)) {
+                            $this->rejectUnexpectedRegistrationBa($locked, (string) $recordedBa, 'Existing BA mapping discovered before saving fresh placement');
+                        }
+                    }
+                }
                 $locked->update($fields + ['registration_step' => max((int) $locked->registration_step, 2)]);
             });
             $user->refresh();
@@ -6801,6 +6888,15 @@ class AuthController extends Controller
             if ($this->registrationIdentityHash($locked) !== $hash || $locked->is_registered ||
                 (!empty($locked->distributor_id) && $this->registrationBaBase($locked->distributor_id) !== $this->registrationBaBase($data['ba_id']))) {
                 $this->placementProblem('ba_id', 'Local registration changed. Contact support.', 409);
+            }
+            $current = DB::table($table)->where('user_id', $locked->id)->lockForUpdate()->first();
+            if (!$current || !in_array($current->attempt_status, ['pending', 'issued'], true) ||
+                (string) $current->attempt_ref !== $payload['partnerMemberRef'] ||
+                !hash_equals((string) $current->attempt_identity_hash, $hash) ||
+                !empty($current->approved_ba_id) ||
+                ($current->attempt_status === 'issued' &&
+                    (empty($current->issued_ba_id) || !$this->registrationBaEvidenceMatches($data['ba_id'], [$current->issued_ba_id])))) {
+                $this->rejectUnexpectedRegistrationBa($locked, (string) $data['ba_id'], 'Persisted registration intent changed before BA assignment');
             }
             $this->assertUniqueRegistrationBa($locked, $data['ba_id']);
             DB::table($table)->where('user_id', $user->id)->where('attempt_ref', $payload['partnerMemberRef'])->update([
@@ -10343,8 +10439,12 @@ class AuthController extends Controller
                 User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->where('id', '<>', $user->id)->exists()) {
                 $this->portalReviewRequired($user);
             }
+            if (!$this->registrationBaEvidenceMatches($ba, $this->registrationBaEvidence($user, true)) ||
+                $this->registrationBaReservedByOther($user, $ba, true)) {
+                $this->portalReviewRequired($user);
+            }
             if (\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities') &&
-                DB::table('ignite_registration_legacy_identities')->useWritePdo()->where('ba_id', $ba)->where('user_id', '<>', $user->id)->exists()) {
+                DB::table('ignite_registration_legacy_identities')->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(ba_id))'), [$ba, $ba . '-001'])->where('user_id', '<>', $user->id)->exists()) {
                 $this->portalReviewRequired($user);
             }
         }
