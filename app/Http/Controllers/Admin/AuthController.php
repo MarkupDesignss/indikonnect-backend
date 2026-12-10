@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use App\Services\NotificationService;
+use Illuminate\Support\Facades\DB;
 
 class AuthController extends Controller
 {
@@ -1190,7 +1191,6 @@ class AuthController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'OTP sent successfully to your email address',
-            'otp'     => $otp,
             'data' => [
                 'email' => $request->email,
                 'expires_in' => '10 minutes'
@@ -2313,145 +2313,81 @@ class AuthController extends Controller
 
     public function updateStatus(Request $request, int $id)
     {
-        $request->validate([
-            'kyc_status' => [
-                'required',
-                Rule::in(['verified', 'rejected']),
-            ],
+        $admin = $request->user();
+        if (!($admin instanceof Admin) ||
+            !$admin->hasPermission((string) config('digilocker.approval_permission', 'kyc.approve'))) {
+            return response()->json(['success' => false, 'message' => 'Forbidden'], 403);
+        }
+
+        $validated = $request->validate([
+            'kyc_status' => ['required', Rule::in(['verified', 'rejected'])],
             'rejection_reason' => 'required_if:kyc_status,rejected|string|max:500|nullable',
         ]);
 
-<<<<<<< HEAD
+        $newKycStatus = $validated['kyc_status'];
+        $rejectionReason = $newKycStatus === 'rejected' ? $validated['rejection_reason'] : null;
+
         try {
-=======
-    if ($request->kyc_status === 'verified') {
-        $admin=$request->user();
-        if(!$admin instanceof \App\Models\Admin) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
-        \App\Services\Identity\VerifiedKyc::approve($id,$admin);
-        return response()->json(['success'=>true,'message'=>'KYC approved. Distributor activated.','data'=>['user_id'=>$id,'kyc_status'=>'verified','distributor_status'=>'active','aadhaar_verified'=>1,'pan_verified'=>1,'bank_verified'=>1]]);
-    }
-    if (!$request->user() instanceof \App\Models\Admin || !$request->user()->hasPermission((string)config('digilocker.approval_permission','kyc.approve'))) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
-    try {
-        $newKycStatus = $request->kyc_status;
-
-        $rejectionReason = $newKycStatus === 'rejected'
-            ? $request->rejection_reason
-            : null;
-
-        $newDistributorStatus = match ($newKycStatus) {
-            'verified' => 'active',
-            'rejected' => 'suspended',
-        };
-
-        $result = DB::transaction(function () use (
-            $id,
-            $newKycStatus,
-            $newDistributorStatus,
-            $rejectionReason
-        ) {
->>>>>>> bffb1d7 (wef)
-            // Find distributor
-            $distributor = User::where('id', $id)
-                ->where('account_type', 'distributor')
-                ->first();
-
-            if (!$distributor) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Distributor not found.',
-                ], 404);
-            }
-
-            // Find business profile
-            $businessProfile = DistributorProfile::where('user_id', $distributor->id)
-                ->first();
-
-            if (!$businessProfile) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Business profile not found.',
-                ], 404);
-            }
-
-            $newKycStatus = $request->kyc_status;
-            $rejectionReason = $request->rejection_reason ?? null;
-
-            // Automatically determine distributor status
-            $newDistributorStatus = match ($newKycStatus) {
-                'verified' => 'active',
-                'rejected' => 'suspended',
-            };
-
-            // Check if both statuses are already same
-            if (
-                $businessProfile->kyc_status === $newKycStatus &&
-                $distributor->distributor_status === $newDistributorStatus
-            ) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'KYC and distributor status are already updated.',
-                    'data' => [
-                        'user_id' => $distributor->id,
-                        'kyc_status' => $businessProfile->kyc_status,
-                        'distributor_status' => $distributor->distributor_status,
-                        'rejection_reason' => $businessProfile->rejection_reason,
-                    ],
-                ], 200);
-            }
-
-            // Update KYC status
-            $businessProfile->kyc_status = $newKycStatus;
-            $businessProfile->kyc_status_updated_at = now();
-
-            // Store rejection reason if rejected
-            if ($newKycStatus === 'rejected') {
-                $businessProfile->rejection_reason = $rejectionReason;
+            if ($newKycStatus === 'verified') {
+                // Never turn verification flags on from an admin request.
+                // The provider evidence service is the only approval path.
+                \App\Services\Identity\VerifiedKyc::approve($id, $admin);
+                $distributor = User::findOrFail($id);
+                $businessProfile = DistributorProfile::where('user_id', $id)->firstOrFail();
+                $statusChanged = false; // Service supports idempotent approval; avoid duplicate notifications.
             } else {
-                // Clear rejection reason if verified
-                $businessProfile->rejection_reason = null;
+                [$distributor, $businessProfile, $statusChanged] = DB::transaction(function () use ($id, $admin, $rejectionReason) {
+                    $distributor = User::whereKey($id)->where('account_type', 'distributor')
+                        ->lockForUpdate()->firstOrFail();
+                    $profiles = DistributorProfile::where('user_id', $id)->lockForUpdate()->limit(2)->get();
+                    abort_if($profiles->isEmpty(), 404, 'Business profile not found.');
+                    abort_if($profiles->count() !== 1, 409, 'Multiple distributor profiles found. Contact support.');
+                    abort_if(in_array($distributor->distributor_status, ['closed', 'withdrawn'], true), 409, 'Account status does not permit KYC rejection.');
+                    $businessProfile = $profiles->first();
+                    $changed = $businessProfile->kyc_status !== 'rejected'
+                        || $businessProfile->application_status !== 'rejected'
+                        || $distributor->distributor_status !== 'suspended'
+                        || $businessProfile->rejection_reason !== $rejectionReason;
+                    if ($changed) {
+                        $businessProfile->forceFill([
+                            'kyc_status' => 'rejected',
+                            'application_status' => 'rejected',
+                            'kyc_status_updated_at' => now(),
+                            'reviewed_at' => now(),
+                            'reviewed_by' => $admin->id,
+                            'rejection_reason' => $rejectionReason,
+                        ])->saveOrFail();
+                        $distributor->forceFill(['distributor_status' => 'suspended'])->saveOrFail();
+                    }
+                    return [$distributor, $businessProfile, $changed];
+                });
             }
 
-            $businessProfile->save();
-
-            // Automatically update distributor status
-            $distributor->distributor_status = $newDistributorStatus;
-            $distributor->save();
-
-            $eventType = $newKycStatus === 'verified'
-                ? 'distributor_kyc_approved'
-                : 'distributor_kyc_rejected';
-
-            $templateData = [
-                'title'         => $newKycStatus === 'verified' ? 'KYC Verified' : 'KYC Rejected',
-                'message'       => $newKycStatus === 'verified'
-                    ? 'Your KYC has been verified and your distributor account is now active.'
-                    : "Your KYC was rejected. Reason: {$rejectionReason}",
-                'customer_name' => $distributor->full_name ?? $distributor->name ?? 'Distributor',
-                'phone'         => $distributor->phone,
-                'email'         => $distributor->email,
-                'approved_at'   => $newKycStatus === 'verified' ? now()->format('d M Y, h:i A') : '',
-                'rejected_at'   => $newKycStatus === 'rejected' ? now()->format('d M Y, h:i A') : '',
-                'rejection_reason' => $rejectionReason ?? '',
-                'url'           => rtrim(config('app.frontend_url', config('app.url')), '/') . '/dashboard',
-            ];
-
-            try {
-                $this->notificationService->sendUserNotification(
-                    $distributor,
-                    $eventType,
-                    $templateData,
-                    ['database', 'mail']
-                );
-            } catch (\Throwable $e) {
-                Log::error('KYC status notification failed', [
-                    'user_id'    => $distributor->id,
-                    'event_type' => $eventType,
-                    'error'      => $e->getMessage(),
-                ]);
+            if ($statusChanged) {
+                try {
+                    $this->notificationService->sendUserNotification(
+                        $distributor,
+                        'distributor_kyc_rejected',
+                        [
+                            'title' => 'KYC Rejected',
+                            'message' => "Your KYC was rejected. Reason: {$rejectionReason}",
+                            'customer_name' => $distributor->full_name ?? $distributor->name ?? 'Distributor',
+                            'phone' => $distributor->phone,
+                            'email' => $distributor->email,
+                            'approved_at' => '',
+                            'rejected_at' => now()->format('d M Y, h:i A'),
+                            'rejection_reason' => $rejectionReason,
+                            'url' => rtrim(config('app.frontend_url', config('app.url')), '/') . '/dashboard',
+                        ],
+                        ['database', 'mail']
+                    );
+                } catch (\Throwable $e) {
+                    Log::error('KYC status notification failed', [
+                        'user_id' => $distributor->id,
+                        'exception' => get_class($e),
+                    ]);
+                }
             }
-
-            // Send email notification to user with rejection reason if applicable
-            // $this->sendKycStatusEmail($distributor, $newKycStatus, $rejectionReason);
 
             return response()->json([
                 'success' => true,
@@ -2461,15 +2397,24 @@ class AuthController extends Controller
                     'kyc_status' => $businessProfile->kyc_status,
                     'distributor_status' => $distributor->distributor_status,
                     'rejection_reason' => $businessProfile->rejection_reason,
+                    'aadhaar_verified' => (int) $businessProfile->aadhaar_verified,
+                    'pan_verified' => (int) $businessProfile->pan_verified,
+                    'bank_verified' => (int) $businessProfile->bank_verified,
                 ],
             ], 200);
-        } catch (\Throwable $e) {
-
+        } catch (ValidationException $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Something went wrong.',
-                'error' => $e->getMessage(),
-            ], 500);
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], $e->status);
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+            return response()->json(['success' => false, 'message' => 'Distributor or profile not found.'], 404);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
+        } catch (\Throwable $e) {
+            Log::error('KYC status update failed', ['user_id' => $id, 'exception' => get_class($e)]);
+            return response()->json(['success' => false, 'message' => 'Unable to update KYC status. Please contact support.'], 500);
         }
     }
 
