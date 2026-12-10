@@ -2120,6 +2120,7 @@ class AuthController extends Controller
                 $this->placementProblem('ba_id', 'Registration changed. Please verify again.', 409);
             }
             $base = $this->registrationBaBase($locked->distributor_id);
+            $this->assertUniqueRegistrationBa($locked, $base);
             DB::table('ignite_registration_states')->insertOrIgnore(['user_id' => $locked->id, 'created_at' => now(), 'updated_at' => now()]);
             $state = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
             if (!$state || in_array($state->attempt_status, ['pending','issued','legacy_review'], true) || ($state->approved_ba_id && $state->approved_ba_id !== $base)) {
@@ -2206,6 +2207,47 @@ class AuthController extends Controller
             'user' => $user, 'temp_token' => $user->temp_token]);
     }
 
+    /** Additional consistency guard for existing phone-only registration APIs.
+     * This is not request authentication when no token is supplied.
+     */
+    private function registrationOptionalTokenMatches(User $user, mixed $token): bool
+    {
+        if ($token === null || $token === '') { return true; }
+        return is_string($token) && !empty($user->temp_token) &&
+            hash_equals((string) $user->temp_token, $token);
+    }
+
+    private function assertRegistrationDraftContacts(User $user): void
+    {
+        $token = request()->input('temp_token');
+        if (!$this->registrationOptionalTokenMatches($user, $token)) {
+            $this->duplicateRegistration('temp_token', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration session does not match this account. Please verify again.');
+        }
+        if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
+            $this->placementProblem('phone', 'Please verify both phone and email before continuing.', 422);
+        }
+        foreach (['phone', 'email'] as $field) {
+            $value = (string) $user->{$field};
+            $this->assertHistoricalContactOwner($field, $value, (int) $user->id);
+            $ids = $this->registrationContactQuery($field, $value)->useWritePdo()->limit(2)->pluck('id');
+            if ($ids->count() !== 1 || (int) $ids->first() !== (int) $user->id) {
+                $this->duplicateRegistration($field, 'CONTACT_OWNERSHIP_CONFLICT', 'Registration contacts no longer match the same account. Please contact support.');
+            }
+        }
+    }
+
+    /** A populated BA or a saved Step 1 is not a blank draft. Preserve its established identity. */
+    private function registrationPersonalIdentityMatches(User $user, string $name, string $dob): bool
+    {
+        if (empty($user->distributor_id) && (int) $user->registration_step < 1) { return true; }
+        if (!empty($user->full_name) && mb_strtoupper(trim((string) $user->full_name), 'UTF-8') !== mb_strtoupper(trim($name), 'UTF-8')) {
+            return false;
+        }
+        // A BA holder with no name is not a verified identity.
+        if (!empty($user->distributor_id) && empty($user->full_name)) { return false; }
+        return empty($user->date_of_birth) || Carbon::parse($user->date_of_birth)->toDateString() === Carbon::parse($dob)->toDateString();
+    }
+
     /** Exact, unambiguous lookup; never use a NULL identifier as a wildcard. */
     private function registrationUserBy(string $field, string $value, bool $otpPhase = false): ?User
     {
@@ -2243,6 +2285,9 @@ class AuthController extends Controller
             }
             if (!$otpPhase || !$this->historicalRegistrationIdentity($user)) {
                 $this->protectExistingRegistrationOwner($user);
+            }
+            if (!$otpPhase && !$user->is_registered) {
+                $this->assertRegistrationDraftContacts($user);
             }
         }
         return $user;
@@ -3212,6 +3257,7 @@ class AuthController extends Controller
     public function distributorStep1Personal(Request $request)
     {
         $contactLocks = [];
+        $kycLocks = [];
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
@@ -3243,8 +3289,16 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            // Serialize identity changes with KYC and Step 7 on the same local user.
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
             if ($user->is_registered) {
                 return response()->json(['status' => false, 'message' => 'User is already registered.'], 422);
+            }
+            $this->protectExistingRegistrationOwner($user);
+            $this->assertRegistrationDraftContacts($user);
+            if ($this->registrationPhoneAliases((string) $user->phone)[0] !== $this->registrationPhoneAliases((string) $request->phone)[0]) {
+                $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration phone changed. Please verify again.');
             }
             // Check if email is already used by another registered user
             $this->assertHistoricalContactOwner('email', (string) $request->email, (int) $user->id);
@@ -3276,11 +3330,13 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            if (!empty($user->distributor_id) &&
-                (mb_strtoupper(trim((string) $user->full_name), 'UTF-8') !== mb_strtoupper(trim((string) $request->full_name), 'UTF-8') ||
-                (!empty($user->date_of_birth) && Carbon::parse($user->date_of_birth)->toDateString() !== Carbon::parse($request->date_of_birth)->toDateString()))) {
+            if (!$this->registrationPersonalIdentityMatches($user, (string) $request->full_name, (string) $request->date_of_birth)) {
                 $this->registrationAudit('[REGISTRATION][BA_PERSONAL_CHANGE_BLOCKED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id], 'warning');
-                return response()->json(['status' => false, 'message' => 'Existing BA identity does not match. Please contact support.'], 409);
+                $this->duplicateRegistration('full_name', 'CONTACT_OWNERSHIP_CONFLICT', 'Existing registration identity does not match. Please contact support.');
+            }
+            // Step 1 may set name, DOB and password. Do not trust old database flags alone.
+            if (!$this->hasRegistrationProof($user, 'phone') || !$this->hasRegistrationProof($user, 'email')) {
+                $this->placementProblem('phone', 'Please verify both phone and email again before saving personal information.', 422);
             }
 
             $intent = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
@@ -3305,31 +3361,47 @@ class AuthController extends Controller
                 // Optional review signal must not affect the existing signup flow.
             }
 
-            // Update user with personal information
-            $user->update([
-                'full_name' => $request->full_name,
-                'email' => $request->email,
-                'country' => $request->country,
+            DB::transaction(function () use ($user, $request) {
+                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if ($locked->is_registered || $locked->distributor_id !== $user->distributor_id ||
+                    !hash_equals($this->registrationIdentityHash($user), $this->registrationIdentityHash($locked)) ||
+                    $locked->temp_token !== $user->temp_token ||
+                    !$this->registrationPersonalIdentityMatches($locked, (string) $request->full_name, (string) $request->date_of_birth)) {
+                    $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration changed. Please verify again.');
+                }
+                $this->protectExistingRegistrationOwner($locked);
+                $this->assertRegistrationDraftContacts($locked);
+                if (!$this->hasRegistrationProof($locked, 'phone') || !$this->hasRegistrationProof($locked, 'email')) {
+                    $this->placementProblem('phone', 'Please verify both contacts again.', 422);
+                }
+                // Update user with personal information
+                $locked->update([
+                    'full_name' => $request->full_name,
+                    'email' => $request->email,
+                    'country' => $request->country,
 
-                'account_type' => 'distributor',
-                'terms_condition' => $request->terms_condition,
-                'date_of_birth' => $request->date_of_birth,
-                'password' => $request->filled('password')
-                    ? Hash::make($request->password)
-                    : $user->password,
-                'is_registered' => 0,
-                'registration_step' => max($user->registration_step ?? 0, 1),
-            ]);
-
-            // Create distributor profile if not exists
-            $businessProfile = DistributorProfile::where('user_id', $user->id)->first();
-            if (!$businessProfile) {
-                $businessProfile = DistributorProfile::create([
-                    'user_id' => $user->id,
-                    'kyc_status' => 'pending',
-
+                    'account_type' => 'distributor',
+                    'terms_condition' => $request->terms_condition,
+                    'date_of_birth' => $request->date_of_birth,
+                    'password' => $request->filled('password')
+                        ? Hash::make($request->password)
+                        : $locked->password,
+                    'is_registered' => 0,
+                    'registration_step' => max($locked->registration_step ?? 0, 1),
                 ]);
-            }
+
+                // Create distributor profile if not exists
+                $businessProfile = DistributorProfile::where('user_id', $locked->id)->first();
+                if (!$businessProfile) {
+                    $businessProfile = DistributorProfile::create([
+                        'user_id' => $locked->id,
+                        'kyc_status' => 'pending',
+
+                    ]);
+                }
+
+            });
+            $user->refresh();
 
             return response()->json([
                 'status' => true,
@@ -3349,6 +3421,7 @@ class AuthController extends Controller
                 'message' => $e->getMessage()
             ], 500);
         } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
@@ -4054,6 +4127,7 @@ class AuthController extends Controller
                     $locked->distributor_id !== $user->distributor_id) {
                     $this->placementProblem('phone', 'Registration changed. Please retry.', 409);
                 }
+                $this->assertRegistrationDraftContacts($locked);
                 $current = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
                 if ($current && in_array($current->attempt_status, ['pending','issued','legacy_review'], true)) {
                     $this->placementProblem('ba_id', 'A registration attempt already exists. Retry Step 7 or contact support.', 409);
@@ -5059,6 +5133,7 @@ class AuthController extends Controller
             $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
             $user->refresh();
             $this->protectExistingRegistrationOwner($user);
+            if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
             if ($user->is_registered || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -5330,6 +5405,7 @@ class AuthController extends Controller
             $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
             $user->refresh();
             $this->protectExistingRegistrationOwner($user);
+            if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
             if ($user->is_registered || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -7045,6 +7121,7 @@ class AuthController extends Controller
             $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
             $user->refresh();
             $this->protectExistingRegistrationOwner($user);
+            if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
             if ($user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -7235,6 +7312,7 @@ class AuthController extends Controller
                         $this->placementProblem('ba_id', 'No verified BA ID available. Registration cannot be completed.', 409);
                     }
                     $this->protectExistingRegistrationOwner($locked);
+                    $this->assertRegistrationDraftContacts($locked);
                     $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
                     if ($verifiedExistingFields !== null) {
                         $locked->update($verifiedExistingFields);
