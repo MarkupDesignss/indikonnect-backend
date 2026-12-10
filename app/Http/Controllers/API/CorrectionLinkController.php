@@ -32,6 +32,9 @@ class CorrectionLinkController extends Controller
             return view('correction.invalid');
         }
 
+        if ($req->needsDobUpdate()) {
+            abort(409, 'Date of birth corrections require verified support.');
+        }
         $rules = [];
 
         if ($req->needsNameUpdate()) {
@@ -46,7 +49,11 @@ class CorrectionLinkController extends Controller
 
         DB::transaction(function () use ($req, $data) {
 
-            $user = User::find($req->user_id);
+            $req = CorrectionRequest::query()->whereKey($req->id)->lockForUpdate()->firstOrFail();
+            if (!$req->isValid() || $req->needsDobUpdate()) {
+                abort(409, 'Correction link is no longer valid.');
+            }
+            $user = User::query()->whereKey($req->user_id)->lockForUpdate()->first();
             if (!$user) {
                 abort(404, 'User not found.');
             }

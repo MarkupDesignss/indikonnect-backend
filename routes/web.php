@@ -50,12 +50,17 @@ Route::get('/test-axispg-signature', function () {
 // Route::get('/phone-update/{token}',  [PhoneChangeController::class, 'showForm']);
 // Route::post('/phone-update/{token}', [PhoneChangeController::class, 'updatePhone']);
 Route::get('/phone-update/{token}', [PhoneChangeController::class, 'showForm'])->name('phone.form');
-Route::post('/phone-update/{token}', [PhoneChangeController::class, 'sendOtp'])->name('phone.send-otp');
-Route::post('/phone-update/{token}/verify', [PhoneChangeController::class, 'verifyOtp'])->name('phone.verify-otp');
+Route::post('/phone-update/{token}', function () {
+    abort(409, 'Legacy contact correction is disabled. Please contact verified support.');
+})->name('phone.send-otp');
+Route::post('/phone-update/{token}/verify', function () {
+    abort(409, 'Legacy contact correction is disabled. Please contact verified support.');
+})->name('phone.verify-otp');
 
 
 Route::get('/email-update/{token}',  [EmailCorrectionController::class, 'show'])
     ->name('email.correction.form');
 
-Route::post('/email-update/{token}', [EmailCorrectionController::class, 'update'])
-    ->name('email.correction.update');
+Route::post('/email-update/{token}', function () {
+    abort(409, 'Legacy contact correction is disabled. Please contact verified support.');
+})->name('email.correction.update');

@@ -152,8 +152,8 @@ Route::prefix('admin')->group(function () {
     Route::post('/send-reset-otp', [AuthController::class, 'sendResetOtp']);
     Route::post('/verify-otp', [AuthController::class, 'verifyOtp']);
     Route::post('/reset-password', [AuthController::class, 'resetPassword']);
-    Route::get('/registered-users', [AuthController::class, 'getRegisteredUsers']);
-    Route::get('/registered-users/{id}', [AuthController::class, 'getUserDetails']);
+    Route::get('/registered-users', [AuthController::class, 'getRegisteredUsers'])->middleware(['auth:sanctum', 'admin']);
+    Route::get('/registered-users/{id}', [AuthController::class, 'getUserDetails'])->middleware(['auth:sanctum', 'admin']);
 
     // Protected Admin Routes
     Route::middleware(['auth:sanctum', 'admin'])->group(function () {
@@ -852,7 +852,11 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'admin'])->group(function ()
     Route::get('/credit-notes/{id}/download-data', [CreditNoteController::class, 'downloadAdminData']);
     Route::get('/credit-notes/export', [CreditNoteController::class, 'export']);
 
-    Route::post('/users', [AdminUserController::class, 'store']);
+    // Incident containment: public distributor registration remains available.
+    Route::post('/users', function () {
+        return response()->json(['status' => false, 'code' => 'ADMIN_REGISTRATION_REVIEW_REQUIRED',
+            'message' => 'Manual distributor creation is temporarily disabled. Use verified registration or support.'], 409);
+    });
     Route::post(
         '/users/verify-placement',
         [AdminUserController::class, 'verifyPlacementDistributor']

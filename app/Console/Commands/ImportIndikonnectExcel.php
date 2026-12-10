@@ -27,6 +27,11 @@ class ImportIndikonnectExcel extends Command
 
     public function handle()
     {
+        // Never use source customer IDs to modify an existing production database.
+        if (!app()->environment('local', 'testing') || DB::table('users')->exists()) {
+            $this->error('Import blocked: use a new, empty isolated local/testing database.');
+            return self::FAILURE;
+        }
         $file = $this->argument('file');
 
         if (!file_exists($file)) {
@@ -69,6 +74,7 @@ class ImportIndikonnectExcel extends Command
                 }
 
                 $this->warn('Total errors: '.count($this->errors));
+                return self::FAILURE;
             }
 
             return self::SUCCESS;
@@ -159,10 +165,10 @@ class ImportIndikonnectExcel extends Command
         }
 
         if (isset($data[$idColumn])) {
-            DB::table($table)->updateOrInsert(
-                [$idColumn => $data[$idColumn]],
-                $data
-            );
+            if (DB::table($table)->where($idColumn, $data[$idColumn])->exists()) {
+                throw new \RuntimeException('Import ID already exists in ' . $table . '; refusing overwrite.');
+            }
+            DB::table($table)->insert($data);
         } else {
             DB::table($table)->insert($data);
         }

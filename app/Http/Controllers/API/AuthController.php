@@ -713,7 +713,7 @@ class AuthController extends Controller
                 return response()->json(['status' => false, 'message' => 'Account already registered. Please login.'], 422);
             }
 
-            if ($user->email_verified_at && !empty($user->email) &&
+            if (!empty($user->email) &&
                 self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email)) {
                 $this->duplicateRegistration('email', 'CONTACT_OWNERSHIP_CONFLICT', 'Please use the verified email or contact support.');
             }
@@ -721,7 +721,7 @@ class AuthController extends Controller
             // Complete registration
             $user->update([
                 'full_name' => $request->full_name,
-                'email' => $request->email,
+                'email' => $user->email ?: self::contactEmailKey((string) $request->email),
                 'country' => $request->country,
                 'account_type' => 'customer',
                 'terms_condition' => $request->terms_condition,
@@ -1177,11 +1177,7 @@ class AuthController extends Controller
                 'message' => 'User found. Continuing distributor registration.',
                 'current_step' => $currentStep,
                 'next_step' => $currentStep + 1,
-                'user_data' => $this->getUserStepData(
-                    $user,
-                    $distributorProfile,
-                    $currentStep
-                )
+                'user_data' => null
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
@@ -1335,6 +1331,10 @@ class AuthController extends Controller
                 ], 200);
             }
 
+            if ($user->is_registered) {
+                return $this->portalAuthError('ACCOUNT_ALREADY_REGISTERED', 'Please sign in to access your account.', 409);
+            }
+            $this->assertRegistrationDraftContacts($user);
             $distributorProfile = DistributorProfile::where('user_id', $user->id)
                 ->first();
 
@@ -2212,19 +2212,23 @@ class AuthController extends Controller
      */
     private function registrationOptionalTokenMatches(User $user, mixed $token): bool
     {
-        if ($token === null || $token === '') { return true; }
+        if ($token === null || $token === '') { return false; }
         return is_string($token) && !empty($user->temp_token) &&
             hash_equals((string) $user->temp_token, $token);
     }
 
     private function assertRegistrationDraftContacts(User $user): void
     {
-        $token = request()->input('temp_token');
+        // A phone/email is a lookup identifier, not an authorization credential.
+        $token = request()->input('temp_token', request()->header('X-Registration-Token'));
         if (!$this->registrationOptionalTokenMatches($user, $token)) {
             $this->duplicateRegistration('temp_token', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration session does not match this account. Please verify again.');
         }
         if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
             $this->placementProblem('phone', 'Please verify both phone and email before continuing.', 422);
+        }
+        if (!$this->hasRegistrationProof($user, 'phone') || !$this->hasRegistrationProof($user, 'email')) {
+            $this->placementProblem('temp_token', 'Registration verification expired. Verify both contacts again.', 422);
         }
         foreach (['phone', 'email'] as $field) {
             $value = (string) $user->{$field};
@@ -3377,7 +3381,7 @@ class AuthController extends Controller
                 // Update user with personal information
                 $locked->update([
                     'full_name' => $request->full_name,
-                    'email' => $request->email,
+                    'email' => $locked->email,
                     'country' => $request->country,
 
                     'account_type' => 'distributor',
@@ -5681,7 +5685,10 @@ class AuthController extends Controller
 
     public function distributorStep5Bank(Request $request)
     {
+        $contactLocks = [];
+        $kycLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
                 'bank_holder_name' => 'required|string|max:255',
@@ -5721,6 +5728,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $this->acquireRegistrationKycLock('user:' . $user->id, $kycLocks);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            $this->assertRegistrationDraftContacts($user);
             if ($user->is_registered || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -5743,6 +5753,11 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            // Strict incident mode: an already saved bank identity cannot be replaced.
+            // Existing values and verified status are never rewritten in this incident mode.
+            if (!empty($distributorProfile->encrypted_bank_account) || !empty($distributorProfile->complete_bank_account) || $distributorProfile->bank_verified) {
+                return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Existing bank details require support verification before any change.', 409);
+            }
             $bankVerified = false;
             $nameAtBank = null;
             $verificationNote = 'Pending manual verification.';
@@ -5809,6 +5824,9 @@ class AuthController extends Controller
                 'status'  => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
@@ -5817,6 +5835,7 @@ class AuthController extends Controller
      */
     public function distributorStep6Location(Request $request)
     {
+        $kycLocks = [];
         try {
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
@@ -5841,6 +5860,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $this->acquireRegistrationKycLock('user:' . $user->id, $kycLocks);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            $this->assertRegistrationDraftContacts($user);
             if ($user->is_registered || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -5883,6 +5905,8 @@ class AuthController extends Controller
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
         }
     }
 
@@ -7884,6 +7908,10 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            if ($user->is_registered) {
+                return $this->portalAuthError('ACCOUNT_ALREADY_REGISTERED', 'Please sign in to access your account.', 409);
+            }
+            $this->assertRegistrationDraftContacts($user);
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
 
             return response()->json([
@@ -7951,10 +7979,8 @@ class AuthController extends Controller
                 'id' => $distributorProfile->id,
                 'kyc_status' => $distributorProfile->kyc_status,
                 'aadhaar_verified' => $distributorProfile->aadhaar_verified,
-                'encrypted_aadhaar' => $distributorProfile->encrypted_aadhaar,
                 'aadhaar_verified_at' => $distributorProfile->aadhaar_verified_at,
                 'pan_verified' => $distributorProfile->pan_verified,
-                'encrypted_pan' => $distributorProfile->encrypted_pan,
                 'pan_verified_at' => $distributorProfile->pan_verified_at,
                 'type_of_entity' => $distributorProfile->type_of_entity,
                 'title' => $distributorProfile->title,
@@ -8147,8 +8173,7 @@ class AuthController extends Controller
             $validator = Validator::make($request->all(), [
                 'current_password' => ['required', 'string'],
                 'new_password' => [
-                    'required',
-                    'confirmed'
+                    'required', 'string', 'min:8', 'max:72', 'confirmed'
                 ],
             ]);
 
@@ -9911,7 +9936,18 @@ class AuthController extends Controller
             if ($request->filled('phone') && self::contactPhoneKey((string)$request->phone) !== self::contactPhoneKey((string)$user->phone)) {
                 return $this->portalAuthError('CONTACT_VERIFICATION_REQUIRED', 'Contact changes require verified account recovery. Please contact support.', 409);
             }
-            $accountType = $request->account_type ?? $user->account_type;
+            if ($request->filled('account_type') && $request->account_type !== $user->account_type) {
+                return $this->portalAuthError('ROLE_CHANGE_REQUIRED', 'Account type changes require the verified registration or support flow.', 409);
+            }
+            if ($request->filled('password')) {
+                return $this->portalAuthError('PASSWORD_CHANGE_REQUIRED', 'Use Change Password and verify your current password.', 409);
+            }
+            foreach (['encrypted_bank_account', 'bank_ifsc', 'bank_holder_name'] as $field) {
+                if ($request->exists($field)) {
+                    return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Bank details require a separate verified support flow.', 409);
+                }
+            }
+            $accountType = $user->account_type;
 
             $rules = [
                 'full_name' => 'nullable|string|max:255',
@@ -9998,44 +10034,7 @@ class AuthController extends Controller
                 'country' => $request->country ?? $user->country,
             ];
 
-            $logoutRequired = false;
             $businessProfile = null;
-            $statusChanged = false;
-            $oldDistributorStatus = $user->distributor_status;
-            $oldKycStatus = $user->distributorProfile?->kyc_status;
-
-            /*
-        --------------------------------
-        SWITCH customer → distributor
-        --------------------------------
-        */
-            if ($user->account_type === 'customer' && $accountType === 'distributor') {
-                $data['account_type'] = 'distributor';
-                $data['distributor_status'] = 'pending';
-
-                // Update role to distributor
-                $distributorRole = Role::where('slug', 'distributor')->first();
-                if ($distributorRole) {
-                    RoleUser::updateOrCreate(
-                        ['user_id' => $user->id],
-                        ['role_id' => $distributorRole->id]
-                    );
-                    $user->update(['role_id' => $distributorRole->id]);
-                } else {
-                    self::runLogSafely(fn () => Log::error("distributor role not found in database"));
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Role configuration error. Please contact admin.'
-                    ], 500);
-                }
-
-                $logoutRequired = true;
-            }
-
-            // Password update
-            if ($request->filled('password')) {
-                $data['password'] = Hash::make($request->password);
-            }
 
             /*
         --------------------------------
@@ -10053,76 +10052,10 @@ class AuthController extends Controller
 
             $user->update($data);
 
-            /*
-        --------------------------------
-        BUSINESS PROFILE - Updated with new fields
-        --------------------------------
-        */
-            if ($accountType === 'distributor') {
-                $businessData = [
-                    'user_id' => $user->id,
-                ];
-
-                // Aadhaar/PAN are never rewritten through a generic profile update.
-                // Other existing business profile fields retain their original behavior.
-                if ($request->has('encrypted_bank_account')) {
-                    $businessData['encrypted_bank_account'] = $request->encrypted_bank_account;
-                }
-                if ($request->has('bank_ifsc')) {
-                    $businessData['bank_ifsc'] = $request->bank_ifsc;
-                }
-                if ($request->has('bank_holder_name')) {
-                    $businessData['bank_holder_name'] = $request->bank_holder_name;
-                }
-
-                $businessProfile = DistributorProfile::updateOrCreate(
-                    ['user_id' => $user->id],
-                    $businessData
-                );
-
-                // Distributor suspended => pending
-                if (
-                    $user->account_type === 'distributor' &&
-                    $user->distributor_status === 'suspended'
-                ) {
-                    $user->update([
-                        'distributor_status' => 'pending'
-                    ]);
-                    $statusChanged = true;
-                }
-
-                // KYC rejected => pending
-                if ($businessProfile->kyc_status === 'rejected') {
-                    $businessProfile->update([
-                        'kyc_status' => 'pending'
-                    ]);
-                    $statusChanged = true;
-                    $this->sendAdminNotification(
-                        'distributor_status_change',
-                        "Distributor {$user->full_name} has updated their profile and is pending approval",
-                        $user->id,
-                        [
-                            'old_status' => $oldDistributorStatus,
-                            'new_status' => $user->distributor_status,
-                            'user_id' => $user->id
-                        ]
-                    );
-                }
-            }
-
-            /*
-        --------------------------------
-        FORCE LOGOUT IF SWITCHED
-        --------------------------------
-        */
-            if ($logoutRequired) {
-                Auth::logout();
-                return response()->json([
-                    'status' => true,
-                    'message' => 'Your business request has been submitted for admin approval',
-                    'logout' => true
-                ]);
-            }
+            // Generic profile saves never alter bank/KYC/application status or roles.
+            $businessProfile = $accountType === 'distributor'
+                ? DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first()
+                : null;
 
             // Get user role
             $role = $this->getUserRole($user);
