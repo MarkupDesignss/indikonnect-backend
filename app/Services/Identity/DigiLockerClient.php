@@ -24,6 +24,75 @@ final class DigiLockerClient
         if (!in_array($base, ['https://api.sandbox.co.in','https://test-api.sandbox.co.in'], true)) self::fail();
         if (app()->environment('production') && ($base !== 'https://api.sandbox.co.in' || config('services.kyc.environment') !== 'live')) self::fail();
     }
+    /** Read-only local diagnostics. Never exposes credentials or identity values. */
+    public function readinessReport(): array {
+        $checks = [
+            'contract_verified' => (bool) config('digilocker.contract_verified'),
+            'legacy_reconciled' => (bool) config('digilocker.legacy_reconciled'),
+            'subject_stability_confirmed' => (bool) config('digilocker.subject_stability_confirmed'),
+            'fingerprint_key_valid' => strlen((string) config('digilocker.fingerprint_key')) >= 43,
+            'success_status_configured' => (bool) config('digilocker.success_status'),
+            'pan_issuer_configured' => (bool) config('digilocker.pan_issuer'),
+            'redirect_url_configured' => (bool) config('digilocker.redirect_url'),
+            'api_key_configured' => (bool) config('services.kyc.api_key'),
+            'api_secret_configured' => (bool) config('services.kyc.api_secret'),
+        ];
+        $base = (string) config('services.kyc.base_url');
+        $checks['provider_url_allowed'] = in_array($base, ['https://api.sandbox.co.in','https://test-api.sandbox.co.in'], true);
+        $checks['production_provider_mode_valid'] = !app()->environment('production') || ($base === 'https://api.sandbox.co.in' && config('services.kyc.environment') === 'live');
+        $names = ['idk_kyc_email_unique','idk_kyc_phone_unique','idk_kyc_ba_unique'];
+        try {
+            $rows = \Illuminate\Support\Facades\DB::select("SELECT DISTINCT INDEX_NAME AS idx FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 AND INDEX_NAME IN ('idk_kyc_email_unique','idk_kyc_phone_unique','idk_kyc_ba_unique')");
+            $installed = array_map(static fn ($row) => $row->idx, $rows);
+            $missing = array_values(array_diff($names, $installed));
+            $checks['database_constraints_installed'] = count($missing) === 0;
+        } catch (\Throwable $e) {
+            $missing = null;
+            $checks['database_constraints_installed'] = false;
+        }
+        return ['ready' => !in_array(false, $checks, true), 'checks' => $checks, 'missing_indexes' => $missing];
+    }
+
+    /** CLI-only provider probe on an isolated non-production installation with test credentials.
+     * Creates a provider test session only; does not create local sessions, claims or approval.
+     * Never returns credentials, authorization URLs or session identifiers.
+     */
+    public function probeSandboxSession(string $mobile): array {
+        if (!app()->runningInConsole() || !app()->environment(['local','testing','staging']) ||
+            config('services.kyc.base_url') !== 'https://test-api.sandbox.co.in' ||
+            config('services.kyc.environment') !== 'sandbox') {
+            self::fail('Sandbox probe requires a non-production CLI and test provider configuration.', 403);
+        }
+        if (!preg_match('/^\+91[6-9][0-9]{9}$/D', $mobile)) self::fail('Use an authorized test mobile in +91 format.', 422);
+        $redirect = (string) config('digilocker.redirect_url');
+        if (parse_url($redirect, PHP_URL_SCHEME) !== 'https' || !parse_url($redirect, PHP_URL_HOST) ||
+            !config('services.kyc.api_key') || !config('services.kyc.api_secret')) self::fail('Test provider configuration is incomplete.');
+        $stage = 'authenticate';
+        try {
+            $headers = ['x-api-key'=>config('services.kyc.api_key'), 'x-api-version'=>config('services.kyc.api_version','1.0.0')];
+            $http = static fn () => Http::acceptJson()->asJson()->withOptions(['allow_redirects'=>false])->connectTimeout(5)->timeout(20);
+            $auth = $http()->withHeaders($headers + ['x-api-secret'=>config('services.kyc.api_secret')])->post('https://test-api.sandbox.co.in/authenticate');
+            $token = $auth->json('access_token');
+            if (!$auth->successful() || !is_string($token) || $token === '') return ['stage'=>$stage,'http_status'=>$auth->status(),'success'=>false];
+            $stage = 'session_initiation';
+            $r = $http()->withHeaders($headers + ['Authorization'=>$token])->post('https://test-api.sandbox.co.in/kyc/digilocker/sessions/init', [
+                '@entity'=>'in.co.sandbox.kyc.digilocker.session.request','flow'=>'signin','redirect_url'=>$redirect,
+                'doc_types'=>['aadhaar','pan'],'options'=>['verification_method'=>['aadhaar'],'pinless'=>true,'usernameless'=>true,'verified_mobile'=>$mobile],
+            ]);
+            $d = $r->json('data');
+            $id = is_array($d) ? ($d['session_id'] ?? null) : null;
+            $url = is_array($d) ? ($d['authorization_url'] ?? null) : null;
+            $idValid = is_string($id) && preg_match('/^[a-f0-9-]{36}$/iD',$id) === 1;
+            $urlValid = is_string($url) && self::safeUrl($url,'digilocker.meripehchaan.gov.in');
+            $code = $r->json('code');
+            return ['stage'=>$stage,'http_status'=>$r->status(),'provider_code'=>is_int($code) ? $code : null,
+                'session_id_valid'=>$idValid,'authorization_url_valid'=>$urlValid,
+                'success'=>$r->successful() && $code === 200 && $idValid && $urlValid];
+        } catch (\Throwable $e) {
+            return ['stage'=>$stage,'success'=>false,'error_class'=>get_class($e)];
+        }
+    }
+
     private function token(): string {
         $key = 'idk:digilocker:access:' . hash('sha256',config('services.kyc.base_url').'|'.config('services.kyc.api_key'));
         $token = Cache::get($key);
