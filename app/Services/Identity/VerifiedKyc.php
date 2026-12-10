@@ -54,11 +54,13 @@ final class VerifiedKyc
         return $p->first();
     }
     /** Provider's verified issued-document retrieval is the trust boundary. No unsigned client XML is accepted. */
-    public static function extract(DigiLockerClient $api,string $session,User $u): array {
-        $p=$api->profile($session);
+    public static function extract(DigiLockerClient $api,string $session,User $u,bool $forReview=false): array {
+        // $forReview is selected exclusively by the server. All document, profile,
+        // issuer and PAN validation is identical; no identity writes occur here.
+        $p=$api->profile($session,$forReview);
         $subject=$p['id']??null; $name=$p['name']??null; $mobile=$p['mobile']??null;
         if(($p['@entity']??null)!=='in.co.sandbox.kyc.digilocker.user.profile'||($p['eaadhaar']??null)!==true||!is_string($subject)||!preg_match('/^[a-f0-9-]{36}$/iD',$subject)||!is_string($name)||self::name($name)===''||self::name($name)!==self::name((string)$u->full_name)||self::dob($p['date_of_birth']??null)!==self::dob($u->date_of_birth)||!is_string($mobile)||!preg_match('/^(?:\+91|91)?([0-9]{10})$/D',$mobile,$m)||!preg_match('/^(?:\+91|91|0)?([0-9]{10})$/D',(string)$u->phone,$local)||$m[1]!==$local[1]) DigiLockerClient::fail('DigiLocker identity does not match the verified registration details.',422);
-        $a=$api->document($session,'aadhaar'); $x=new DOMXPath($a);
+        $a=$api->document($session,'aadhaar',$forReview); $x=new DOMXPath($a);
         $root=$a->documentElement;
         // Supported provider shapes: UIDAI KycRes or DigiLocker Certificate wrapping KycRes.
         // Reject every other shape; confirm against actual provider fixtures before enabling.
@@ -73,16 +75,30 @@ final class VerifiedKyc
         $masked=preg_replace('/[\s-]/','',$uid->getAttribute('uid'));
         if(!preg_match('/^[Xx*]{8}([0-9]{4})$/D',(string)$masked,$last)) DigiLockerClient::fail('Aadhaar reference is unavailable.',422);
         // Deliberately do not persist or hash the full Aadhaar number, XML, or photograph.
-        $panDoc=$api->document($session,'pan'); $px=new DOMXPath($panDoc);
+        $panDoc=$api->document($session,'pan',$forReview); $px=new DOMXPath($panDoc);
         $cert=DigiLockerClient::one($px,'/*[local-name()="Certificate"]');
         $person=DigiLockerClient::one($px,'/*[local-name()="Certificate"]/*[local-name()="IssuedTo"]/*[local-name()="Person"]');
         $pan=strtoupper(trim($cert->getAttribute('number')));
         $panNode=DigiLockerClient::one($px,'/*[local-name()="Certificate"]/*[local-name()="CertificateData"]/*[local-name()="PAN"]');
         if ($panNode->getAttribute('num')!==$pan) DigiLockerClient::fail('PAN certificate fields disagree.',422);
         if($cert->getAttribute('type')!=='PANCR'||$cert->getAttribute('status')!=='A'||!preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',$pan)||self::name($person->getAttribute('name'))!==self::name($name)||self::dob($person->getAttribute('dob'))!==self::dob($u->date_of_birth)) DigiLockerClient::fail('PAN document identity mismatch or unsupported entity type.',422);
-        $tx=$api->verifyPan($pan,$person->getAttribute('name'),(new DateTimeImmutable(self::dob($u->date_of_birth)))->format('d/m/Y'));
+        $tx=$api->verifyPan($pan,$person->getAttribute('name'),(new DateTimeImmutable(self::dob($u->date_of_birth)))->format('d/m/Y'),$forReview);
         return ['subject'=>self::fingerprint('subject',strtolower($subject)), 'pan'=>$pan,'last4'=>$last[1],'pan_tx'=>$tx];
     }
+    /** Read-only conflict detection for review, not a reservation or proof of uniqueness.
+     * Final approval still requires readiness and atomic claim insertion.
+     */
+    public static function assertClaimAvailableForReview(int $id,string $kind,string $hash): void {
+        $table=DB::table('idk_kyc_claims')->useWritePdo();
+        if((clone $table)->where('kind',$kind)->where('fingerprint',$hash)->where('user_id','<>',$id)->exists()) {
+            DigiLockerClient::fail('Identity is already associated with an account. Contact support.',409);
+        }
+        $own=(clone $table)->where('user_id',$id)->where('kind',$kind)->first();
+        if($own && !hash_equals((string)$own->fingerprint,$hash)) {
+            DigiLockerClient::fail('Existing verified identity cannot be replaced. Contact support.',409);
+        }
+    }
+
     /** Must run in a transaction. Unique indexes arbitrate concurrent claims; no upsert or transfer. */
     public static function claim(int $id,string $kind,string $hash): void {
         $table=DB::table('idk_kyc_claims');

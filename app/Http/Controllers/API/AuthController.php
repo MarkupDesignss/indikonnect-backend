@@ -5175,20 +5175,39 @@ class AuthController extends Controller
             if($remote['status']!==config('digilocker.success_status')) return response()->json(['status'=>true,'state'=>'pending','aadhaar_verified'=>false,'pan_verified'=>false],202);
             $docs=$remote['documents_consented']??null;
             if(!is_array($docs)||!in_array('aadhaar',$docs,true)||!in_array('pan',$docs,true)) \App\Services\Identity\DigiLockerClient::fail('Consent for both Aadhaar and PAN is required.',422);
-            // Consent is not verification. Return a distinct review state without marking KYC verified.
-            // Keep the full readiness gate immediately before document verification/identity writes.
-            if (!$api->readinessReport()['ready']) {
-                return response()->json([
-                    'status'=>false, 'state'=>'pending_review', 'code'=>'KYC_REVIEW_REQUIRED',
-                    'message'=>'DigiLocker consent received. Identity ownership verification is pending review.',
-                    'aadhaar_verified'=>false, 'pan_verified'=>false, 'retryable'=>false,
-                ],202)->header('Cache-Control','no-store');
-            }
-            $api->ready();
-            $v=\App\Services\Identity\VerifiedKyc::extract($api,$s->provider_session_id,$u);
+            // Current-user provider document checks can be performed after consent,
+            // even while historical readiness is incomplete. This is inspection only.
+            $report=$api->readinessReport();
+            $forReview=!$report['ready'];
+            if(!$forReview) $api->ready();
+            $v=\App\Services\Identity\VerifiedKyc::extract($api,$s->provider_session_id,$u,$forReview);
             $panHash=\App\Services\Identity\VerifiedKyc::fingerprint('pan',$v['pan']);
             $this->acquireRegistrationKycLock('pan:'.$v['pan'],$locks);
             $this->assertUniqueRegistrationKyc('pan',$v['pan'],(int)$u->id);
+            // Recheck the draft and the active local session after network calls.
+            $fresh=User::query()->useWritePdo()->findOrFail($u->id);
+            $this->assertRegistrationDraftContacts($fresh);
+            if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!hash_equals($binding,\App\Services\Identity\VerifiedKyc::binding($fresh))) \App\Services\Identity\DigiLockerClient::fail('Registration changed during verification.',409);
+            $active=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id',$s->id)->where('user_id',$u->id)->where('state','created')->where('binding',$binding)->where('expires_at','>',now())->exists();
+            if(!$active) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.',422);
+            if($forReview) {
+                \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$u->id,'pan',$panHash);
+                \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$u->id,'subject',$v['subject']);
+                // Log operational blockers only: no documents, raw identifiers, tokens or fingerprints.
+                self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][DOCUMENT_CHECKS_PASSED_APPROVAL_BLOCKED]',[
+                    'user_id'=>$u->id,
+                    'failed_checks'=>array_keys(array_filter($report['checks'],static fn($ok)=>$ok===false)),
+                    'missing_indexes'=>$report['missing_indexes'],
+                ]));
+                return response()->json([
+                    'status'=>false, 'state'=>'pending_review', 'code'=>'KYC_REVIEW_REQUIRED',
+                    'message'=>'Document checks passed. Final identity ownership approval is not available yet. Please contact support.',
+                    'document_checks_passed'=>true,
+                    'aadhaar_verified'=>false, 'pan_verified'=>false, 'retryable'=>false,
+                ],202)->header('Cache-Control','no-store');
+            }
+            // No identity claims, evidence, verified flags or step advancement until full readiness.
+            $api->ready();
             DB::transaction(function()use($u,$s,$v,$panHash,$binding){
                 $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
                 $this->assertRegistrationDraftContacts($fresh);

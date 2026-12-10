@@ -148,11 +148,16 @@ final class DigiLockerClient
             return $token;
         } catch (ValidationException $e) { throw $e; } catch (\Throwable $e) { self::fail(); }
     }
-    private function call(string $method,string $path,array $body = []): array {
-        // Hosted-session creation and status polling do not approve identity ownership.
-        // Document, PAN and bank requests retain full verification readiness.
+    private function call(string $method,string $path,array $body = [],bool $forReview = false): array {
+        // Only these provider operations can be used for a consented, owner-bound
+        // document inspection. Inspection never creates local identity claims or approval.
+        $sessionPath = '~^/kyc/digilocker/sessions/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/';
+        $reviewAllowed = ($method === 'GET' && preg_match($sessionPath.'(?:user/profile|documents/(?:aadhaar|pan))$~iD', $path) === 1) ||
+            ($method === 'POST' && $path === '/kyc/pan/verify');
+        if ($forReview && !$reviewAllowed) self::fail('Unsupported document inspection operation.',403);
         if (($method === 'POST' && $path === '/kyc/digilocker/sessions/init') ||
-            ($method === 'GET' && preg_match('~^/kyc/digilocker/sessions/[a-f0-9-]{36}/status$~iD', $path) === 1)) {
+            ($method === 'GET' && preg_match('~^/kyc/digilocker/sessions/[a-f0-9-]{36}/status$~iD', $path) === 1) ||
+            ($forReview && $reviewAllowed)) {
             $this->readyForInitiation();
         } else {
             $this->ready();
@@ -185,13 +190,13 @@ final class DigiLockerClient
         if (($d['@entity']??null)!=='in.co.sandbox.kyc.digilocker.session') self::fail();
         return $d;
     }
-    public function profile(string $id): array {
-        return $this->call('GET','/kyc/digilocker/sessions/'.rawurlencode($id).'/user/profile')['data'];
+    public function profile(string $id,bool $forReview=false): array {
+        return $this->call('GET','/kyc/digilocker/sessions/'.rawurlencode($id).'/user/profile',[],$forReview)['data'];
     }
-    public function document(string $id,string $type): DOMDocument {
+    public function document(string $id,string $type,bool $forReview=false): DOMDocument {
         if (!in_array($type,['aadhaar','pan'],true)) self::fail();
         $issuer=$type==='aadhaar'?'in.gov.uidai':(string)config('digilocker.pan_issuer');
-        $files=$this->call('GET','/kyc/digilocker/sessions/'.rawurlencode($id).'/documents/'.$type)['data']['files']??null;
+        $files=$this->call('GET','/kyc/digilocker/sessions/'.rawurlencode($id).'/documents/'.$type,[],$forReview)['data']['files']??null;
         if (!is_array($files)) self::fail();
         $matches=array_values(array_filter($files,fn($f)=>is_array($f)&&($f['metadata']['issuer_id']??null)===$issuer&&($f['metadata']['ContentType']??null)==='application/xml'));
         if (count($matches)!==1) self::fail('Required issuer XML is missing or ambiguous.',422);
@@ -225,8 +230,8 @@ final class DigiLockerClient
     public static function one(DOMXPath $x,string $path): \DOMElement {
         $n=$x->query($path); if(!$n||$n->length!==1||!($n->item(0) instanceof \DOMElement)) self::fail('Required issuer identity details are missing or ambiguous.',422); return $n->item(0);
     }
-    public function verifyPan(string $pan,string $name,string $dob): string {
-        $j=$this->call('POST','/kyc/pan/verify',['@entity'=>'in.co.sandbox.kyc.pan_verification.request','pan'=>$pan,'name_as_per_pan'=>$name,'date_of_birth'=>$dob,'consent'=>'Y','reason'=>'Distributor onboarding']);
+    public function verifyPan(string $pan,string $name,string $dob,bool $forReview=false): string {
+        $j=$this->call('POST','/kyc/pan/verify',['@entity'=>'in.co.sandbox.kyc.pan_verification.request','pan'=>$pan,'name_as_per_pan'=>$name,'date_of_birth'=>$dob,'consent'=>'Y','reason'=>'Distributor onboarding'],$forReview);
         $d=$j['data'];
         if (($d['@entity']??null)!=='in.co.sandbox.kyc.pan_verification.response'||($d['pan']??null)!==$pan||($d['category']??null)!=='individual'||!array_key_exists('remarks',$d)||$d['remarks']!==null||($d['status']??null)!=='valid'||($d['name_as_per_pan_match']??null)!==true||($d['date_of_birth_match']??null)!==true) self::fail('PAN identity verification did not match.',422);
         return self::transaction($j);
