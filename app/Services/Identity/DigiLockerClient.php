@@ -233,7 +233,29 @@ final class DigiLockerClient
     public function verifyPan(string $pan,string $name,string $dob,bool $forReview=false): string {
         $j=$this->call('POST','/kyc/pan/verify',['@entity'=>'in.co.sandbox.kyc.pan_verification.request','pan'=>$pan,'name_as_per_pan'=>$name,'date_of_birth'=>$dob,'consent'=>'Y','reason'=>'Distributor onboarding'],$forReview);
         $d=$j['data'];
-        if (($d['@entity']??null)!=='in.co.sandbox.kyc.pan_verification.response'||($d['pan']??null)!==$pan||($d['category']??null)!=='individual'||!array_key_exists('remarks',$d)||$d['remarks']!==null||($d['status']??null)!=='valid'||($d['name_as_per_pan_match']??null)!==true||($d['date_of_birth_match']??null)!==true) self::fail('PAN identity verification did not match.',422);
+        // Report only predicate outcomes. Never log identifiers, names, DOB, tokens or raw provider data.
+        $checks = [
+            'entity_match' => ($d['@entity'] ?? null) === 'in.co.sandbox.kyc.pan_verification.response',
+            'pan_match' => ($d['pan'] ?? null) === $pan,
+            'individual_category' => ($d['category'] ?? null) === 'individual',
+            'remarks_present' => array_key_exists('remarks', $d),
+            'remarks_clear' => array_key_exists('remarks', $d) && $d['remarks'] === null,
+            'pan_valid' => ($d['status'] ?? null) === 'valid',
+            'name_match' => ($d['name_as_per_pan_match'] ?? null) === true,
+            'dob_match' => ($d['date_of_birth_match'] ?? null) === true,
+        ];
+        if (in_array(false, $checks, true)) {
+            try {
+                \Illuminate\Support\Facades\Log::warning('[DIGILOCKER][PAN_CHECK_FAILED]', [
+                    'checks' => $checks,
+                    'name_match_type' => get_debug_type($d['name_as_per_pan_match'] ?? null),
+                    'dob_match_type' => get_debug_type($d['date_of_birth_match'] ?? null),
+                ]);
+            } catch (\Throwable $ignored) {
+                // Logging failure must not alter the verification outcome.
+            }
+            self::fail('PAN identity verification did not match.',422);
+        }
         return self::transaction($j);
     }
     public function verifyBank(string $ifsc,string $account,string $name): string {
