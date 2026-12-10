@@ -385,7 +385,7 @@ class PayoutController extends Controller
             $stats = [
                 'total_payments'     => (clone $statsQuery)->count(),
                 'confirmed_payments' => (clone $statsQuery)->where('status', 'confirmed')->count(),
-                'pending_payments'   => (clone $statsQuery)->where('status', 'pending')->count(),
+                'delivered_payments'   => (clone $statsQuery)->where('status', 'delivered')->count(),
                 'total_amount'       => (float) (clone $statsQuery)->sum('amount_paid'),
             ];
 

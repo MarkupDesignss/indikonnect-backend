@@ -187,7 +187,7 @@ class FinanceCommissionExportController extends Controller
         foreach ($distributors as $dist) {
             try {
                 $history = array_map(
-                    fn (array $row) => $this->normalizeRow($row, $usdRate),
+                    fn(array $row) => $this->normalizeRow($row, $usdRate),
                     $live['histories'][$dist->distributor_id] ?? []
                 );
 
@@ -270,7 +270,7 @@ class FinanceCommissionExportController extends Controller
                         'end'           => $p['end']->format('Y-m-d H:i:s'),
                         'gross_commission' => $g,
                         'tds_amount'    => round($g * $tdsRate, 2),
-                        'net_commission'=> round($g - round($g * $tdsRate, 2), 2),
+                        'net_commission' => round($g - round($g * $tdsRate, 2), 2),
                     ];
                 }
 
@@ -310,7 +310,7 @@ class FinanceCommissionExportController extends Controller
         }
 
         if ($failed) {
-            return $this->incompleteLiveReport(array_map(fn ($row) => [
+            return $this->incompleteLiveReport(array_map(fn($row) => [
                 'distributor_id' => $row['distributor_id'],
                 'error' => 'Commission calculation failed.',
             ], $failed));
@@ -553,7 +553,7 @@ class FinanceCommissionExportController extends Controller
             ];
         }
 
-        $lastEnd = collect($weekWindows)->max(fn ($w) => $w['end']);
+        $lastEnd = collect($weekWindows)->max(fn($w) => $w['end']);
         $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $cutoff, $lastEnd);
         if ($live['failed']) {
             return $this->incompleteLiveReport($live['failed']);
@@ -587,7 +587,7 @@ class FinanceCommissionExportController extends Controller
         }
 
         if ($failed) {
-            return $this->incompleteLiveReport(array_map(fn ($row) => [
+            return $this->incompleteLiveReport(array_map(fn($row) => [
                 'distributor_id' => $row['distributor_id'],
                 'error' => 'Commission calculation failed.',
             ], $failed));
@@ -599,9 +599,16 @@ class FinanceCommissionExportController extends Controller
         foreach (array_reverse($weekWindows) as $win) {
             $weekNo = $win['week_no'];
 
-            $aggCashUsd = 0; $aggGreen = 0; $aggYellow = 0; $aggBlue = 0;
-            $aggCvLeft = 0; $aggCvRight = 0; $aggTdsInr = 0; $aggNetInr = 0;
-            $txCount = 0; $distributorsInWeek = [];
+            $aggCashUsd = 0;
+            $aggGreen = 0;
+            $aggYellow = 0;
+            $aggBlue = 0;
+            $aggCvLeft = 0;
+            $aggCvRight = 0;
+            $aggTdsInr = 0;
+            $aggNetInr = 0;
+            $txCount = 0;
+            $distributorsInWeek = [];
 
             foreach ($perDistributor as $distBaId => $entry) {
                 $b = $entry['buckets'][$this->windowKey($win)] ?? null;
@@ -894,20 +901,31 @@ class FinanceCommissionExportController extends Controller
         // The next page must wait for the previous page's cursor.
         // Never stop on an old transaction: Ignite returns rows in ID order.
         $fetchPage = function (string $baId, int $afterId, int $page, array $collected) use (
-            &$fetchPage, &$calls, $client, $baseUrl, $start, $end
+            &$fetchPage,
+            &$calls,
+            $client,
+            $baseUrl,
+            $start,
+            $end
         ): PromiseInterface {
             $calls++;
             return $client->getAsync($baseUrl . '/members/getPointTxs', [
                 'query' => ['ba_id' => $baId, 'after_id' => $afterId, 'limit' => 500],
             ])->then(function (ResponseInterface $response) use (
-                &$fetchPage, $baId, $afterId, $page, $collected, $start, $end
+                &$fetchPage,
+                $baId,
+                $afterId,
+                $page,
+                $collected,
+                $start,
+                $end
             ) {
                 $body = json_decode((string) $response->getBody(), true);
                 $code = $body['code'] ?? null;
                 if ($response->getStatusCode() !== 200 || $code !== ResultCode::OK->value) {
                     throw new \RuntimeException(
                         'Ignite pointTxs failed (HTTP ' . $response->getStatusCode()
-                        . ', code ' . (is_int($code) ? $code : 'unknown') . ').'
+                            . ', code ' . (is_int($code) ? $code : 'unknown') . ').'
                     );
                 }
 
@@ -945,7 +963,7 @@ class FinanceCommissionExportController extends Controller
 
         $requests = function () use ($baIds, $fetchPage) {
             foreach ($baIds as $baId) {
-                yield $baId => fn () => $fetchPage($baId, 0, 1, []);
+                yield $baId => fn() => $fetchPage($baId, 0, 1, []);
             }
         };
 
