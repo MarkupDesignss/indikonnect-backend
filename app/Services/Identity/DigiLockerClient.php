@@ -254,7 +254,17 @@ final class DigiLockerClient
             } catch (\Throwable $ignored) {
                 // Logging failure must not alter the verification outcome.
             }
-            self::fail('PAN identity verification did not match.',422);
+            // Distinguish a real identity failure from incomplete provider evidence.
+            $identityChecks = $checks;
+            unset($identityChecks['remarks_present'], $identityChecks['remarks_clear']);
+            if (in_array(false, $identityChecks, true)) {
+                self::fail('PAN identity verification did not match.', 422);
+            }
+            if (!$checks['remarks_present']) {
+                // Absence is not equivalent to an explicit clear result without a confirmed contract.
+                self::fail('PAN provider response is incomplete. Please try again or contact support.', 503);
+            }
+            self::fail('PAN verification requires review due to provider remarks.', 422);
         }
         return self::transaction($j);
     }
