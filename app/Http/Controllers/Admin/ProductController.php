@@ -2742,7 +2742,7 @@ class ProductController extends Controller
                     'image' => $image->image,
                     'image_url' => asset('storage/' . ltrim($image->image, '/')),
                     'sort_order' => $image->sort_order,
-                    'is_primary' => (bool) $image->is_primary,
+                    // 'is_primary' => (bool) $image->is_primary,
                 ];
             })->values()->toArray(),
 
@@ -2928,7 +2928,7 @@ class ProductController extends Controller
                     'image' => $image->image,
                     'image_url' => asset('storage/' . ltrim($image->image, '/')),
                     'sort_order' => (int) $image->sort_order,
-                    'is_primary' => (bool) $image->is_primary,
+                    // 'is_primary' => (bool) $image->is_primary,
                     'created_at' => $image->created_at?->toISOString(),
                     'updated_at' => $image->updated_at?->toISOString(),
                 ];
@@ -4450,7 +4450,7 @@ class ProductController extends Controller
 
     /**
      * Update a product with variants
-    */
+     */
 
     // public function update(Request $request, $id)
     // {
@@ -5069,7 +5069,7 @@ class ProductController extends Controller
     //     }
     // }
 
-        public function update(Request $request, $id)
+    public function update(Request $request, $id)
     {
         $product = Product::where('id', $id)->first();
         if (!$product) {
@@ -6523,7 +6523,7 @@ class ProductController extends Controller
                     return [
                         'id' => $image->id,
                         'image_url' => asset('storage/' . $image->image),
-                        'is_primary' => (bool) $image->is_primary,
+                        // 'is_primary' => (bool) $image->is_primary,
                         'sort_order' => $image->sort_order,
                     ];
                 })->values()->toArray(),
@@ -6562,7 +6562,7 @@ class ProductController extends Controller
                                 'variant_id' => $image->variant_id,
                                 'image_url' => asset('storage/' . $image->image),
                                 'sort_order' => $image->sort_order,
-                                'is_primary' => (bool) $image->is_primary,
+                                // 'is_primary' => (bool) $image->is_primary,
                             ];
                         })->values()->toArray(),
                         'primary_image_url' => $primaryVariantImage ? asset('storage/' . $primaryVariantImage->image) : null,
@@ -6841,7 +6841,7 @@ class ProductController extends Controller
                     return [
                         'id' => $image->id,
                         'image_url' => asset('storage/' . $image->image),
-                        'is_primary' => (bool) $image->is_primary,
+                        // 'is_primary' => (bool) $image->is_primary,
                         'sort_order' => $image->sort_order,
                     ];
                 })->values()->toArray(),
@@ -7693,7 +7693,7 @@ class ProductController extends Controller
                         return [
                             'id' => $image->id,
                             'url' => asset('storage/' . $image->image),
-                            'is_primary' => (bool) $image->is_primary,
+                            // 'is_primary' => (bool) $image->is_primary,
                             'sort_order' => $image->sort_order,
                         ];
                     }),
@@ -11919,17 +11919,22 @@ class ProductController extends Controller
                 'product.images'
             ])
             ->get()
-            ->map(fn($row) => [
-                'product_id'    => $row->product_id,
-                'name'          => $row->product->name ?? 'N/A',
-                'product_code'  => $row->product->product_code ?? null,
-                'slug'          => $row->product->slug ?? null,
-                'image' => !empty($row->product->images->first()?->image)
-                    ? asset('storage/' . ltrim($row->product->images->first()->image, '/'))
-                    : null,
-                'total_qty'     => (int) $row->total_qty,
-                'total_revenue' => round((float) $row->total_revenue, 2),
-            ])
+            ->map(function ($row) {
+
+                $productImage = $row->product?->images?->first()?->image;
+
+                return [
+                    'product_id'    => $row->product_id,
+                    'name'          => $row->product?->name ?? 'N/A',
+                    'product_code'  => $row->product?->product_code ?? null,
+                    'slug'          => $row->product?->slug ?? null,
+                    'image'         => !empty($productImage)
+                        ? asset('storage/' . ltrim($productImage, '/'))
+                        : null,
+                    'total_qty'     => (int) $row->total_qty,
+                    'total_revenue' => round((float) $row->total_revenue, 2),
+                ];
+            })
             ->toArray();
     }
 
