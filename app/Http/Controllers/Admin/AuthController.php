@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use App\Services\NotificationService;
-use Illuminate\Support\Facades\DB;
+
 class AuthController extends Controller
 {
 
@@ -1494,13 +1494,31 @@ class AuthController extends Controller
             // =========================================================
             // 1. GLOBAL STATS (always full system counts)
             // =========================================================
+            // $stats = [
+            //     'total_users'     => User::where('is_registered', true)->count(),
+            //     'active_users'    => User::where('is_active', true)->where('is_registered', true)->count(),
+            //     'inactive_users'  => User::where('is_active', false)->where('is_registered', true)
+            //         ->orWhereNull('is_active')->count(),
+            //     'distributors'    => User::where('account_type', 'distributor')->where('is_registered', true)->count(),
+            //     'total_customers' => User::where('account_type', 'customer')->where('is_registered', true)->count(),
+            // ];
             $stats = [
-                'total_users'     => User::count(),
-                'active_users'    => User::where('is_active', true)->count(),
-                'inactive_users'  => User::where('is_active', false)
-                    ->orWhereNull('is_active')->count(),
-                'distributors'    => User::where('account_type', 'distributor')->count(),
-                'total_customers' => User::where('account_type', 'customer')->count(),
+                'total_users' => User::where('is_registered', true)->count(),
+                'active_users' => User::where('is_registered', true)
+                    ->where('is_active', true)
+                    ->count(),
+                'inactive_users' => User::where('is_registered', true)
+                    ->where(function ($query) {
+                        $query->where('is_active', false)
+                            ->orWhereNull('is_active');
+                    })
+                    ->count(),
+                'distributors' => User::where('account_type', 'distributor')
+                    ->where('is_registered', true)
+                    ->count(),
+                'total_customers' => User::where('account_type', 'customer')
+                    ->where('is_registered', true)
+                    ->count(),
             ];
 
             // =========================================================
@@ -1694,307 +1712,6 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
-
-    // public function getRegisteredUsers(Request $request)
-    // {
-    //     try {
-    //         $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
-
-    //         // =========================================================
-    //         // 1. GLOBAL STATS (always full system counts — no search/filter)
-    //         // =========================================================
-    //         $stats = [
-    //             'total_users'    => User::count(),
-    //             'active_users'   => User::where('is_active', true)->count(),
-    //             'inactive_users' => User::where('is_active', false)->count(),
-    //             'distributors'   => User::where(function ($q) {
-    //                 $q->whereNotNull('distributor_status')
-    //                     ->orWhereHas('distributorProfile')
-    //                     ->orWhereHas('role', function ($rq) {
-    //                         $rq->where('name', 'distributor')
-    //                             ->orWhere('slug', 'distributor');
-    //                     });
-    //             })->count(),
-    //         ];
-
-    //         // =========================================================
-    //         // 2. Base query (for listing)
-    //         // =========================================================
-    //         $query = User::with('role', 'distributorProfile');
-
-    //         // =========================================================
-    //         // 3. SEARCH (name, email, phone, distributor_id, gst_in)
-    //         // =========================================================
-    //         if ($search = trim((string) $request->input('search'))) {
-    //             $query->where(function ($q) use ($search) {
-    //                 $q->where('full_name', 'LIKE', "%{$search}%")
-    //                     ->orWhere('email', 'LIKE', "%{$search}%")
-    //                     ->orWhere('phone', 'LIKE', "%{$search}%")
-    //                     ->orWhere('distributor_id', 'LIKE', "%{$search}%")
-    //                     ->orWhereHas('distributorProfile', function ($dq) use ($search) {
-    //                         $dq->where('distributor_id', 'LIKE', "%{$search}%")
-    //                             ->orWhere('gst_in', 'LIKE', "%{$search}%");
-    //                     });
-    //             });
-    //         }
-
-    //         // =========================================================
-    //         // 4. FILTER (kept as-is)
-    //         // =========================================================
-    //         $filter = strtolower((string) $request->input('filter'));
-
-    //         switch ($filter) {
-    //             case 'customer':
-    //                 $query->where(function ($q) {
-    //                     $q->whereNull('role_id')
-    //                         ->orWhereHas('role', function ($rq) {
-    //                             $rq->where('name', 'customer')
-    //                                 ->orWhere('slug', 'customer');
-    //                         })
-    //                         ->orWhereNull('distributor_status');
-    //                 });
-    //                 break;
-
-    //             case 'distributor':
-    //                 $query->where(function ($q) {
-    //                     $q->whereNotNull('distributor_status')
-    //                         ->orWhereHas('role', function ($rq) {
-    //                             $rq->where('name', 'distributor')
-    //                                 ->orWhere('slug', 'distributor');
-    //                         })
-    //                         ->orWhereHas('distributorProfile');
-    //                 });
-    //                 break;
-
-    //             case 'active':
-    //                 $query->where('is_active', true);
-    //                 break;
-
-    //             case 'inactive':
-    //                 $query->where('is_active', false);
-    //                 break;
-    //         }
-
-    //         // =========================================================
-    //         // 5. Paginate
-    //         // =========================================================
-    //         $users = $query->orderBy('id', 'desc')->paginate($perPage);
-
-    //         // =========================================================
-    //         // 6. Transform rows
-    //         // =========================================================
-    //         $users->getCollection()->transform(function ($user) {
-    //             if ($user->profile_picture) {
-    //                 $user->profile_picture = asset('storage/' . $user->profile_picture);
-    //             }
-
-    //             $user->setAttribute(
-    //                 'ignite_payout_summary',
-    //                 $this->buildIgnitePayoutSummary($user)
-    //             );
-
-    //             return $user;
-    //         });
-
-    //         // =========================================================
-    //         // 7. Response
-    //         // =========================================================
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Registered users fetched successfully.',
-    //             'stats'   => [
-    //                 'total_users'    => [
-    //                     'label' => 'Total Users',
-    //                     'value' => $stats['total_users'],
-    //                     'sub'   => 'All registered users',
-    //                 ],
-    //                 'active_users'   => [
-    //                     'label' => 'Active Users',
-    //                     'value' => $stats['active_users'],
-    //                     'sub'   => 'Currently active',
-    //                 ],
-    //                 'inactive_users' => [
-    //                     'label' => 'Inactive Users',
-    //                     'value' => $stats['inactive_users'],
-    //                     'sub'   => 'Currently inactive',
-    //                 ],
-    //                 'distributors'   => [
-    //                     'label' => 'Distributors',
-    //                     'value' => $stats['distributors'],
-    //                     'sub'   => 'Registered distributors',
-    //                 ],
-    //             ],
-    //             'data'    => $users->items(),
-    //             'pagination' => [
-    //                 'current_page' => $users->currentPage(),
-    //                 'per_page'     => $users->perPage(),
-    //                 'total'        => $users->total(),
-    //                 'last_page'    => $users->lastPage(),
-    //                 'next_page'    => $users->nextPageUrl(),
-    //                 'prev_page'    => $users->previousPageUrl(),
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Failed to fetch registered users.',
-    //             'error'   => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
-    // public function getRegisteredUsers(Request $request)
-    // {
-    //     try {
-    //         $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
-
-    //         // =========================================================
-    //         // 1. GLOBAL STATS (always full system counts)
-    //         // =========================================================
-    //         $stats = [
-    //             'total_users'     => User::count(),
-    //             'active_users'    => User::where('is_active', true)->count(),
-    //             'inactive_users'  => User::where('is_active', false)
-    //                 ->orWhereNull('is_active')->count(),
-    //             'distributors'    => User::where('account_type', 'distributor')->count(),
-    //             'total_customers' => User::where('account_type', 'customer')->count(),
-    //         ];
-
-    //         // =========================================================
-    //         // 2. Base query
-    //         // =========================================================
-    //         $query = User::with('role', 'distributorProfile');
-
-    //         // =========================================================
-    //         // 3. SEARCH (name, email, phone, distributor_id, gst_in)
-    //         // =========================================================
-    //         if ($search = trim((string) $request->input('search'))) {
-    //             $query->where(function ($q) use ($search) {
-    //                 $q->where('full_name', 'LIKE', "%{$search}%")
-    //                     ->orWhere('email', 'LIKE', "%{$search}%")
-    //                     ->orWhere('phone', 'LIKE', "%{$search}%")
-    //                     ->orWhere('distributor_id', 'LIKE', "%{$search}%")
-    //                     ->orWhereHas('distributorProfile', function ($dq) use ($search) {
-    //                         $dq->where('distributor_id', 'LIKE', "%{$search}%")
-    //                             ->orWhere('gst_in', 'LIKE', "%{$search}%");
-    //                     });
-    //             });
-    //         }
-
-    //         // =========================================================
-    //         // 4. FILTER — based on account_type + is_active
-    //         //    ?filter=active | inactive | customer | distributor
-    //         //    ?filter=active,distributor  (comma = OR)
-    //         // =========================================================
-    //         $filterRaw = trim((string) $request->input('filter'));
-
-    //         if ($filterRaw !== '') {
-
-    //             $filters = array_filter(array_map(
-    //                 'trim',
-    //                 explode(',', strtolower($filterRaw))
-    //             ));
-
-    //             $query->where(function ($outer) use ($filters) {
-
-    //                 foreach ($filters as $filter) {
-
-    //                     switch ($filter) {
-
-    //                         case 'active':
-    //                             $outer->orWhere('is_active', true);
-    //                             break;
-
-    //                         case 'inactive':
-    //                             $outer->orWhere(function ($q) {
-    //                                 $q->where('is_active', false)
-    //                                     ->orWhereNull('is_active');
-    //                             });
-    //                             break;
-
-    //                         case 'distributor':
-    //                             $outer->orWhere('account_type', 'distributor');
-    //                             break;
-
-    //                         case 'customer':
-    //                             $outer->orWhere('account_type', 'customer');
-    //                             break;
-    //                     }
-    //                 }
-    //             });
-    //         }
-
-    //         // =========================================================
-    //         // 5. Paginate
-    //         // =========================================================
-    //         $users = $query->orderBy('id', 'desc')->paginate($perPage);
-
-    //         // =========================================================
-    //         // 6. Transform rows
-    //         // =========================================================
-    //         $users->getCollection()->transform(function ($user) {
-    //             if ($user->profile_picture) {
-    //                 $user->profile_picture = asset('storage/' . $user->profile_picture);
-    //             }
-
-    //             $user->setAttribute(
-    //                 'ignite_payout_summary',
-    //                 $this->buildIgnitePayoutSummary($user)
-    //             );
-
-    //             return $user;
-    //         });
-
-    //         // =========================================================
-    //         // 7. Response
-    //         // =========================================================
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Registered users fetched successfully.',
-    //             'stats'   => [
-    //                 'total_users'     => [
-    //                     'label' => 'Total Users',
-    //                     'value' => $stats['total_users'],
-    //                     'sub'   => 'All registered users',
-    //                 ],
-    //                 'active_users'    => [
-    //                     'label' => 'Active Users',
-    //                     'value' => $stats['active_users'],
-    //                     'sub'   => 'Currently active',
-    //                 ],
-    //                 'inactive_users'  => [
-    //                     'label' => 'Inactive Users',
-    //                     'value' => $stats['inactive_users'],
-    //                     'sub'   => 'Currently inactive',
-    //                 ],
-    //                 'total_customers' => [
-    //                     'label' => 'Customers',
-    //                     'value' => $stats['total_customers'],
-    //                     'sub'   => 'Total registered customers',
-    //                 ],
-    //                 'distributors'    => [
-    //                     'label' => 'Distributors',
-    //                     'value' => $stats['distributors'],
-    //                     'sub'   => 'Registered distributors',
-    //                 ],
-    //             ],
-    //             'data'    => $users->items(),
-    //             'pagination' => [
-    //                 'current_page' => $users->currentPage(),
-    //                 'per_page'     => $users->perPage(),
-    //                 'total'        => $users->total(),
-    //                 'last_page'    => $users->lastPage(),
-    //                 'next_page'    => $users->nextPageUrl(),
-    //                 'prev_page'    => $users->previousPageUrl(),
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Failed to fetch registered users.',
-    //             'error'   => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
     /**
      * Lightweight Ignite snapshot for the list view.
      * Only cash_bal + allow_withdraw + last payout — no CV, no pairings.
@@ -2054,45 +1771,6 @@ class AuthController extends Controller
     //             ->where('id', $id)
     //             ->get()
     //             ->map(function ($user) {
-    //                 if ($user->profile_picture) {
-    //                     $user->profile_picture = asset('storage/' . $user->profile_picture);
-    //                 }
-
-    //                 // Ignite payout data inject
-    //                 $user->setAttribute('ignite_payout', $this->buildIgnitePayoutDetail($user));
-
-    //                 return $user;
-    //             });
-
-    //         if ($users->isEmpty()) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'User not found.',
-    //                 'errors'  => ['user_id' => ['User not found.']]
-    //             ], 404);
-    //         }
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'User details fetched successfully.',
-    //             'data'    => $users
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Failed to fetch user details.',
-    //             'error'   => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
-    // public function getUserDetails($id)
-    // {
-    //     try {
-    //         $users = User::with('role', 'distributorProfile')
-    //             ->where('is_registered', true)
-    //             ->where('id', $id)
-    //             ->get()
-    //             ->map(function ($user) {
 
     //                 if ($user->profile_picture) {
     //                     $user->profile_picture = asset('storage/' . $user->profile_picture);
@@ -2120,6 +1798,14 @@ class AuthController extends Controller
     //                     $buybackUntil?->format('Y-m-d H:i:s')
     //                 );
 
+    //                 // Beneficiaries
+    //                 $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //                     ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //                     ->orderBy('created_at', 'desc')
+    //                     ->get();
+
+    //                 $user->setAttribute('beneficiaries', $beneficiaries);
+
     //                 return $user;
     //             });
 
@@ -2127,7 +1813,7 @@ class AuthController extends Controller
     //             return response()->json([
     //                 'success' => false,
     //                 'message' => 'User not found.',
-    //                 'errors'  => [
+    //                 'errors' => [
     //                     'user_id' => ['User not found.']
     //                 ]
     //             ], 404);
@@ -2136,17 +1822,16 @@ class AuthController extends Controller
     //         return response()->json([
     //             'success' => true,
     //             'message' => 'User details fetched successfully.',
-    //             'data'    => $users
+    //             'data' => $users
     //         ], 200);
     //     } catch (\Exception $e) {
     //         return response()->json([
     //             'success' => false,
     //             'message' => 'Failed to fetch user details.',
-    //             'error'   => $e->getMessage()
+    //             'error' => $e->getMessage()
     //         ], 500);
     //     }
     // }
-
     public function getUserDetails($id)
     {
         try {
@@ -2156,9 +1841,28 @@ class AuthController extends Controller
                 ->get()
                 ->map(function ($user) {
 
+                    // Profile picture
                     if ($user->profile_picture) {
-                        $user->profile_picture = asset('storage/' . $user->profile_picture);
+                        $user->profile_picture = asset(
+                            'storage/' . $user->profile_picture
+                        );
                     }
+
+                    // ==========================================
+                    // Aadhaar Document - Direct PDF URL
+                    // ==========================================
+                    $user->adhar_doc = $this->getPrivateDocument(
+                        $user->adhar_doc,
+                        'aadhaar_documents'
+                    );
+
+                    // ==========================================
+                    // PAN Document - Direct PDF URL
+                    // ==========================================
+                    $user->pan_doc = $this->getPrivateDocument(
+                        $user->pan_doc,
+                        'pan_documents'
+                    );
 
                     // Ignite payout data
                     $user->setAttribute(
@@ -2167,7 +1871,10 @@ class AuthController extends Controller
                     );
 
                     // Buyback expiry date
-                    $buybackWindowDays = (int) setting('buyback_window_days', 30);
+                    $buybackWindowDays = (int) setting(
+                        'buyback_window_days',
+                        30
+                    );
 
                     $buybackUntil = null;
 
@@ -2183,12 +1890,24 @@ class AuthController extends Controller
                     );
 
                     // Beneficiaries
-                    $beneficiaries = Beneficiary::where('user_id', $user->id)
-                        ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+                    $beneficiaries = Beneficiary::where(
+                        'user_id',
+                        $user->id
+                    )
+                        ->select(
+                            'id',
+                            'user_id',
+                            'full_name',
+                            'relationship',
+                            'age'
+                        )
                         ->orderBy('created_at', 'desc')
                         ->get();
 
-                    $user->setAttribute('beneficiaries', $beneficiaries);
+                    $user->setAttribute(
+                        'beneficiaries',
+                        $beneficiaries
+                    );
 
                     return $user;
                 });
@@ -2207,14 +1926,58 @@ class AuthController extends Controller
                 'success' => true,
                 'message' => 'User details fetched successfully.',
                 'data' => $users
-            ], 200);
+            ], 200)->header(
+                'Cache-Control',
+                'private, no-store'
+            );
         } catch (\Exception $e) {
+
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to fetch user details.',
-                'error' => $e->getMessage()
             ], 500);
         }
+    }
+    private function getPrivateDocument($document, $folder)
+    {
+        if (empty($document)) {
+            return null;
+        }
+
+        if (!in_array($folder, ['aadhaar_documents', 'pan_documents'], true)) {
+            return null;
+        }
+
+        $directory = realpath(
+            storage_path('app/private/' . $folder)
+        );
+
+        if (!$directory) {
+            return null;
+        }
+
+        $fileName = basename($document);
+
+        $filePath = realpath(
+            $directory . DIRECTORY_SEPARATOR . $fileName
+        );
+
+        if (
+            !$filePath ||
+            !is_file($filePath) ||
+            !is_readable($filePath) ||
+            !str_starts_with(
+                $filePath,
+                $directory . DIRECTORY_SEPARATOR
+            )
+        ) {
+            return null;
+        }
+
+        // Return direct document URL
+        return asset(
+            'storage/' . $folder . '/' . rawurlencode($fileName)
+        );
     }
 
 
@@ -2548,725 +2311,139 @@ class AuthController extends Controller
     //     }
     // }
 
-    // public function updateStatus(Request $request, int $id)
-    // {
-    //     $request->validate([
-    //         'kyc_status' => [
-    //             'required',
-    //             Rule::in(['verified', 'rejected']),
-    //         ],
-    //         'rejection_reason' => 'required_if:kyc_status,rejected|string|max:500|nullable',
-    //     ]);
-
-    //     try {
-    //         // Find distributor
-    //         $distributor = User::where('id', $id)
-    //             ->where('account_type', 'distributor')
-    //             ->first();
-
-    //         if (!$distributor) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'Distributor not found.',
-    //             ], 404);
-    //         }
-
-    //         // Find business profile
-    //         $businessProfile = DistributorProfile::where('user_id', $distributor->id)
-    //             ->first();
-
-    //         if (!$businessProfile) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'Business profile not found.',
-    //             ], 404);
-    //         }
-
-    //         $newKycStatus = $request->kyc_status;
-    //         $rejectionReason = $request->rejection_reason ?? null;
-
-    //         // Automatically determine distributor status
-    //         $newDistributorStatus = match ($newKycStatus) {
-    //             'verified' => 'active',
-    //             'rejected' => 'suspended',
-    //         };
-
-    //         // Check if both statuses are already same
-    //         if (
-    //             $businessProfile->kyc_status === $newKycStatus &&
-    //             $distributor->distributor_status === $newDistributorStatus
-    //         ) {
-    //             return response()->json([
-    //                 'success' => true,
-    //                 'message' => 'KYC and distributor status are already updated.',
-    //                 'data' => [
-    //                     'user_id' => $distributor->id,
-    //                     'kyc_status' => $businessProfile->kyc_status,
-    //                     'distributor_status' => $distributor->distributor_status,
-    //                     'rejection_reason' => $businessProfile->rejection_reason,
-    //                 ],
-    //             ], 200);
-    //         }
-
-    //         // Update KYC status
-    //         $businessProfile->kyc_status = $newKycStatus;
-    //         $businessProfile->kyc_status_updated_at = now();
-
-    //         // Store rejection reason if rejected
-    //         if ($newKycStatus === 'rejected') {
-    //             $businessProfile->rejection_reason = $rejectionReason;
-    //         } else {
-    //             // Clear rejection reason if verified
-    //             $businessProfile->rejection_reason = null;
-    //         }
-
-    //         $businessProfile->save();
-
-    //         // Automatically update distributor status
-    //         $distributor->distributor_status = $newDistributorStatus;
-    //         $distributor->save();
-
-    //         $eventType = $newKycStatus === 'verified'
-    //             ? 'distributor_kyc_approved'
-    //             : 'distributor_kyc_rejected';
-
-    //         $templateData = [
-    //             'title'         => $newKycStatus === 'verified' ? 'KYC Verified' : 'KYC Rejected',
-    //             'message'       => $newKycStatus === 'verified'
-    //                 ? 'Your KYC has been verified and your distributor account is now active.'
-    //                 : "Your KYC was rejected. Reason: {$rejectionReason}",
-    //             'customer_name' => $distributor->full_name ?? $distributor->name ?? 'Distributor',
-    //             'phone'         => $distributor->phone,
-    //             'email'         => $distributor->email,
-    //             'approved_at'   => $newKycStatus === 'verified' ? now()->format('d M Y, h:i A') : '',
-    //             'rejected_at'   => $newKycStatus === 'rejected' ? now()->format('d M Y, h:i A') : '',
-    //             'rejection_reason' => $rejectionReason ?? '',
-    //             'url'           => rtrim(config('app.frontend_url', config('app.url')), '/') . '/dashboard',
-    //         ];
-
-    //         try {
-    //             $this->notificationService->sendUserNotification(
-    //                 $distributor,
-    //                 $eventType,
-    //                 $templateData,
-    //                 ['database', 'mail']
-    //             );
-    //         } catch (\Throwable $e) {
-    //             Log::error('KYC status notification failed', [
-    //                 'user_id'    => $distributor->id,
-    //                 'event_type' => $eventType,
-    //                 'error'      => $e->getMessage(),
-    //             ]);
-    //         }
-
-    //         // Send email notification to user with rejection reason if applicable
-    //         // $this->sendKycStatusEmail($distributor, $newKycStatus, $rejectionReason);
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'KYC and distributor status updated successfully.',
-    //             'data' => [
-    //                 'user_id' => $distributor->id,
-    //                 'kyc_status' => $businessProfile->kyc_status,
-    //                 'distributor_status' => $distributor->distributor_status,
-    //                 'rejection_reason' => $businessProfile->rejection_reason,
-    //             ],
-    //         ], 200);
-    //     } catch (\Throwable $e) {
-
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Something went wrong.',
-    //             'error' => $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
-
     public function updateStatus(Request $request, int $id)
-{
-    $request->validate([
-        'kyc_status' => [
-            'required',
-            Rule::in(['verified', 'rejected']),
-        ],
-        'rejection_reason' =>
-            'required_if:kyc_status,rejected|string|max:500|nullable',
-    ]);
+    {
+        $request->validate([
+            'kyc_status' => [
+                'required',
+                Rule::in(['verified', 'rejected']),
+            ],
+            'rejection_reason' => 'required_if:kyc_status,rejected|string|max:500|nullable',
+        ]);
 
-    try {
-        $newKycStatus = $request->kyc_status;
-
-        $rejectionReason = $newKycStatus === 'rejected'
-            ? $request->rejection_reason
-            : null;
-
-        $newDistributorStatus = match ($newKycStatus) {
-            'verified' => 'active',
-            'rejected' => 'suspended',
-        };
-
-        $result = DB::transaction(function () use (
-            $id,
-            $newKycStatus,
-            $newDistributorStatus,
-            $rejectionReason
-        ) {
+        try {
             // Find distributor
             $distributor = User::where('id', $id)
                 ->where('account_type', 'distributor')
-                ->lockForUpdate()
                 ->first();
 
             if (!$distributor) {
-                return [
-                    'error' => 'Distributor not found.',
-                    'status' => 404,
-                ];
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Distributor not found.',
+                ], 404);
             }
 
-            // Find distributor profile
-            $profiles = DistributorProfile::where(
-                'user_id',
-                $distributor->id
-            )
-                ->lockForUpdate()
-                ->limit(2)
-                ->get();
+            // Find business profile
+            $businessProfile = DistributorProfile::where('user_id', $distributor->id)
+                ->first();
 
-            if ($profiles->isEmpty()) {
-                return [
-                    'error' => 'Business profile not found.',
-                    'status' => 404,
-                ];
+            if (!$businessProfile) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Business profile not found.',
+                ], 404);
             }
 
-            if ($profiles->count() > 1) {
-                return [
-                    'error' => 'Multiple distributor profiles found. Please contact support.',
-                    'status' => 409,
-                ];
-            }
+            $newKycStatus = $request->kyc_status;
+            $rejectionReason = $request->rejection_reason ?? null;
 
-            $businessProfile = $profiles->first();
+            // Automatically determine distributor status
+            $newDistributorStatus = match ($newKycStatus) {
+                'verified' => 'active',
+                'rejected' => 'suspended',
+            };
 
-            $now = now();
-
-            $statusChanged =
-                $businessProfile->kyc_status !== $newKycStatus ||
-                $distributor->distributor_status !== $newDistributorStatus ||
-                $businessProfile->rejection_reason !== $rejectionReason;
-
-            /*
-            |--------------------------------------------------------------------------
-            | KYC VERIFIED
-            |--------------------------------------------------------------------------
-            */
-
-            if ($newKycStatus === 'verified') {
-
-                // Get original encrypted values
-                $encryptedAadhaar = $businessProfile
-                    ->getRawOriginal('encrypted_aadhaar');
-
-                $encryptedPan = $businessProfile
-                    ->getRawOriginal('encrypted_pan');
-
-                $encryptedBank = $businessProfile
-                    ->getRawOriginal('encrypted_bank_account');
-
-                /*
-                |--------------------------------------------------------------------------
-                | Check required KYC details
-                |--------------------------------------------------------------------------
-                */
-
-                if (empty($encryptedAadhaar)) {
-                    return [
-                        'error' => 'Aadhaar details are missing.',
-                        'status' => 422,
-                    ];
-                }
-
-                if (empty($encryptedPan)) {
-                    return [
-                        'error' => 'PAN details are missing.',
-                        'status' => 422,
-                    ];
-                }
-
-                if (empty($encryptedBank)) {
-                    return [
-                        'error' => 'Bank account details are missing.',
-                        'status' => 422,
-                    ];
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Decrypt existing KYC details
-                |--------------------------------------------------------------------------
-                */
-
-                try {
-                    $aadhaar = $this->decryptKycValue(
-                        $encryptedAadhaar
-                    );
-
-                    $pan = $this->decryptKycValue(
-                        $encryptedPan
-                    );
-
-                    $bankAccount = $this->decryptKycValue(
-                        $encryptedBank
-                    );
-
-                } catch (\Throwable $e) {
-
-                    Log::warning('KYC decryption failed', [
+            // Check if both statuses are already same
+            if (
+                $businessProfile->kyc_status === $newKycStatus &&
+                $distributor->distributor_status === $newDistributorStatus
+            ) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'KYC and distributor status are already updated.',
+                    'data' => [
                         'user_id' => $distributor->id,
-                        'exception_type' => get_class($e),
-                    ]);
+                        'kyc_status' => $businessProfile->kyc_status,
+                        'distributor_status' => $distributor->distributor_status,
+                        'rejection_reason' => $businessProfile->rejection_reason,
+                    ],
+                ], 200);
+            }
 
-                    return [
-                        'error' => 'Unable to read existing KYC details. Please verify the submitted documents.',
-                        'status' => 422,
-                    ];
-                }
+            // Update KYC status
+            $businessProfile->kyc_status = $newKycStatus;
+            $businessProfile->kyc_status_updated_at = now();
 
-                /*
-                |--------------------------------------------------------------------------
-                | Normalize and validate Aadhaar, PAN and bank
-                |--------------------------------------------------------------------------
-                */
-
-                $aadhaar = preg_replace(
-                    '/[\s-]+/',
-                    '',
-                    trim($aadhaar)
-                );
-
-                $pan = strtoupper(trim($pan));
-
-                $bankAccount = trim($bankAccount);
-
-                if (!preg_match('/^[0-9]{12}$/D', $aadhaar)) {
-                    return [
-                        'error' => 'Invalid Aadhaar details.',
-                        'status' => 422,
-                    ];
-                }
-
-                if (!preg_match(
-                    '/^[A-Z]{5}[0-9]{4}[A-Z]$/D',
-                    $pan
-                )) {
-                    return [
-                        'error' => 'Invalid PAN details.',
-                        'status' => 422,
-                    ];
-                }
-
-                if (!preg_match('/^[0-9]+$/D', $bankAccount)) {
-                    return [
-                        'error' => 'Invalid bank account details.',
-                        'status' => 422,
-                    ];
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Generate SHA-256 hashes
-                |--------------------------------------------------------------------------
-                |
-                | Generate from actual decrypted identifiers,
-                | not encrypted ciphertext.
-                |
-                */
-
-                $aadhaarHash = hash('sha256', $aadhaar);
-
-                $panHash = hash('sha256', $pan);
-
-                /*
-                |--------------------------------------------------------------------------
-                | Check existing Aadhaar/PAN hash conflicts
-                |--------------------------------------------------------------------------
-                */
-
-                $aadhaarCandidates = array_values(array_unique(
-                    array_filter([
-                        $aadhaarHash,
-                        strtolower(trim(
-                            (string) $businessProfile->aadhaar_hash
-                        )),
-                    ])
-                ));
-
-                $panCandidates = array_values(array_unique(
-                    array_filter([
-                        $panHash,
-                        strtolower(trim(
-                            (string) $businessProfile->pan_hash
-                        )),
-                    ])
-                ));
-
-                $duplicateAadhaar = DistributorProfile::where(
-                    'user_id',
-                    '!=',
-                    $distributor->id
-                )
-                    ->whereIn(
-                        DB::raw('LOWER(TRIM(aadhaar_hash))'),
-                        $aadhaarCandidates
-                    )
-                    ->exists();
-
-                if ($duplicateAadhaar) {
-                    return [
-                        'error' => 'Aadhaar is already associated with another distributor account.',
-                        'status' => 409,
-                    ];
-                }
-
-                $duplicatePan = DistributorProfile::where(
-                    'user_id',
-                    '!=',
-                    $distributor->id
-                )
-                    ->whereIn(
-                        DB::raw('LOWER(TRIM(pan_hash))'),
-                        $panCandidates
-                    )
-                    ->exists();
-
-                if ($duplicatePan) {
-                    return [
-                        'error' => 'PAN is already associated with another distributor account.',
-                        'status' => 409,
-                    ];
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Update missing Aadhaar and PAN hashes
-                |--------------------------------------------------------------------------
-                |
-                | Do not overwrite existing imported hashes.
-                |
-                */
-
-                if (
-                    trim((string) $businessProfile->aadhaar_hash) === ''
-                ) {
-                    $businessProfile->aadhaar_hash = $aadhaarHash;
-                }
-
-                if (
-                    trim((string) $businessProfile->pan_hash) === ''
-                ) {
-                    $businessProfile->pan_hash = $panHash;
-                }
-
-                /*
-                |--------------------------------------------------------------------------
-                | Update Aadhaar verification
-                |--------------------------------------------------------------------------
-                */
-
-                if (
-                    !$businessProfile->aadhaar_verified ||
-                    empty($businessProfile->aadhaar_verified_at)
-                ) {
-                    $businessProfile->aadhaar_verified_at = $now;
-                }
-
-                $businessProfile->aadhaar_verified = 1;
-
-                /*
-                |--------------------------------------------------------------------------
-                | Update PAN verification
-                |--------------------------------------------------------------------------
-                */
-
-                if (
-                    !$businessProfile->pan_verified ||
-                    empty($businessProfile->pan_verified_at)
-                ) {
-                    $businessProfile->pan_verified_at = $now;
-                }
-
-                $businessProfile->pan_verified = 1;
-
-                /*
-                |--------------------------------------------------------------------------
-                | Update Bank verification
-                |--------------------------------------------------------------------------
-                */
-
-                $businessProfile->bank_verified = 1;
-
-                // Clear previous rejection reason
+            // Store rejection reason if rejected
+            if ($newKycStatus === 'rejected') {
+                $businessProfile->rejection_reason = $rejectionReason;
+            } else {
+                // Clear rejection reason if verified
                 $businessProfile->rejection_reason = null;
             }
 
-            /*
-            |--------------------------------------------------------------------------
-            | KYC REJECTED
-            |--------------------------------------------------------------------------
-            */
+            $businessProfile->save();
 
-            if ($newKycStatus === 'rejected') {
-                $businessProfile->rejection_reason =
-                    $rejectionReason;
-
-                // Preserve individual verification history.
-                // Overall KYC status will be rejected.
-            }
-
-            /*
-            |--------------------------------------------------------------------------
-            | Update overall KYC and distributor status
-            |--------------------------------------------------------------------------
-            */
-
-            $businessProfile->kyc_status = $newKycStatus;
-
-            $distributor->distributor_status =
-                $newDistributorStatus;
-
-            /*
-            |--------------------------------------------------------------------------
-            | Check whether anything needs updating
-            |--------------------------------------------------------------------------
-            |
-            | Even if KYC is already verified, missing hashes
-            | and verification timestamps can still be updated.
-            |
-            */
-
-            $hasChanges =
-                $businessProfile->isDirty() ||
-                $distributor->isDirty() ||
-                empty($businessProfile->reviewed_at) ||
-                empty($businessProfile->kyc_status_updated_at);
-
-            if ($hasChanges) {
-
-                $businessProfile->kyc_status_updated_at = $now;
-
-                $businessProfile->reviewed_at = $now;
-
-                $businessProfile->save();
-
-                if ($distributor->isDirty()) {
-                    $distributor->save();
-                }
-            }
-
-            return [
-                'distributor' => $distributor,
-                'profile' => $businessProfile,
-                'has_changes' => $hasChanges,
-                'status_changed' => $statusChanged,
-            ];
-        });
-
-        /*
-        |--------------------------------------------------------------------------
-        | Handle validation errors
-        |--------------------------------------------------------------------------
-        */
-
-        if (isset($result['error'])) {
-            return response()->json([
-                'success' => false,
-                'message' => $result['error'],
-            ], $result['status']);
-        }
-
-        $distributor = $result['distributor'];
-
-        $businessProfile = $result['profile'];
-
-        /*
-        |--------------------------------------------------------------------------
-        | Send KYC notification
-        |--------------------------------------------------------------------------
-        |
-        | Send only if the actual KYC/distributor status
-        | or rejection reason has changed.
-        |
-        */
-
-        if ($result['status_changed']) {
+            // Automatically update distributor status
+            $distributor->distributor_status = $newDistributorStatus;
+            $distributor->save();
 
             $eventType = $newKycStatus === 'verified'
                 ? 'distributor_kyc_approved'
                 : 'distributor_kyc_rejected';
 
             $templateData = [
-                'title' => $newKycStatus === 'verified'
-                    ? 'KYC Verified'
-                    : 'KYC Rejected',
-
-                'message' => $newKycStatus === 'verified'
-                    ? 'Your KYC has been verified and your distributor account status is now active.'
+                'title'         => $newKycStatus === 'verified' ? 'KYC Verified' : 'KYC Rejected',
+                'message'       => $newKycStatus === 'verified'
+                    ? 'Your KYC has been verified and your distributor account is now active.'
                     : "Your KYC was rejected. Reason: {$rejectionReason}",
-
-                'customer_name' =>
-                    $distributor->full_name
-                    ?? $distributor->name
-                    ?? 'Distributor',
-
-                'phone' => $distributor->phone,
-
-                'email' => $distributor->email,
-
-                'approved_at' => $newKycStatus === 'verified'
-                    ? now()->format('d M Y, h:i A')
-                    : '',
-
-                'rejected_at' => $newKycStatus === 'rejected'
-                    ? now()->format('d M Y, h:i A')
-                    : '',
-
+                'customer_name' => $distributor->full_name ?? $distributor->name ?? 'Distributor',
+                'phone'         => $distributor->phone,
+                'email'         => $distributor->email,
+                'approved_at'   => $newKycStatus === 'verified' ? now()->format('d M Y, h:i A') : '',
+                'rejected_at'   => $newKycStatus === 'rejected' ? now()->format('d M Y, h:i A') : '',
                 'rejection_reason' => $rejectionReason ?? '',
-
-                'url' => rtrim(
-                    config(
-                        'app.frontend_url',
-                        config('app.url')
-                    ),
-                    '/'
-                ) . '/dashboard',
+                'url'           => rtrim(config('app.frontend_url', config('app.url')), '/') . '/dashboard',
             ];
 
             try {
-
                 $this->notificationService->sendUserNotification(
                     $distributor,
                     $eventType,
                     $templateData,
                     ['database', 'mail']
                 );
-
             } catch (\Throwable $e) {
-
                 Log::error('KYC status notification failed', [
-                    'user_id' => $distributor->id,
+                    'user_id'    => $distributor->id,
                     'event_type' => $eventType,
-                    'exception_type' => get_class($e),
+                    'error'      => $e->getMessage(),
                 ]);
             }
+
+            // Send email notification to user with rejection reason if applicable
+            // $this->sendKycStatusEmail($distributor, $newKycStatus, $rejectionReason);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'KYC and distributor status updated successfully.',
+                'data' => [
+                    'user_id' => $distributor->id,
+                    'kyc_status' => $businessProfile->kyc_status,
+                    'distributor_status' => $distributor->distributor_status,
+                    'rejection_reason' => $businessProfile->rejection_reason,
+                ],
+            ], 200);
+        } catch (\Throwable $e) {
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Something went wrong.',
+                'error' => $e->getMessage(),
+            ], 500);
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Final response
-        |--------------------------------------------------------------------------
-        */
-
-        return response()->json([
-            'success' => true,
-
-            'message' => $result['has_changes']
-                ? 'KYC and distributor status updated successfully.'
-                : 'KYC and distributor status are already updated.',
-
-            'data' => [
-                'user_id' => $distributor->id,
-
-                'distributor_id' =>
-                    $distributor->distributor_id,
-
-                'kyc_status' =>
-                    $businessProfile->kyc_status,
-
-                'distributor_status' =>
-                    $distributor->distributor_status,
-
-                'rejection_reason' =>
-                    $businessProfile->rejection_reason,
-
-                'aadhaar_verified' =>
-                    (int) $businessProfile->aadhaar_verified,
-
-                'aadhaar_verified_at' =>
-                    $businessProfile->aadhaar_verified_at,
-
-                'pan_verified' =>
-                    (int) $businessProfile->pan_verified,
-
-                'pan_verified_at' =>
-                    $businessProfile->pan_verified_at,
-
-                'bank_verified' =>
-                    (int) $businessProfile->bank_verified,
-
-                'aadhaar_hash_status' =>
-                    trim((string) $businessProfile->aadhaar_hash) !== ''
-                        ? 'AVAILABLE'
-                        : 'MISSING',
-
-                'pan_hash_status' =>
-                    trim((string) $businessProfile->pan_hash) !== ''
-                        ? 'AVAILABLE'
-                        : 'MISSING',
-
-                'aadhaar_hash_length' =>
-                    strlen((string) $businessProfile->aadhaar_hash),
-
-                'pan_hash_length' =>
-                    strlen((string) $businessProfile->pan_hash),
-
-                'kyc_status_updated_at' =>
-                    $businessProfile->kyc_status_updated_at,
-
-                'reviewed_at' =>
-                    $businessProfile->reviewed_at,
-            ],
-        ], 200);
-
-    } catch (\Throwable $e) {
-
-        Log::error('KYC status update failed', [
-            'user_id' => $id,
-            'exception_type' => get_class($e),
-        ]);
-
-        return response()->json([
-            'success' => false,
-            'message' => 'Something went wrong while updating KYC status.',
-        ], 500);
     }
-}
-
-private function decryptKycValue(string $encrypted): string
-{
-    $value = decrypt($encrypted, false);
-
-    // Handle Laravel encrypt() serialized string
-    if (preg_match(
-        '/^s:\d+:"([^"]*)";$/sD',
-        $value,
-        $matches
-    )) {
-        return trim($matches[1]);
-    }
-
-    // Handle serialized integer
-    if (preg_match(
-        '/^i:(\d+);$/D',
-        $value,
-        $matches
-    )) {
-        return $matches[1];
-    }
-
-    // Handle Laravel encryptString()
-    return trim($value);
-}
 
     /**
      * Send KYC status email to user
