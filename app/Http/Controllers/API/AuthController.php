@@ -5119,7 +5119,7 @@ class AuthController extends Controller
     {
         $locks=[];
         try {
-            $api->ready();
+            $api->readyForInitiation();
             $request->validate(['consent'=>'required|accepted']);
             $u=$this->digiDraft($request);
             $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
