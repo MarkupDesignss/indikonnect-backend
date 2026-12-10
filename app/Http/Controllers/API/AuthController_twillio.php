@@ -32,6 +32,7 @@ use Illuminate\Support\Facades\Password;
 use App\Services\AirtelSmsService;
 use App\Services\NotificationService;
 use App\Services\KycVerificationService;
+use Illuminate\Database\Eloquent\Builder;
 use App\Sdks\Partner\IgniteClient;
 use App\Sdks\Partner\ResultCode;
 use Illuminate\Http\JsonResponse;
@@ -42,6 +43,24 @@ class AuthController extends Controller
     protected NotificationService $notificationService;
     protected KycVerificationService $kyc;
     protected IgniteClient $ignite;
+
+    /**
+     * Keep logging failures separate from application failures.
+     * The callback also protects evaluation of the log context.
+     */
+    private static function runLogSafely(callable $write): void
+    {
+        try {
+            $write();
+        } catch (\Throwable $loggingException) {
+            // Do not throw from a logging failure or its fallback.
+            try {
+                error_log('[AuthController] Logging failed: ' . get_class($loggingException));
+            } catch (\Throwable $ignored) {
+                // Registration and other controller actions must continue.
+            }
+        }
+    }
 
     public function __construct(
         AirtelSmsService $airtelSmsService,
@@ -77,13 +96,13 @@ class AuthController extends Controller
             $roleId = $this->getRoleIdByAccountType($user->account_type);
 
             if (!$roleId) {
-                Log::error("Role not found for account type: {$user->account_type}");
+                self::runLogSafely(fn () => Log::error("Role not found for account type: {$user->account_type}"));
                 return false;
             }
 
             $role = Role::find($roleId);
             if (!$role) {
-                Log::error("Role not found with ID: {$roleId}");
+                self::runLogSafely(fn () => Log::error("Role not found with ID: {$roleId}"));
                 return false;
             }
 
@@ -99,10 +118,10 @@ class AuthController extends Controller
             $user->update(['role_id' => $roleId]);
             $user->refresh();
 
-            Log::info("Role assigned to user: {$user->id} - Role ID: {$roleId}");
+            self::runLogSafely(fn () => Log::info("Role assigned to user: {$user->id} - Role ID: {$roleId}"));
             return true;
         } catch (\Exception $e) {
-            Log::error("Role assignment failed: " . $e->getMessage());
+            self::runLogSafely(fn () => Log::error("Role assignment failed: " . $e->getMessage()));
             return false;
         }
     }
@@ -166,6 +185,7 @@ class AuthController extends Controller
             ], 422);
         }
 
+        $this->enforcePortalIdentity($user);
         $token = $user->createToken('auth_token')->plainTextToken;
         $refreshToken = Str::random(100);
 
@@ -261,9 +281,12 @@ class AuthController extends Controller
 
     public function sendOtp(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15'
+                'phone' => 'required|string|min:10|max:15',
+                'intent' => 'sometimes|in:signup,login'
             ]);
 
             if ($validator->fails()) {
@@ -273,17 +296,35 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            if (!self::validPortalPhone((string) $request->phone)) {
+                return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'customer-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
+            if (Cache::has($this->registrationPhoneChallengeKey((string) $request->phone))) {
+                $this->placementProblem('phone', 'A distributor verification is pending for this phone.', 409);
+            }
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
+            if ($request->input('intent') === 'login' && (!$user || !$user->is_registered)) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in. Please complete registration or contact support.', 422);
+            }
+            if ($user && !$user->is_active) {
+                return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
+            }
             // Check if user exists and is a registered distributor
-            if ($user && $user->is_registered == 1 && $user->account_type == 'distributor') {
+            if ($user && ($user->account_type !== 'customer' || !empty($user->distributor_id))) {
                 return response()->json([
                     'status' => false,
-                    'message' => 'This phone number is already registered as a distributor. Please login from the distributor app/screen.',
+                    'message' => $user->is_registered ? 'An account already exists. Please use distributor login.' : 'Distributor registration already exists. Please resume it or contact support.',
+                    'code' => $user->is_registered ? 'ACCOUNT_ALREADY_REGISTERED' : 'REGISTRATION_IN_PROGRESS',
                     'account_type' => 'distributor',
-                    'is_registered' => true,
+                    'is_registered' => (bool) $user->is_registered,
                     'phone' => $request->phone
                 ], 403);
+            }
+
+            if ($user && $user->is_registered && $request->input('intent') === 'signup') {
+                $this->duplicateRegistration('phone', 'ACCOUNT_ALREADY_REGISTERED', 'An account already exists with these details. Please sign in.', 422);
             }
 
             // ========== STATIC OTP MAPPING ==========
@@ -334,13 +375,20 @@ class AuthController extends Controller
                 // Remove this in production
                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            if ($request->attributes->get('registration_conflict_code') === 'DUPLICATE_PHONE' && $request->input('intent') !== 'signup') {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in with this mobile number. Please contact support to verify account ownership.', 409);
+            }
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Send OTP error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Send OTP error: ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
                 'message' => 'Something went wrong. Please try again later.'
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
@@ -449,7 +497,10 @@ class AuthController extends Controller
     // }
     public function verifyOtp(Request $request)
     {
+        $contactLocks = [];
+        $accountLock = null;
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
                 'otp' => 'required|digits:6'
@@ -462,7 +513,11 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            if (!self::validPortalPhone((string) $request->phone)) {
+                return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'customer-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) { return $limited; }
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
@@ -471,6 +526,16 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $accountLock = $this->portalAccountLock((int)$user->id);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            if (self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone) ||
+                self::contactLookupQuery('phone',(string)$user->phone)->useWritePdo()->where('id','<>',$user->id)->exists()) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED','Account details changed. Please start again or contact support.',409);
+            }
+            $this->assertHistoricalContactOwner('phone',(string)$user->phone,(int)$user->id);
+            if ($user->account_type !== 'customer' || !empty($user->distributor_id)) {
+                return response()->json(['status' => false, 'message' => 'Please use distributor login or registration.'], 409);
+            }
             if ($user->is_active == 0) {
                 return response()->json([
                     'status' => false,
@@ -499,6 +564,7 @@ class AuthController extends Controller
                 'otp' => null,
                 'otp_expires_at' => null,
                 'phone_verified' => 1,
+                'phone_verified_at' => now(),
             ]);
 
             /*
@@ -510,6 +576,8 @@ class AuthController extends Controller
                 $user->is_registered == 1 &&
                 $user->account_type === 'customer'
             ) {
+                $this->assertPortalIdentity($user);
+                if ($this->identityConflicts($user)) { return $this->beginIdentityCorrection($user, true); }
                 // Generate login token
                 $token = $user->createToken('customer-login')->plainTextToken;
 
@@ -557,14 +625,19 @@ class AuthController extends Controller
                 'is_registered' => false,
                 'requires_registration' => true,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
 
-            Log::error('Verify OTP error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Verify OTP error: ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
                 'message' => 'Something went wrong'
             ], 500);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
@@ -576,7 +649,9 @@ class AuthController extends Controller
      */
     public function completeCustomerRegistration(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
                 'temp_token' => 'required|string',
@@ -601,7 +676,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
@@ -610,22 +685,20 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $emailExists = User::where('email', $request->email)
-                ->where('is_registered', 1)
+            $this->assertHistoricalContactOwner('email', (string) $request->email, (int) $user->id);
+            $emailExists = $this->registrationContactQuery('email', (string) $request->email)
                 ->when($user->id, function ($query) use ($user) {
                     return $query->where('id', '!=', $user->id);
                 })
                 ->exists();
 
             if ($emailExists) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Email is already registered. Please use a different email.'
-                ], 422);
+                $this->duplicateRegistration('email', 'EMAIL_ALREADY_IN_USE', 'An account already exists with these details. Please sign in or contact support.', 422);
             }
 
-            if ($user->is_registered == 1) {
-                return $this->generateTokenForExistingUser($user);
+            if (!empty($user->distributor_id) || $user->account_type !== 'customer') {
+                $this->registrationAudit('[REGISTRATION][CUSTOMER_FLOW_BA_BLOCKED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id], 'warning');
+                return response()->json(['status' => false, 'message' => 'Please use the distributor account flow.'], 409);
             }
 
             // Verify temp token
@@ -634,6 +707,15 @@ class AuthController extends Controller
                     'status' => false,
                     'message' => 'Invalid verification token. Please verify OTP again.'
                 ], 422);
+            }
+
+            if ($user->is_registered == 1) {
+                return response()->json(['status' => false, 'message' => 'Account already registered. Please login.'], 422);
+            }
+
+            if ($user->email_verified_at && !empty($user->email) &&
+                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email)) {
+                $this->duplicateRegistration('email', 'CONTACT_OWNERSHIP_CONFLICT', 'Please use the verified email or contact support.');
             }
 
             // Complete registration
@@ -698,10 +780,10 @@ class AuthController extends Controller
                 try {
                     $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
                 } catch (\Throwable $e) {
-                    Log::error('Customer registration SMS failed', [
+                    self::runLogSafely(fn () => Log::error('Customer registration SMS failed', [
                         'user_id' => $user->id,
                         'error'   => $e->getMessage(),
-                    ]);
+                    ]));
                 }
             }
 
@@ -718,12 +800,16 @@ class AuthController extends Controller
                     'slug' => $role->slug
                 ] : null
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Customer registration error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Customer registration error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
@@ -978,16 +1064,12 @@ class AuthController extends Controller
         | Find User
         |--------------------------------------------------------------------------
         */
-            $user = User::where(function ($query) use ($request) {
-
-                if ($request->filled('phone')) {
-                    $query->orWhere('phone', $request->phone);
-                }
-
-                if ($request->filled('email')) {
-                    $query->orWhere('email', $request->email);
-                }
-            })->first();
+            $phoneUser = $request->filled('phone') ? $this->registrationUserBy('phone', (string) $request->phone, true) : null;
+            $emailUser = $request->filled('email') ? $this->registrationUserBy('email', (string) $request->email, true) : null;
+            if ($phoneUser && $emailUser && $phoneUser->id !== $emailUser->id) {
+                $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration contacts belong to different accounts. Please contact support.');
+            }
+            $user = $phoneUser ?? $emailUser;
 
             /*
         |--------------------------------------------------------------------------
@@ -1021,7 +1103,8 @@ class AuthController extends Controller
                     'status' => false,
                     'exists' => true,
                     'is_registered' => true,
-                    'message' => 'This email or phone is already registered with a Distributor account. Please login or use a different email.',
+                    'code' => 'ACCOUNT_ALREADY_REGISTERED',
+                    'message' => 'An account already exists with these details. Please use distributor login or contact support.',
                     'role' => $user->role
                 ], 422);
             }
@@ -1039,7 +1122,8 @@ class AuthController extends Controller
                     'status' => false,
                     'exists' => true,
                     'is_registered' => true,
-                    'message' => 'This email or phone is already registered with a Customer account. Please use a different email.',
+                    'code' => 'ACCOUNT_ALREADY_REGISTERED',
+                    'message' => 'An account already exists with these details. Please sign in to your customer account or contact support.',
                     'role' => $user->role
                 ], 422);
             }
@@ -1099,9 +1183,11 @@ class AuthController extends Controller
                     $currentStep
                 )
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
 
-            Log::error('Check user status error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Check user status error: ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
@@ -1237,9 +1323,9 @@ class AuthController extends Controller
 
             // Find user by email or phone
             if (filter_var($identifier, FILTER_VALIDATE_EMAIL)) {
-                $user = User::where('email', $identifier)->first();
+                $user = $this->registrationUserBy('email', (string) $identifier, true);
             } else {
-                $user = User::where('phone', $identifier)->first();
+                $user = $this->registrationUserBy('phone', (string) $identifier, true);
             }
 
             if (!$user) {
@@ -1333,11 +1419,13 @@ class AuthController extends Controller
                 'is_complete' => false,
                 'terms_conditions' => $termsConditions,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Get step data error: ' . $e->getMessage(), [
+            self::runLogSafely(fn () => Log::error('Get step data error: ' . $e->getMessage(), [
                 'step' => $step,
                 'identifier' => $identifier,
-            ]);
+            ]));
 
             return response()->json([
                 'status' => false,
@@ -1480,7 +1568,7 @@ class AuthController extends Controller
     //             }
 
     //             // Send SMS OTP
-    //             $this->deliverRegistrationSms($foundUser->phone, $otp);
+    //             $this->deliverRegistrationSms($this->registrationPhoneAliases((string) $foundUser->phone)[0], $otp);
 
     //             return response()->json([
     //                 'status' => true,
@@ -1656,14 +1744,586 @@ class AuthController extends Controller
     //     }
     // }
 
+    /** A dedicated, restricted HQ trace. No credentials, OTPs or KYC payloads. */
+    private function registrationAudit(string $event, array $context = [], string $level = 'info'): void
+    {
+        self::runLogSafely(function () use ($event, $context, $level): void {
+            $request = request();
+            $requestId = $request->attributes->get('registration_request_id') ?? (string) Str::uuid();
+            $request->attributes->set('registration_request_id', $requestId);
+            if (!$request->attributes->has('ignite_trace_user_id') && $request->filled('phone') && is_string($request->input('phone'))) {
+                $matches = User::where('phone', $request->input('phone'))->limit(2)->get(['id', 'distributor_id']);
+                if ($matches->count() === 1) {
+                    $request->attributes->set('ignite_trace_user_id', $matches->first()->id);
+                    $request->attributes->set('ignite_trace_ba_id', $matches->first()->distributor_id);
+                }
+            }
+            $logger = Log::build([
+                'driver' => 'daily',
+                'path' => storage_path('logs/ignite-registration/ignite-registration.log'),
+                'level' => 'info', 'days' => 14, 'permission' => 0600, 'locking' => true,
+            ]);
+            $logger->log($level, $event, array_merge([
+                'hk_time' => Carbon::now('Asia/Hong_Kong')->format('Y-m-d H:i:s.v'),
+                'timezone' => 'Asia/Hong_Kong', 'request_id' => $requestId,
+                'action' => $request->route()?->getActionMethod(),
+                'user_id' => $request->attributes->get('ignite_trace_user_id'),
+                'ba_id' => $request->attributes->get('ignite_trace_ba_id'),
+            ], $context));
+        });
+    }
+
+    private function redactIgniteRegistrationTrace(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            if (!is_string($value)) { return $value; }
+            // Defensive masking in error messages as well as named fields.
+            $value = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[REDACTED_EMAIL]', $value);
+            $value = preg_replace('/\bBearer\s+[^\s,;]+/i', 'Bearer [REDACTED]', $value);
+            $value = preg_replace('/(?<![A-Z0-9])(?:\+91[ -]?)?[6-9][0-9]{9}(?![A-Z0-9])/i', '[REDACTED_PHONE]', $value);
+            return $value;
+        }
+        $out = [];
+        foreach ($value as $key => $item) {
+            $sensitive = is_string($key) && preg_match('/password|token|secret|authorization|api.?key|otp|aadhaar|aadhar|(^|_)pan($|_)|bank|account_number|ifsc|email|phone|mobile|address|fullname|full_name|^name$|date_of_birth|(^|_)dob($|_)/i', $key);
+            $out[$key] = $sensitive ? '[REDACTED]' : $this->redactIgniteRegistrationTrace($item);
+        }
+        return $out;
+    }
+
+    /** SDK-level trace: parameters follow the supplied SDK's exact mapping, not local field names. */
+    private function traceRegistrationIgnite(string $method, ...$args): array
+    {
+        [$httpMethod, $path, $params] = match ($method) {
+            'validateSponsor' => ['GET', '/members/validateSponsor', ['ba_id' => $args[0]]],
+            'validatePlacement' => ['GET', '/members/validatePlacement', [
+                'sponsor_ba_id' => $args[0], 'placement_ba_id' => $args[1], 'side' => $args[2],
+            ]],
+            'memberDetails' => ['GET', '/members/getDetails', ['ba_id' => $args[0]]],
+            'binaryTree' => ['GET', '/members/getBinaryTree', ['ba_id' => $args[0], 'depth' => $args[1]]],
+            'unilevelTree' => ['GET', '/members/getUnilevelTree', ['ba_id' => $args[0], 'depth' => $args[1]]],
+            'registerMember' => ['POST', '/members/register', [
+                'partner_member_ref' => $args['partnerMemberRef'],
+                'sponsor_ba_id' => $args['sponsorBaId'],
+                'fullname' => $args['fullname'], 'side' => $args['side'],
+            ] + (is_int($args['placementParent']) ? ['placement_member_id' => $args['placementParent']] : ['placement_ba_id' => $args['placementParent']])],
+            default => throw new \LogicException('Unsupported registration Ignite trace method.'),
+        };
+        $base = rtrim((string) config('services.ignite.base_url'), '/');
+        $callId = (string) Str::uuid();
+        $startedAt = microtime(true);
+        $hkTime = Carbon::now('Asia/Hong_Kong')->format('Y-m-d H:i:s.v');
+        $safeParams = $this->redactIgniteRegistrationTrace($params);
+        $context = [
+            'call_id' => $callId, 'request_hk_time' => $hkTime,
+            'http_method' => $httpMethod, 'api_url' => $base . $path,
+            'parameter_provided_by_idk' => $safeParams,
+            'capture_type' => 'SDK arguments and decoded response; sensitive fields redacted',
+        ];
+        $this->registrationAudit('[IGNITE][REQUEST]', $context);
+        try {
+            $response = $this->ignite->{$method}(...$args);
+        } catch (\Throwable $e) {
+            $this->registrationAudit('[IGNITE][EXCEPTION]', $context + [
+                'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                'exception_type' => get_class($e), 'response_provided_by_hq' => null,
+                'outcome' => 'No decoded response available; remote write outcome may be unknown',
+            ], 'error');
+            throw $e;
+        }
+        // Do not invent HTTP status: the SDK exposes the decoded envelope, not HTTP metadata.
+        $this->registrationAudit('[IGNITE][RESPONSE]', $context + [
+            'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+            'response_provided_by_hq' => $this->redactIgniteRegistrationTrace($response),
+            'ignite_code' => $response['code'] ?? null,
+        ], (string) ($response['code'] ?? '') === '0' ? 'info' : 'warning');
+        return $response;
+    }
+
+    private function registrationIdentityHash(User $user): string
+    {
+        return hash_hmac('sha256', json_encode([
+            'user_id' => (int) $user->id,
+            'phone' => trim((string) $user->phone),
+            'email' => strtolower(trim((string) $user->email)),
+            'full_name' => mb_strtoupper(trim((string) $user->full_name), 'UTF-8'),
+        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), (string) config('app.key'));
+    }
+
+    /** Approvals must come from independently checked original identity, never the suspect current row. */
+    private function registrationBaOwnerApproved(User $user, string $baId): bool
+    {
+        if (empty($user->phone) || empty($user->email) || empty($user->full_name)) { return false; }
+        $base = $this->registrationBaBase($baId);
+        $hash = $this->registrationIdentityHash($user);
+        $approved = config('services.ignite.verified_existing_ba_identities', []);
+        $entry = is_array($approved) ? ($approved[$user->id] ?? null) : null;
+        if (is_array($entry) && $this->registrationBaBase((string) ($entry['ba_id'] ?? '')) === $base &&
+            hash_equals((string) ($entry['identity_hash'] ?? ''), $hash)) {
+            return true;
+        }
+        // Resume a BA that this controller actually received and saved during a new registration.
+        // Durable state survives cache eviction and restarts.
+        $state = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
+        return $state && (
+            ($state->approved_ba_id === $base && hash_equals((string) $state->approved_identity_hash, $hash)) ||
+            ($state->attempt_status === 'issued' && !empty($state->attempt_ref) &&
+                $state->issued_ba_id === $base && hash_equals((string) $state->attempt_identity_hash, $hash))
+        );
+    }
+
+    /** Fail closed: an unexpected BA must never be treated as a completed registration. */
+    private function rejectUnexpectedRegistrationBa(User $user, string $baId, string $reason): never
+    {
+        $context = [
+            'user_id' => $user->id,
+            'ba_id' => $baId,
+            'reason' => $reason,
+            'error_code' => 'EXISTING_BA_ID_CONFLICT',
+            'local_http_status' => 409,
+            'ignite_register_called' => request()->attributes->get('registration_register_attempted', false),
+        ];
+        $this->registrationAudit('[REGISTRATION][EXISTING_BA_OWNERSHIP_BLOCKED]', $context, 'error');
+        if (request()->attributes->get('registration_step7_active') === true) {
+            $this->registrationAudit('[STEP7][REGISTRATION_BLOCKED_EXISTING_BA]', $context, 'error');
+            self::runLogSafely(fn () => Log::channel('registration')->error(
+                '[STEP7][REGISTRATION_BLOCKED_EXISTING_BA]',
+                $context + ['request_id' => request()->attributes->get('registration_request_id')]
+            ));
+        }
+        request()->attributes->set('registration_conflict_code', 'EXISTING_BA_ID_CONFLICT');
+        $this->placementProblem('ba_id', 'Existing BA ownership could not be verified. Please contact support.', 409);
+    }
+
+    private function protectExistingRegistrationOwner(User $user): void
+    {
+        if (empty($user->distributor_id) || $user->is_registered) { return; }
+        if (!$this->registrationBaOwnerApproved($user, (string) $user->distributor_id)) {
+            $this->rejectUnexpectedRegistrationBa($user, (string) $user->distributor_id, 'No trusted identity approval or matching issued BA');
+        }
+    }
+
+    // Contact normalization and lookup: self-contained duplicate prevention.
+    private static function contactCompactPhone(string $value): string
+    {
+        return preg_replace('/[\s().-]+/u', '', trim($value)) ?? trim($value);
+    }
+
+    private static function contactPhoneAliases(string $value): array
+    {
+        $raw = trim($value);
+        $compact = self::contactCompactPhone($raw);
+        // India-local formats only. Keep explicitly foreign country codes distinct.
+        if (preg_match('/^(?:\+91|0091|91|0)?([0-9]{10})$/D', $compact, $m)) {
+            $n = $m[1];
+            return ['+91'.$n, $n, '91'.$n, '0'.$n, '0091'.$n];
+        }
+        if (preg_match('/^\+[0-9]{7,15}$/D', $compact)) {
+            return [$compact];
+        }
+        return [$raw];
+    }
+
+    private static function contactPhoneKey(string $value): string
+    {
+        return self::contactPhoneAliases($value)[0];
+    }
+
+    private static function contactEmailKey(string $value): string
+    {
+        return strtolower(trim($value));
+    }
+
+    // The existing trusted snapshot importer used this older algorithm. Do not
+    // invalidate already-approved historical identities by changing their HMAC.
+    private static function contactLegacyPhoneKey(string $value): string
+    {
+        $value = trim($value);
+        return preg_match('/^(?:\+91|91)?([6-9][0-9]{9})$/D', $value, $m)
+            ? '+91'.$m[1] : $value;
+    }
+
+    private static function contactLookupQuery(string $field, string $value): Builder
+    {
+        if ($field === 'phone') {
+            $aliases = self::contactPhoneAliases($value);
+            return User::query()->where(function (Builder $q) use ($aliases, $value) {
+                $q->whereIn(DB::raw('TRIM(phone)'), $aliases)
+                  ->orWhereIn(DB::raw("REGEXP_REPLACE(phone, '[[:space:]().-]', '')"), $aliases)
+                  ->orWhere('phone', trim($value));
+            });
+        }
+        if ($field === 'email') {
+            return User::query()->whereRaw("LOWER(REGEXP_REPLACE(email, '^[[:space:]]+|[[:space:]]+$', '')) = ?", [self::contactEmailKey($value)]);
+        }
+        if ($field === 'temp_token') {
+            return User::query()->whereRaw('BINARY temp_token = ?', [$value]);
+        }
+        throw new \InvalidArgumentException('Unsupported registration identifier.');
+    }
+
+    // All registration entry points use the same canonical contact keys.
+    private function registrationPhoneAliases(string $phone): array
+    {
+        return self::contactPhoneAliases($phone);
+    }
+
+    private function registrationContactLocks(Request $request): array
+    {
+        $keys = [];
+        if ($request->filled('phone') && is_string($request->phone)) { $keys[] = 'phone:' . $this->registrationPhoneAliases($request->phone)[0]; }
+        if ($request->filled('email') && is_string($request->email)) { $keys[] = 'email:' . strtolower(trim($request->email)); }
+        if ($request->filled('temp_token') && is_string($request->temp_token)) { $keys[] = 'token:' . $request->temp_token; }
+        sort($keys, SORT_STRING);
+        $locks = [];
+        foreach (array_unique($keys) as $key) {
+            $lock = Cache::lock('idk:registration:contact:' . hash('sha256', $key), 180);
+            if (!$lock->get()) {
+                foreach (array_reverse($locks) as $held) { $held->release(); }
+                $this->placementProblem('phone', 'Registration is busy. Please retry.', 503);
+            }
+            $locks[] = $lock;
+        }
+        return $locks;
+    }
+
+    private function registrationContactQuery(string $field, string $value)
+    {
+        return self::contactLookupQuery($field, $value);
+    }
+
+    private function duplicateRegistration(string $field, string $code, string $message, int $status = 409): never
+    {
+        request()->attributes->set('registration_conflict_code', $code);
+        $this->placementProblem($field, $message, $status);
+    }
+
+    /** A contact held by a trusted original BA snapshot cannot be claimed by a different account. */
+    private function assertHistoricalContactOwner(string $field, string $value, ?int $ownerId): void
+    {
+        if (!in_array($field, ['phone', 'email'], true) || trim($value) === '') { return; }
+        // This table is supplied by the existing BA ownership migration, not a new schema change.
+        if (!\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities')) { return; }
+        $key = (string) config('app.key');
+        $values = $field === 'phone'
+            ? array_unique(array_merge(self::contactPhoneAliases($value), [self::contactLegacyPhoneKey($value), trim($value)]))
+            : [self::contactEmailKey($value)];
+        $hashes = array_map(static fn ($v) => hash_hmac('sha256', $v, $key), $values);
+        $query = DB::table('ignite_registration_legacy_identities')->whereIn($field . '_hash', $hashes);
+        if ($ownerId !== null) { $query->where('user_id', '!=', $ownerId); }
+        if ($query->exists()) {
+            $this->duplicateRegistration($field, 'HISTORICAL_IDENTITY_CONFLICT', 'These details require existing account verification. Please contact support.');
+        }
+    }
+
+    private function historicalRegistrationIdentity(User $user): bool
+    {
+        if (empty($user->distributor_id) || empty($user->email) || empty($user->full_name)) { return false; }
+        $row = DB::table('ignite_registration_legacy_identities')->where('user_id', $user->id)->first();
+        if (!$row || $row->ba_id !== $this->registrationBaBase($user->distributor_id)) { return false; }
+        $hash = hash_hmac('sha256', strtolower(trim((string) $user->email)), (string) config('app.key'));
+        $name = hash_hmac('sha256', mb_strtoupper(trim((string) $user->full_name), 'UTF-8'), (string) config('app.key'));
+        if (!hash_equals($row->email_hash, $hash) || !hash_equals($row->name_hash, $name)) { return false; }
+        if ($row->phone_hash !== null) {
+            if (empty($user->phone)) { return false; }
+            $phone = hash_hmac('sha256', self::contactLegacyPhoneKey((string) $user->phone), (string) config('app.key'));
+            if (!hash_equals($row->phone_hash, $phone)) { return false; }
+        }
+        return true;
+    }
+
+    private function registrationProofKey(User $user, string $field): string
+    {
+        return 'idk:registration:proof:' . $user->id . ':' . $field . ':' . hash('sha256', (string) $user->temp_token);
+    }
+
+    private function rememberRegistrationProof(User $user, string $field): void
+    {
+        if (empty($user->temp_token)) { return; }
+        $value = $field === 'phone' ? $this->registrationPhoneAliases((string) $user->phone)[0] : strtolower(trim((string) $user->email));
+        Cache::put($this->registrationProofKey($user, $field), hash_hmac('sha256', $value, (string) config('app.key')), now()->addMinutes(30));
+    }
+
+    private function hasRegistrationProof(User $user, string $field): bool
+    {
+        if (empty($user->temp_token) || empty($user->{$field})) { return false; }
+        $value = $field === 'phone' ? $this->registrationPhoneAliases((string) $user->phone)[0] : strtolower(trim((string) $user->email));
+        return hash_equals(hash_hmac('sha256', $value, (string) config('app.key')), (string) Cache::get($this->registrationProofKey($user, $field), ''));
+    }
+
+    // Approve from verified historical mapping + fresh OTP proof of BOTH contacts, not live data alone.
+    private function approveHistoricalRegistration(User $user): void
+    {
+        if (empty($user->distributor_id) || $user->is_registered || !$user->phone_verified || !$user->email_verified_at ||
+            !$this->hasRegistrationProof($user, 'email') || !$this->hasRegistrationProof($user, 'phone') || !$this->historicalRegistrationIdentity($user)) { return; }
+        $this->assertUniqueRegistrationBa($user, (string) $user->distributor_id);
+        DB::transaction(function () use ($user) {
+            $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if ($locked->is_registered || !$locked->phone_verified || !$locked->email_verified_at ||
+                !$this->historicalRegistrationIdentity($locked) || !$this->hasRegistrationProof($locked, 'email') || !$this->hasRegistrationProof($locked, 'phone') ||
+                !hash_equals($this->registrationIdentityHash($user), $this->registrationIdentityHash($locked))) {
+                $this->placementProblem('ba_id', 'Registration changed. Please verify again.', 409);
+            }
+            $base = $this->registrationBaBase($locked->distributor_id);
+            DB::table('ignite_registration_states')->insertOrIgnore(['user_id' => $locked->id, 'created_at' => now(), 'updated_at' => now()]);
+            $state = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
+            if (!$state || in_array($state->attempt_status, ['pending','issued','legacy_review'], true) || ($state->approved_ba_id && $state->approved_ba_id !== $base)) {
+                $this->rejectUnexpectedRegistrationBa($locked, $base, 'Conflicting historical registration state');
+            }
+            DB::table('ignite_registration_states')->where('user_id', $locked->id)->update([
+                'approved_ba_id' => $base, 'approved_identity_hash' => $this->registrationIdentityHash($locked), 'updated_at' => now(),
+            ]);
+        });
+        $this->registrationAudit('[REGISTRATION][HISTORICAL_OWNER_APPROVED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id]);
+    }
+
+    private function registrationPhoneChallengeKey(string $phone): string
+    {
+        return 'idk:registration:phone-link:' . hash('sha256', $this->registrationPhoneAliases($phone)[0]);
+    }
+
+    /** For email-only BA users, do not write a phone to the account before the phone OTP succeeds. */
+    private function sendHistoricalPhoneChallenge(User $user, string $phone, bool $resend = false): JsonResponse
+    {
+        if ($user->is_registered || !empty($user->phone) || !$this->historicalRegistrationIdentity($user) ||
+            !$user->email_verified_at || !$this->hasRegistrationProof($user, 'email')) {
+            $this->placementProblem('phone', 'Verify your original BA email first.', 409);
+        }
+        $this->assertHistoricalContactOwner('phone', $phone, (int) $user->id);
+        if ($this->registrationContactQuery('phone', $phone)->exists()) {
+            $this->placementProblem('phone', 'Phone is already linked to an account. Contact support.', 409);
+        }
+        $key = $this->registrationPhoneChallengeKey($phone);
+        $prior = Cache::get($key);
+        if ($prior && (int) $prior['user_id'] !== (int) $user->id) {
+            $this->placementProblem('phone', 'Another verification is pending for this phone. Retry later.', 409);
+        }
+        if ($prior && !hash_equals($prior['token_hash'], hash('sha256', (string) $user->temp_token))) {
+            $this->placementProblem('phone', 'Verification session changed. Please verify your email again.', 409);
+        }
+        $otp = random_int(100000, 999999);
+        $minutes = max(1, min(10, (int) setting('otp_expiry_minutes', 5)));
+        Cache::put($key, ['user_id' => $user->id, 'token_hash' => hash('sha256', $user->temp_token),
+            'otp_hash' => hash_hmac('sha256', (string) $otp, (string) config('app.key')), 'attempts' => 0, 'expires_at' => now()->addMinutes($minutes)->timestamp], now()->addMinutes($minutes));
+        $this->deliverRegistrationSms($phone, $otp);
+        $this->registrationAudit('[REGISTRATION][HISTORICAL_PHONE_OTP_SENT]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id]);
+        if ($resend) { return response()->json(['status' => true, 'message' => 'OTP resent successfully', ...(app()->environment('testing') ? ['otp' => $otp] : [])]); }
+        return response()->json(['status' => true, 'message' => 'Phone OTP sent successfully', 'phone' => $phone,
+            ...(app()->environment('testing') ? ['otp' => $otp] : []), 'expires_in' => 10, 'temp_token' => $user->temp_token]);
+    }
+
+    private function verifyHistoricalPhoneChallenge(string $phone, string $otp): ?JsonResponse
+    {
+        $key = $this->registrationPhoneChallengeKey($phone);
+        $challenge = Cache::get($key);
+        if (!$challenge) { return null; }
+        if ($challenge['expires_at'] <= now()->timestamp || $challenge['attempts'] >= 5) {
+            Cache::forget($key);
+            $this->placementProblem('otp', 'OTP expired. Please request a new OTP.');
+        }
+        if (!hash_equals($challenge['otp_hash'], hash_hmac('sha256', $otp, (string) config('app.key')))) {
+            $challenge['attempts']++;
+            Cache::put($key, $challenge, max(1, $challenge['expires_at'] - now()->timestamp));
+            $this->placementProblem('otp', 'Invalid OTP.');
+        }
+        $user = DB::transaction(function () use ($challenge, $phone) {
+            $locked = User::whereKey($challenge['user_id'])->lockForUpdate()->firstOrFail();
+            if ($locked->is_registered || !empty($locked->phone) || !$this->historicalRegistrationIdentity($locked) ||
+                !$locked->email_verified_at || !$this->hasRegistrationProof($locked, 'email') ||
+                !hash_equals($challenge['token_hash'], hash('sha256', (string) $locked->temp_token)) ||
+                $this->registrationContactQuery('phone', $phone)->exists()) {
+                $this->placementProblem('phone', 'Registration contact changed. Verify again or contact support.', 409);
+            }
+            $this->assertHistoricalContactOwner('phone', $phone, (int) $locked->id);
+            $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
+            $locked->update(['phone' => $this->registrationPhoneAliases($phone)[0], 'phone_verified' => 1,
+                'phone_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null]);
+            $this->rememberRegistrationProof($locked, 'phone');
+            $this->approveHistoricalRegistration($locked);
+            if (!$this->registrationBaOwnerApproved($locked, (string) $locked->distributor_id)) {
+                $this->rejectUnexpectedRegistrationBa($locked, (string) $locked->distributor_id, 'Phone linking did not establish durable BA ownership');
+            }
+            return $locked;
+        });
+        Cache::forget($key);
+        $this->registrationAudit('[REGISTRATION][HISTORICAL_PHONE_LINKED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id]);
+        return response()->json(['status' => true, 'message' => 'Phone verified successfully.', 'phone_verified' => true,
+            'user' => $user, 'temp_token' => $user->temp_token]);
+    }
+
+    /** Exact, unambiguous lookup; never use a NULL identifier as a wildcard. */
+    private function registrationUserBy(string $field, string $value, bool $otpPhase = false): ?User
+    {
+        if (!in_array($field, ['phone', 'email', 'temp_token'], true) || trim($value) === '') {
+            return null;
+        }
+        $query = $this->registrationContactQuery($field, $value)->useWritePdo();
+        if ($field === 'temp_token') {
+            $query->where('is_registered', 0);
+        }
+        $matches = $query->limit(2)->get();
+        if ($matches->count() > 1) {
+            $this->registrationAudit('[REGISTRATION][AMBIGUOUS_IDENTIFIER_BLOCKED]', ['identifier_type' => $field, 'user_ids' => $matches->pluck('id')->all()], 'warning');
+            $this->duplicateRegistration($field, 'DUPLICATE_' . strtoupper($field), 'Multiple accounts match these details. Please contact support to verify account ownership.');
+        }
+        $user = $matches->first();
+        $this->assertHistoricalContactOwner($field, $value, $user ? (int) $user->id : null);
+        if ($user) {
+            request()->attributes->set('ignite_trace_user_id', $user->id);
+            request()->attributes->set('ignite_trace_ba_id', $user->distributor_id);
+            if (!$otpPhase || !$this->historicalRegistrationIdentity($user)) {
+                $this->protectExistingRegistrationOwner($user);
+            }
+        }
+        return $user;
+    }
+
+    /** Only the existing optional token or a verified, supplied other contact can resume a draft. */
+    private function registrationOtpDraft(Request $request, string $field, ?User $byToken): ?User
+    {
+        $other = $field === 'phone' ? 'email' : 'phone';
+        $value = (string) $request->input($field);
+        $exact = $this->registrationUserBy($field, $value, true);
+        $alternate = $request->filled($other)
+            ? $this->registrationUserBy($other, (string) $request->input($other), true) : null;
+        if ($exact && (($byToken && $byToken->id !== $exact->id) || ($alternate && $alternate->id !== $exact->id))) {
+            $this->duplicateRegistration($field, 'CONTACT_OWNERSHIP_CONFLICT', 'Registration details belong to different accounts. Please contact support.');
+        }
+        if ($exact) {
+            if ($request->filled($other) && !empty($exact->{$other}) &&
+                ($other === 'email'
+                    ? strcasecmp(trim((string) $exact->{$other}), trim((string) $request->input($other))) !== 0
+                    : $this->registrationPhoneAliases((string) $exact->{$other})[0] !== $this->registrationPhoneAliases((string) $request->input($other))[0])) {
+                $this->placementProblem($other, 'Registration contact does not match. Please contact support.', 409);
+            }
+            if (!in_array($exact->account_type, ['customer', 'distributor'], true)) {
+                $this->placementProblem($field, 'Invalid registration account.', 409);
+            }
+            if ($exact->is_registered) {
+                $this->duplicateRegistration($field, 'ACCOUNT_ALREADY_REGISTERED', 'An account already exists with these details. Please sign in or contact support.', 422);
+            }
+            return $exact;
+        }
+        if ($byToken && $alternate && $byToken->id !== $alternate->id) {
+            $this->duplicateRegistration($field, 'CONTACT_OWNERSHIP_CONFLICT', 'Registration details belong to different accounts. Please contact support.');
+        }
+        $draft = $byToken ?? $alternate;
+        if (!$draft) {
+            return null;
+        }
+        if (!empty($draft->distributor_id)) {
+            if ($field === 'phone' && empty($draft->phone) && $byToken && (int) $byToken->id === (int) $draft->id &&
+                $this->historicalRegistrationIdentity($draft) && $draft->email_verified_at && $this->hasRegistrationProof($draft, 'email')) {
+                return $draft; // Actual phone assignment deferred to successful OTP.
+            }
+            $this->registrationAudit('[REGISTRATION][BA_CONTACT_CHANGE_BLOCKED]', ['user_id' => $draft->id, 'ba_id' => $draft->distributor_id, 'identifier_type' => $field], 'warning');
+            $this->placementProblem($field, 'Existing BA contact changes require support verification.', 409);
+        }
+        // Do not overwrite a different stored phone/email. A token is not proof of contact ownership.
+        if (!in_array($draft->account_type, ['customer', 'distributor'], true) || $draft->is_registered || (!empty($draft->{$field}) && ($field === 'phone' ? $this->registrationPhoneAliases((string) $draft->{$field})[0] !== $this->registrationPhoneAliases($value)[0] : strcasecmp(trim((string) $draft->{$field}), trim($value)) !== 0))) {
+            $this->placementProblem($field, 'Registration contact does not match. Please contact support.', 409);
+        }
+        $otherVerified = $other === 'email' ? $draft->email_verified_at : $draft->phone_verified;
+        if (!$otherVerified || !$byToken || !$this->hasRegistrationProof($draft, $other)) {
+            $this->placementProblem($field, 'Please resume your verified registration or contact support.', 422);
+        }
+        return $draft;
+    }
+
+    private function registrationBaBase(string $baId): string
+    {
+        return preg_replace('/-001$/', '', strtoupper(trim($baId)));
+    }
+
+    private function assertUniqueRegistrationBa(User $user, string $baId): void
+    {
+        $base = $this->registrationBaBase($baId);
+        if ($base === '' || !preg_match('/^[A-Z0-9]+$/', $base)) {
+            $this->placementProblem('ba_id', 'Invalid main BA ID.');
+        }
+        if (User::whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$base, $base . '-001'])->where('id', '!=', $user->id)->exists() ||
+            DB::table('ignite_registration_legacy_identities')->where('ba_id', $base)->where('user_id', '!=', $user->id)->exists()) {
+            $this->placementProblem('ba_id', 'This BA ID is already linked to another account. Contact support.', 409);
+        }
+    }
+
+    /** Existing/migrated members must be verified by HQ/admin; never claim a BA just because it exists. */
+    private function verifiedExistingRegistrationBa(User $user, string $baId, string $sponsorId, callable $log): array
+    {
+        $base = $this->registrationBaBase($baId);
+        $this->assertUniqueRegistrationBa($user, $base);
+        if (!empty($user->distributor_id) && $this->registrationBaBase((string) $user->distributor_id) !== $base) {
+            $this->placementProblem('ba_id', 'The supplied BA ID does not match this registration. Contact support.', 409);
+        }
+        if (!$this->registrationBaOwnerApproved($user, $base)) {
+            $this->rejectUnexpectedRegistrationBa($user, $base, 'Existing BA verification failed ownership approval');
+        }
+        try {
+            $result = $this->traceRegistrationIgnite('memberDetails', $base);
+            if (in_array((int) ($result['code'] ?? -1), [3001, 2001], true)) {
+                $result = $this->traceRegistrationIgnite('memberDetails', $base . '-001');
+            }
+        } catch (\Throwable $e) {
+            $this->placementProblem('ba_id', 'Unable to verify BA ID with Ignite. Please retry.', 503);
+        }
+        $data = $result['data'] ?? [];
+        $code = (string) ($result['code'] ?? '');
+        if ($code !== (string) ResultCode::OK->value || empty($data['member_id']) ||
+            !empty($data['main_member_id']) || $this->registrationBaBase((string) ($data['ba_id'] ?? '')) !== $base) {
+            $this->placementProblem('ba_id', 'Existing BA ID could not be verified with Ignite.', in_array($code, ['3001','2001','0'], true) ? 409 : 503);
+        }
+        // Optional supplied sponsor is checked by numeric member ID, including outside-partner sponsors.
+        if (trim($sponsorId) !== '') {
+            try {
+                $sponsorBase = $this->registrationBaBase($sponsorId);
+                $sponsor = $this->traceRegistrationIgnite('validateSponsor', $sponsorBase);
+                if (in_array((int) ($sponsor['code'] ?? -1), [3001, 2001], true)) {
+                    $sponsor = $this->traceRegistrationIgnite('validateSponsor', $sponsorBase . '-001');
+                }
+            } catch (\Throwable $e) {
+                $this->placementProblem('sponsor_id', 'Unable to verify existing sponsor. Please retry.', 503);
+            }
+            if ((string) ($sponsor['code'] ?? '') !== '0' || empty($sponsor['data']['member_id']) ||
+                (int) $sponsor['data']['member_id'] !== (int) ($data['unilevel_parent_id'] ?? 0)) {
+                $this->placementProblem('sponsor_id', 'Selected sponsor does not match the existing Ignite member. Contact support.', 409);
+            }
+        }
+        $this->registrationAudit('[REGISTRATION][EXISTING_BA_OWNERSHIP_VERIFIED]', [
+            'user_id' => $user->id, 'ba_id' => $base, 'member_id' => $data['member_id'],
+            'unilevel_parent_id' => $data['unilevel_parent_id'] ?? null,
+            'binary_parent_id' => $data['binary_parent_id'] ?? null,
+            'binary_side' => $data['binary_side'] ?? null, 'ignite_register_called' => false,
+        ]);
+        return $data;
+    }
+
+    /** Never infer hidden BA IDs or replace an existing member's HQ genealogy. */
+    private function existingRegistrationFields(array $member, ?string $verifiedSponsor = null): array
+    {
+        $parent = trim((string) ($member['binary_parent_ba_id'] ?? ''));
+        $sponsor = trim((string) ($member['unilevel_parent_ba_id'] ?? ''));
+        $tc = $parent !== '' ? substr($this->placementExactBaId($parent), -3) : null;
+        // Legacy UI fields can represent only base TCs, not arbitrary extra-TC chains.
+        $representable = $parent !== '' && preg_match('/^[A-Z0-9]+(?:-00[123])?$/i', $parent);
+        return [
+            'distributor_id' => $member['ba_id'],
+            'sponsor_id' => $sponsor !== '' ? $this->placementMainBaId($sponsor) : $verifiedSponsor,
+            'preferred_placement_ba_id' => $representable ? $this->placementMainBaId($parent) : null,
+            'placement_tracking_centre' => $representable ? $tc : null,
+            'placement_leg' => match ((int) ($member['binary_side'] ?? 0)) { 1 => 'left', 2 => 'right', default => null },
+        ];
+    }
+
     public function sendVerificationOtp(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
 
             $validator = Validator::make($request->all(), [
                 'type' => 'required|in:phone,email',
-                'phone' => 'required_if:type,phone|min:10|max:15',
-                'email' => 'required_if:type,email|email',
+                'phone' => 'required_if:type,phone|nullable|string|min:10|max:15',
+                'email' => 'required_if:type,email|nullable|email',
                 'temp_token' => 'nullable|string',
             ]);
 
@@ -1678,9 +2338,10 @@ class AuthController extends Controller
             $userByToken = null;
 
             if ($request->filled('temp_token')) {
-                $userByToken = User::where('temp_token', $request->temp_token)
-                    ->where('is_registered', 0)
-                    ->first();
+                $userByToken = $this->registrationUserBy('temp_token', (string) $request->temp_token, true);
+                if (!$userByToken) {
+                    $this->placementProblem('temp_token', 'Invalid registration draft. Please restart verification.', 422);
+                }
             }
 
             // ========== STATIC OTP MAPPING ==========
@@ -1700,9 +2361,13 @@ class AuthController extends Controller
             if ($request->type === 'phone') {
 
                 // Check if phone exists and is registered as customer
-                $user = User::where('phone', $request->phone)
-                    ->where('account_type', 'customer')
-                    ->first();
+                $user = $this->registrationOtpDraft($request, 'phone', $userByToken);
+                if ($user && !empty($user->distributor_id) && empty($user->phone)) {
+                    return $this->sendHistoricalPhoneChallenge($user, $this->registrationPhoneAliases((string) $request->phone)[0]);
+                }
+                if (Cache::has($this->registrationPhoneChallengeKey((string) $request->phone))) {
+                    $this->placementProblem('phone', 'A phone verification is already pending. Please verify or retry later.', 409);
+                }
 
                 if ($user && $user->is_registered == 1) {
                     return response()->json([
@@ -1731,72 +2396,39 @@ class AuthController extends Controller
                     $otp = random_int(100000, 999999);
                 }
 
+                // Revoke stale phone proof; a fresh independent send must not expose a previously verified token.
+                if ($user) {
+                    Cache::forget($this->registrationProofKey($user, 'phone'));
+                    if (!$userByToken || $userByToken->id !== $user->id || !$this->hasRegistrationProof($user, 'email')) {
+                        $user->update(['temp_token' => Str::random(60)]);
+                    }
+                }
                 // Case 1: User exists with this phone
                 if ($user) {
 
                     $user->update([
+                        'phone' => $user->phone ?: $this->registrationPhoneAliases((string) $request->phone)[0],
                         'otp' => $otp,
                         'otp_expires_at' => now()->addMinutes(
                             (int) setting('otp_expiry_minutes', 5)
                         ),
                         'phone_verified' => 0,
+                        'phone_verified_at' => null,
                     ]);
 
                     $foundUser = $user;
                 }
 
-                // Case 2: User exists with temp_token
-                elseif ($userByToken) {
-
-                    $userByToken->update([
-                        'phone' => $request->phone,
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes(
-                            (int) setting('otp_expiry_minutes', 5)
-                        ),
-                        'phone_verified' => 0,
-                    ]);
-
-                    $foundUser = $userByToken;
-                }
-
-                // Case 3: Check existing unregistered user
                 else {
-
-                    $existingUser = User::where(function ($query) use ($request) {
-                        $query->where('email', $request->email)
-                            ->orWhere('phone', $request->phone);
-                    })->where('is_registered', 0)->first();
-
-                    if ($existingUser) {
-
-                        $existingUser->update([
-                            'phone' => $request->phone,
-                            'otp' => $otp,
-                            'otp_expires_at' => now()->addMinutes(
-                                (int) setting('otp_expiry_minutes', 5)
-                            ),
-                            'phone_verified' => 0,
-                        ]);
-
-                        $foundUser = $existingUser;
-                    }
-
-                    // Case 4: Create new user
-                    else {
-
-                        $foundUser = User::create([
-                            'phone' => $request->phone,
-                            'otp' => $otp,
-                            'otp_expires_at' => now()->addMinutes(
-                                (int) setting('otp_expiry_minutes', 5)
-                            ),
-                            'is_registered' => 0,
-                            'registration_step' => 0,
-                            'account_type' => 'customer',
-                            'temp_token' => Str::random(60),
-                        ]);
-                    }
+                    $foundUser = User::create([
+                        'phone' => $this->registrationPhoneAliases((string) $request->phone)[0],
+                        'otp' => $otp,
+                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'is_registered' => 0,
+                        'registration_step' => 0,
+                        'account_type' => 'customer',
+                        'temp_token' => Str::random(60),
+                    ]);
                 }
 
                 // Generate temporary token if not available
@@ -1809,6 +2441,12 @@ class AuthController extends Controller
                     $foundUser->refresh();
                 }
 
+                $this->registrationAudit('[REGISTRATION][OTP_DRAFT_SELECTED]', [
+                    'user_id' => $foundUser->id, 'ba_id' => $foundUser->distributor_id,
+                    'identifier_type' => 'phone', 'new_record' => $foundUser->wasRecentlyCreated,
+                ]);
+
+                Cache::put($this->registrationProofKey($foundUser, 'phone') . ':otp', hash_hmac('sha256', (string) $otp, (string) config('app.key')), now()->addMinutes((int) setting('otp_expiry_minutes', 5)));
                 // Send SMS OTP - Existing Airtel implementation
                 // Do not remove or modify
                 $this->deliverRegistrationSms($foundUser->phone, $otp);
@@ -1832,9 +2470,13 @@ class AuthController extends Controller
             */
 
             // Check if email exists and is registered as customer
-            $user = User::where('email', $request->email)
-                ->where('account_type', 'customer')
-                ->first();
+            $user = $this->registrationOtpDraft($request, 'email', $userByToken);
+            if ($user) {
+                Cache::forget($this->registrationProofKey($user, 'email'));
+                if (!$userByToken || $userByToken->id !== $user->id || !$this->hasRegistrationProof($user, 'phone')) {
+                    $user->update(['temp_token' => Str::random(60)]);
+                }
+            }
 
             if ($user && $user->is_registered == 1) {
                 return response()->json([
@@ -1867,6 +2509,8 @@ class AuthController extends Controller
             if ($user) {
 
                 $user->update([
+                    'email' => $user->email ?: strtolower(trim((string) $request->email)),
+                    'email_verified_at' => null,
                     'email_otp' => $emailOtp,
                     'email_otp_expires_at' => now()->addMinutes(
                         (int) setting('otp_expiry_minutes', 5)
@@ -1876,57 +2520,22 @@ class AuthController extends Controller
                 $foundUser = $user;
             }
 
-            // Case 2: User exists with temp_token
-            elseif ($userByToken) {
-
-                $userByToken->update([
-                    'email' => $request->email,
-                    'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes(
-                        (int) setting('otp_expiry_minutes', 5)
-                    ),
-                ]);
-
-                $foundUser = $userByToken;
-            }
-
-            // Case 3: Check existing unregistered user
             else {
-
-                $existingUser = User::where(function ($query) use ($request) {
-                    $query->where('email', $request->email)
-                        ->orWhere('phone', $request->phone);
-                })->where('is_registered', 0)->first();
-
-                if ($existingUser) {
-
-                    $existingUser->update([
-                        'email' => $request->email,
-                        'email_otp' => $emailOtp,
-                        'email_otp_expires_at' => now()->addMinutes(
-                            (int) setting('otp_expiry_minutes', 5)
-                        ),
-                    ]);
-
-                    $foundUser = $existingUser;
-                }
-
-                // Case 4: Create new user
-                else {
-
-                    $foundUser = User::create([
-                        'email' => $request->email,
-                        'email_otp' => $emailOtp,
-                        'email_otp_expires_at' => now()->addMinutes(
-                            (int) setting('otp_expiry_minutes', 5)
-                        ),
-                        'is_registered' => 0,
-                        'registration_step' => 0,
-                        'account_type' => 'customer',
-                        'temp_token' => Str::random(60),
-                    ]);
-                }
+                $foundUser = User::create([
+                    'email' => strtolower(trim((string) $request->email)),
+                    'email_otp' => $emailOtp,
+                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    'is_registered' => 0,
+                    'registration_step' => 0,
+                    'account_type' => 'customer',
+                    'temp_token' => Str::random(60),
+                ]);
             }
+
+            $this->registrationAudit('[REGISTRATION][OTP_DRAFT_SELECTED]', [
+                'user_id' => $foundUser->id, 'ba_id' => $foundUser->distributor_id,
+                'identifier_type' => 'email', 'new_record' => $foundUser->wasRecentlyCreated,
+            ]);
 
             // Generate temporary token if not available
             if (empty($foundUser->temp_token)) {
@@ -1944,17 +2553,18 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
 
+            Cache::put($this->registrationProofKey($foundUser, 'email') . ':otp', hash_hmac('sha256', (string) $emailOtp, (string) config('app.key')), now()->addMinutes((int) setting('otp_expiry_minutes', 5)));
             $mailFailed = false;
 
             try {
 
-                Log::info('Email OTP: Mailgun request started', [
+                self::runLogSafely(fn () => Log::info('Email OTP: Mailgun request started', [
                     'user_id'      => $foundUser->id,
                     'mailer'       => 'mailgun',
                     'from_address' => config('mail.from.address'),
                     'domain'       => config('services.mailgun.domain'),
                     'endpoint'     => config('services.mailgun.endpoint'),
-                ]);
+                ]));
 
                 // Mail::raw(
                 //     'Your IndieKonnect verification code is ' . $emailOtp,
@@ -1988,12 +2598,12 @@ class AuthController extends Controller
 
                 $mailFailed = true;
 
-                Log::error('Email OTP: Mailgun failed', [
+                self::runLogSafely(fn () => Log::error('Email OTP: Mailgun failed', [
                     'user_id'   => $foundUser->id,
                     'mailer'    => 'mailgun',
                     'exception' => get_class($mailEx),
                     'code'      => $mailEx->getCode(),
-                ]);
+                ]));
             }
 
             /*
@@ -2014,30 +2624,42 @@ class AuthController extends Controller
                 'expires_in' => 10,
                 'temp_token' => $foundUser->temp_token,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
 
-            Log::error('Send verification OTP error: ' . $e->getMessage(), [
+            self::runLogSafely(fn () => Log::error('Send verification OTP error: ' . $e->getMessage(), [
                 'type'      => $request->type,
-                'email'     => $request->email,
-                'phone'     => $request->phone,
-                'exception' => $e,
-            ]);
+                'exception_type' => get_class($e),
+            ]));
 
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
     public function resendOtp(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $request->validate([
                 'phone' => 'required|min:10|max:15'
             ]);
 
-            $user = User::where('phone', $request->phone)->first();
+            $pending = Cache::get($this->registrationPhoneChallengeKey((string) $request->phone));
+            if ($pending) {
+                $owner = User::find($pending['user_id']);
+                if (!$owner || !hash_equals($pending['token_hash'], hash('sha256', (string) $owner->temp_token))) {
+                    $this->placementProblem('phone', 'Verification session changed. Please verify your email again.', 409);
+                }
+                return $this->sendHistoricalPhoneChallenge($owner, $this->registrationPhoneAliases((string) $request->phone)[0], true);
+            }
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
@@ -2066,25 +2688,32 @@ class AuthController extends Controller
             }
             // ========================================
 
+            Cache::forget($this->registrationProofKey($user, 'phone'));
             $user->update([
+                'phone_verified' => 0, 'phone_verified_at' => null,
                 'otp' => $otp,
                 'otp_expires_at' => now()->addMinutes(10),
                 'temp_verification_token' => null,
                 'otp_verified_at' => null
             ]);
 
-            $this->deliverRegistrationSms($request->phone, $otp);
+            Cache::put($this->registrationProofKey($user, 'phone') . ':otp', hash_hmac('sha256', (string) $otp, (string) config('app.key')), now()->addMinutes(10));
+            $this->deliverRegistrationSms($this->registrationPhoneAliases((string) $request->phone)[0], $otp);
 
             return response()->json([
                 'status' => true,
                 'message' => 'OTP resent successfully',
                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
@@ -2093,7 +2722,9 @@ class AuthController extends Controller
      */
     public function verifyPhoneOtp(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
                 'otp' => 'required|digits:6',
@@ -2106,7 +2737,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $linked = $this->verifyHistoricalPhoneChallenge((string) $request->phone, (string) $request->otp);
+            if ($linked) { return $linked; }
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
@@ -2131,13 +2764,18 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            if (now()->gt($user->otp_expires_at)) {
+            if (!$user->otp_expires_at || now()->gt($user->otp_expires_at)) {
                 return response()->json([
                     'status' => false,
                     'message' => 'OTP has expired. Please request a new one.'
                 ], 422);
             }
 
+            if (!hash_equals(hash_hmac('sha256', (string) $request->otp, (string) config('app.key')),
+                (string) Cache::get($this->registrationProofKey($user, 'phone') . ':otp', ''))) {
+                $this->placementProblem('otp', 'Please request a fresh distributor verification OTP.');
+            }
+            Cache::forget($this->registrationProofKey($user, 'phone') . ':otp');
             // Mark phone as verified
             $user->update([
                 'phone_verified' => 1,
@@ -2146,6 +2784,8 @@ class AuthController extends Controller
                 'otp_expires_at' => null,
             ]);
 
+            $this->rememberRegistrationProof($user, 'phone');
+            $this->approveHistoricalRegistration($user);
             return response()->json([
                 'status' => true,
                 'message' => 'Phone verified successfully.',
@@ -2153,12 +2793,16 @@ class AuthController extends Controller
                 'user' => $user,
                 'temp_token' => $user->temp_token, // Return temp token
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Verify phone OTP error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Verify phone OTP error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
     // public function verifyPhoneOtp(Request $request)
@@ -2225,7 +2869,9 @@ class AuthController extends Controller
      */
     public function verifyEmailOtp(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'email' => 'required|email',
                 'otp' => 'required|digits:6',
@@ -2238,7 +2884,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('email', $request->email)->first();
+            $user = $this->registrationUserBy('email', (string) $request->email, true);
 
             if (!$user) {
                 return response()->json([
@@ -2263,13 +2909,18 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            if (now()->gt($user->email_otp_expires_at)) {
+            if (!$user->email_otp_expires_at || now()->gt($user->email_otp_expires_at)) {
                 return response()->json([
                     'status' => false,
                     'message' => 'OTP has expired. Please request a new one.'
                 ], 422);
             }
 
+            if (!hash_equals(hash_hmac('sha256', (string) $request->otp, (string) config('app.key')),
+                (string) Cache::get($this->registrationProofKey($user, 'email') . ':otp', ''))) {
+                $this->placementProblem('otp', 'Please request a fresh distributor verification OTP.');
+            }
+            Cache::forget($this->registrationProofKey($user, 'email') . ':otp');
             // Mark email as verified
             $user->update([
                 'email_verified_at' => now(),
@@ -2277,18 +2928,24 @@ class AuthController extends Controller
                 'email_otp_expires_at' => null,
             ]);
 
+            $this->rememberRegistrationProof($user, 'email');
+            $this->approveHistoricalRegistration($user);
             return response()->json([
                 'status' => true,
                 'message' => 'Email verified successfully.',
                 'email_verified' => true,
                 'temp_token' => $user->temp_token, // Return temp token
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Verify email OTP error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Verify email OTP error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
     // public function verifyEmailOtp(Request $request)
@@ -2479,16 +3136,12 @@ class AuthController extends Controller
     // }
     public function distributorStep1Personal(Request $request)
     {
+        $contactLocks = [];
         try {
+            $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
-                'email' => [
-                    'required',
-                    'email',
-                    Rule::unique('users', 'email')->where(function ($query) {
-                        return $query->where('is_registered', 1);
-                    })
-                ],
+                'email' => 'required|email',
                 'full_name' => 'required|string|max:255',
 
                 'account_type' => 'nullable',
@@ -2506,13 +3159,30 @@ class AuthController extends Controller
             }
 
             // Find user by phone
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
                 return response()->json([
                     'status' => false,
                     'message' => 'User not found. Please verify your phone first.'
                 ], 422);
+            }
+
+            if ($user->is_registered) {
+                return response()->json(['status' => false, 'message' => 'User is already registered.'], 422);
+            }
+            // Check if email is already used by another registered user
+            $this->assertHistoricalContactOwner('email', (string) $request->email, (int) $user->id);
+            $existingEmail = $this->registrationContactQuery('email', (string) $request->email)
+                ->where('id', '!=', $user->id)
+                ->first();
+
+            if ($existingEmail) {
+                $this->duplicateRegistration('email', 'EMAIL_ALREADY_IN_USE', 'An account already exists with these details. Please sign in or contact support.', 422);
+            }
+
+            if (strcasecmp(trim((string) $user->email), trim((string) $request->email)) !== 0) {
+                return response()->json(['status' => false, 'message' => 'Please use your verified email address.'], 422);
             }
 
             // Check if phone is verified
@@ -2531,17 +3201,33 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Check if email is already used by another registered user
-            $existingEmail = User::where('email', $request->email)
-                ->where('is_registered', 1)
-                ->where('id', '!=', $user->id)
-                ->first();
+            if (!empty($user->distributor_id) &&
+                (mb_strtoupper(trim((string) $user->full_name), 'UTF-8') !== mb_strtoupper(trim((string) $request->full_name), 'UTF-8') ||
+                (!empty($user->date_of_birth) && Carbon::parse($user->date_of_birth)->toDateString() !== Carbon::parse($request->date_of_birth)->toDateString()))) {
+                $this->registrationAudit('[REGISTRATION][BA_PERSONAL_CHANGE_BLOCKED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id], 'warning');
+                return response()->json(['status' => false, 'message' => 'Existing BA identity does not match. Please contact support.'], 409);
+            }
 
-            if ($existingEmail) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'This email is already registered with another account.'
-                ], 422);
+            $intent = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
+            if ($intent && in_array($intent->attempt_status, ['pending','issued','legacy_review'], true)) {
+                $this->placementProblem('phone', 'A registration attempt already exists. Continue Step 7 or contact support.', 409);
+            }
+            // Same name/DOB is only a review signal, never proof of duplicate ownership.
+            // Logging is best-effort and must not stop legitimate registration.
+            try {
+                $name = preg_replace('/\s+/u', ' ', trim((string) $request->full_name));
+                $candidateIds = User::query()->where('id', '!=', $user->id)
+                    ->where('date_of_birth', Carbon::parse($request->date_of_birth)->toDateString())
+                    ->whereRaw("LOWER(TRIM(REGEXP_REPLACE(full_name, '[[:space:]]+', ' '))) = LOWER(?)", [$name])
+                    ->limit(20)->pluck('id')->all();
+                if ($candidateIds) {
+                    $this->registrationAudit('[REGISTRATION][POSSIBLE_IDENTITY_DUPLICATE]', [
+                        'user_id' => $user->id, 'candidate_user_ids' => $candidateIds,
+                        'match_type' => 'name_and_date_of_birth',
+                    ], 'warning');
+                }
+            } catch (\Throwable $ignored) {
+                // Optional review signal must not affect the existing signup flow.
             }
 
             // Update user with personal information
@@ -2579,12 +3265,16 @@ class AuthController extends Controller
                 'phone_verified' => true,
                 'email_verified' => true,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Distributor step 1 error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Distributor step 1 error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
         }
     }
 
@@ -2654,7 +3344,7 @@ class AuthController extends Controller
                 'is_custom'   => false,
             ]);
         } catch (\Exception $e) {
-            Log::error('Check distributor error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Check distributor error: ' . $e->getMessage()));
             return response()->json([
                 'status'  => false,
                 'message' => 'Something went wrong. Please try again.'
@@ -2677,15 +3367,15 @@ class AuthController extends Controller
 
     /**
      * DISTRIBUTOR: Step 2 - Sponsor & Placement
-     */
+    */
 
     // public function distributorStep2Sponsor(Request $request)
     // {
     //     try {
     //         $validator = Validator::make($request->all(), [
-    //             'phone'         => 'required|min:10|max:15',
-    //             'ba_id'         => 'nullable|string|max:50',
-    //             'sponsor_id'    => 'required|string|max:50',
+    //             'phone' => 'required|min:10|max:15',
+    //             'ba_id' => 'nullable|string|max:50',
+    //             'sponsor_id' => 'required|string|max:50',
     //             'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
     //             'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
     //             'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
@@ -2694,7 +3384,7 @@ class AuthController extends Controller
     //         if ($validator->fails()) {
     //             return response()->json([
     //                 'status' => false,
-    //                 'errors' => $validator->errors()
+    //                 'errors' => $validator->errors(),
     //             ], 422);
     //         }
 
@@ -2702,47 +3392,81 @@ class AuthController extends Controller
 
     //         if (!$user) {
     //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.'
+    //                 'status' => false,
+    //                 'message' => 'User not found.',
     //             ], 422);
     //         }
 
     //         if (!$user->phone_verified || !$user->email_verified_at) {
     //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'Please complete step 1 first.'
+    //                 'status' => false,
+    //                 'message' => 'Please complete step 1 first.',
     //             ], 422);
     //         }
 
-    //         $sponsorId = trim($request->sponsor_id);
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Normalize Sponsor ID
+    //     |--------------------------------------------------------------------------
+    //     */
+
+    //         $sponsorId = $this->placementMainBaId(
+    //             $request->sponsor_id
+    //         );
+
+    //         $sponsorValidationId = preg_replace(
+    //             '/-001$/',
+    //             '',
+    //             $sponsorId
+    //         );
+
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Validate Sponsor
+    //     |--------------------------------------------------------------------------
+    //     */
 
     //         try {
-    //             $response = $this->ignite->validateSponsor($sponsorId);
+    //             $response = $this->ignite->validateSponsor($sponsorValidationId);
+    //             if (in_array($response['code'] ?? null, [3001, 2001], true)) {
+    //                 $response = $this->ignite->validateSponsor($sponsorId);
+    //             }
     //         } catch (\Exception $e) {
     //             Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
     //                 'user_id' => $user->id,
     //                 'sponsor' => $sponsorId,
-    //                 'error'   => $e->getMessage(),
+    //                 'validation_id' => $sponsorValidationId,
+    //                 'error' => $e->getMessage(),
     //             ]);
 
     //             return response()->json([
-    //                 'status'  => false,
+    //                 'status' => false,
     //                 'message' => 'Unable to validate sponsor right now. Please try again.',
     //             ], 503);
     //         }
 
-    //         if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    //         if (
+    //             (string) ($response['code'] ?? '') !==
+    //             (string) ResultCode::OK->value
+    //         ) {
     //             Log::warning('[Step2-Sponsor] validateSponsor rejected', [
     //                 'user_id' => $user->id,
     //                 'sponsor' => $sponsorId,
-    //                 'code'    => $response['code'] ?? null,
-    //                 'msg'     => $response['msg'] ?? null,
+    //                 'validation_id' => $sponsorValidationId,
+    //                 'code' => $response['code'] ?? null,
+    //                 'msg' => $response['msg']
+    //                     ?? $response['message']
+    //                     ?? null,
     //             ]);
 
     //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'Invalid sponsor ID: ' . ($response['msg'] ?? 'Not found'),
-    //                 'code'    => $response['code'] ?? null,
+    //                 'status' => false,
+    //                 'message' => 'Invalid sponsor ID: ' . (
+    //                     $response['msg']
+    //                     ?? $response['message']
+    //                     ?? 'Not found'
+    //                 ),
+    //                 'code' => $response['code'] ?? null,
     //             ], 422);
     //         }
 
@@ -2751,13 +3475,19 @@ class AuthController extends Controller
     //         $preferredId = null;
     //         $trackingCentre = null;
 
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Validate Placement for New Distributor
+    //     |--------------------------------------------------------------------------
+    //     */
+
     //         if (!$request->filled('ba_id')) {
 
     //             $preferredId = $this->placementMainBaId(
     //                 $request->preferred_placement_ba_id
     //             );
 
-    //             $trackingCentre = $request->placement_tracking_centre;
+    //             $trackingCentre = (string) $request->placement_tracking_centre;
 
     //             try {
     //                 $options = $this->getRegistrationPlacementOptions(
@@ -2765,12 +3495,16 @@ class AuthController extends Controller
     //                     $preferredId
     //                 );
 
-    //                 $selectedTc = collect($options['tracking_centres'])
-    //                     ->firstWhere('value', $trackingCentre);
+    //                 $selectedTc = collect(
+    //                     $options['tracking_centres'] ?? []
+    //                 )->firstWhere('value', $trackingCentre);
 
     //                 $selectedSide = collect(
     //                     $selectedTc['placement_sides'] ?? []
-    //                 )->firstWhere('value', $request->placement_leg);
+    //                 )->firstWhere(
+    //                     'value',
+    //                     $request->placement_leg
+    //                 );
 
     //                 if (!$selectedTc || !$selectedSide) {
     //                     return response()->json([
@@ -2778,17 +3512,18 @@ class AuthController extends Controller
     //                         'message' => 'Invalid placement selection.',
     //                     ], 422);
     //                 }
-
     //             } catch (\Illuminate\Validation\ValidationException $e) {
-    //                 return response()->json([
-    //                     'status' => false,
-    //                     'message' => $e->getMessage(),
-    //                     'errors' => $e->errors(),
-    //                 ], 422);
+    //                 return $this->placementErrorResponse($e);
     //             }
     //         }
 
-    //        $updateData = [
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Save Registration Step 2
+    //     |--------------------------------------------------------------------------
+    //     */
+
+    //         $updateData = [
     //             'sponsor_id' => $sponsorId,
     //             'preferred_placement_ba_id' => $preferredId,
     //             'placement_tracking_centre' => $trackingCentre,
@@ -2800,238 +3535,470 @@ class AuthController extends Controller
     //         ];
 
     //         if ($request->filled('ba_id')) {
-    //             $updateData['distributor_id'] = trim($request->ba_id);
+    //             $updateData['distributor_id'] = trim(
+    //                 $request->ba_id
+    //             );
     //         }
 
     //         $user->update($updateData);
 
+    //         /*
+    //     |--------------------------------------------------------------------------
+    //     | Final Response
+    //     |--------------------------------------------------------------------------
+    //     */
+
     //         return response()->json([
-    //             'status'    => true,
-    //             'message'   => 'Sponsor validated and saved.',
-    //             'step'      => 2,
+    //             'status' => true,
+    //             'message' => 'Sponsor validated and saved.',
+    //             'step' => 2,
     //             'next_step' => 3,
-    //             'sponsor'   => [
-    //                 'ba_id'      => $sponsorData['ba_id']      ?? $sponsorId,
-    //                 'member_id'  => $sponsorData['member_id']  ?? null,
-    //                 'full_name'  => $sponsorData['name']       ?? null,
+    //             'sponsor' => [
+    //                 'ba_id' => $sponsorData['ba_id'] ?? $sponsorId,
+    //                 'member_id' => $sponsorData['member_id'] ?? null,
+    //                 'full_name' => $sponsorData['name'] ?? null,
     //                 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
-    //                 'plan'       => $sponsorData['plan']       ?? null,
+    //                 'plan' => $sponsorData['plan'] ?? null,
     //             ],
     //             'user' => $user->fresh(),
     //         ]);
     //     } catch (\Exception $e) {
     //         Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
+
     //         return response()->json([
-    //             'status'  => false,
-    //             'message' => 'Something went wrong. Please try again.'
+    //             'status' => false,
+    //             'message' => 'Something went wrong. Please try again.',
     //         ], 500);
     //     }
     // }
 
+    // public function distributorStep2Sponsor(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|min:10|max:15',
+    //             'ba_id' => 'nullable|string|max:50',
+    //             'sponsor_id' => 'required|string|max:50',
+    //             'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
+    //             'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
+    //             'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors(),
+    //             ], 422);
+    //         }
+
+    //         $user = User::where('phone', $request->phone)->first();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'User not found.',
+    //             ], 422);
+    //         }
+
+    //         if (!$user->phone_verified || !$user->email_verified_at) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete step 1 first.',
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Normalize Sponsor ID
+    //         |--------------------------------------------------------------------------
+    //         */
+
+    //         $sponsorId = $this->placementMainBaId(
+    //             $request->sponsor_id
+    //         );
+
+    //         $sponsorValidationId = preg_replace(
+    //             '/-001$/',
+    //             '',
+    //             $sponsorId
+    //         );
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Validate Sponsor
+    //         |--------------------------------------------------------------------------
+    //         */
+
+    //         try {
+    //             $response = $this->ignite->validateSponsor(
+    //                 $sponsorValidationId
+    //             );
+
+    //             if (in_array($response['code'] ?? null, [3001, 2001], true)) {
+    //                 $response = $this->ignite->validateSponsor($sponsorId);
+    //             }
+
+    //         } catch (\Exception $e) {
+
+    //             Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
+    //                 'user_id' => $user->id,
+    //                 'sponsor' => $sponsorId,
+    //                 'validation_id' => $sponsorValidationId,
+    //                 'error' => $e->getMessage(),
+    //             ]);
+
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Unable to validate sponsor right now. Please try again.',
+    //             ], 503);
+    //         }
+
+    //         if (
+    //             (string) ($response['code'] ?? '') !==
+    //             (string) ResultCode::OK->value
+    //         ) {
+    //             Log::warning('[Step2-Sponsor] validateSponsor rejected', [
+    //                 'user_id' => $user->id,
+    //                 'sponsor' => $sponsorId,
+    //                 'validation_id' => $sponsorValidationId,
+    //                 'code' => $response['code'] ?? null,
+    //                 'msg' => $response['msg']
+    //                     ?? $response['message']
+    //                     ?? null,
+    //             ]);
+
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Invalid sponsor ID: ' . (
+    //                     $response['msg']
+    //                     ?? $response['message']
+    //                     ?? 'Not found'
+    //                 ),
+    //                 'code' => $response['code'] ?? null,
+    //             ], 422);
+    //         }
+
+    //         $sponsorData = $response['data'] ?? [];
+
+    //         $preferredId = null;
+    //         $trackingCentre = null;
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Validate Placement for New Distributor
+    //         |--------------------------------------------------------------------------
+    //         */
+
+    //         if (!$request->filled('ba_id')) {
+
+    //             $preferredId = $this->placementMainBaId(
+    //                 $request->preferred_placement_ba_id
+    //             );
+
+    //             $trackingCentre = (string) $request->placement_tracking_centre;
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | NEW: Ignite Validate Placement API
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             // Send BA IDs without -001 suffix
+    //             $placementValidationId = preg_replace(
+    //                 '/-001$/',
+    //                 '',
+    //                 $preferredId
+    //             );
+
+    //             // Left = 1, Right = 2
+    //             $side = $request->placement_leg === 'left' ? 1 : 2;
+
+    //             try {
+
+    //                 $startedAt = microtime(true);
+
+    //                 Log::info('[Step2-Sponsor] validatePlacement request', [
+    //                     'user_id' => $user->id,
+    //                     'endpoint' => '/members/validatePlacement',
+    //                     'sponsor_ba_id' => $sponsorValidationId,
+    //                     'placement_ba_id' => $placementValidationId,
+    //                     'side' => $side,
+    //                 ]);
+
+    //                 $placementResponse = $this->ignite->validatePlacement(
+    //                     $sponsorValidationId,
+    //                     $placementValidationId,
+    //                     $side
+    //                 );
+
+    //                 Log::info('[Step2-Sponsor] validatePlacement response', [
+    //                     'user_id' => $user->id,
+    //                     'sponsor_ba_id' => $sponsorValidationId,
+    //                     'placement_ba_id' => $placementValidationId,
+    //                     'side' => $side,
+    //                     'duration_ms' => round(
+    //                         (microtime(true) - $startedAt) * 1000,
+    //                         2
+    //                     ),
+    //                     'response' => $placementResponse,
+    //                 ]);
+
+    //             } catch (\Throwable $e) {
+
+    //                 Log::error('[Step2-Sponsor] validatePlacement failed', [
+    //                     'user_id' => $user->id,
+    //                     'sponsor_ba_id' => $sponsorValidationId,
+    //                     'placement_ba_id' => $placementValidationId,
+    //                     'side' => $side,
+    //                     'error' => $e->getMessage(),
+    //                 ]);
+
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => 'Unable to validate placement right now. Please try again.',
+    //                 ], 503);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Check Ignite Placement Response
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             if (
+    //                 (string) ($placementResponse['code'] ?? '') !==
+    //                 (string) ResultCode::OK->value
+    //             ) {
+
+    //                 $placementCode = $placementResponse['code'] ?? null;
+
+    //                 $serviceError = in_array(
+    //                     (string) $placementCode,
+    //                     ['1001', '1002', '1003'],
+    //                     true
+    //                 ) || $placementCode === null;
+
+    //                 Log::warning('[Step2-Sponsor] validatePlacement rejected', [
+    //                     'user_id' => $user->id,
+    //                     'sponsor_ba_id' => $sponsorValidationId,
+    //                     'placement_ba_id' => $placementValidationId,
+    //                     'side' => $side,
+    //                     'code' => $placementCode,
+    //                     'response' => $placementResponse,
+    //                 ]);
+
+    //                 return response()->json([
+    //                     'status' => false,
+    //                     'message' => $serviceError
+    //                         ? 'Placement validation service is unavailable.'
+    //                         : (
+    //                             $placementResponse['msg']
+    //                             ?: ($placementResponse['message']
+    //                                 ?? 'Invalid placement selection.')
+    //                         ),
+    //                     'code' => $placementCode,
+    //                 ], $serviceError ? 503 : 422);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | Existing Tracking Centre Validation
+    //             |--------------------------------------------------------------------------
+    //             */
+
+    //             try {
+
+    //                 $options = $this->getRegistrationPlacementOptions(
+    //                     $sponsorId,
+    //                     $preferredId
+    //                 );
+
+    //                 $selectedTc = collect(
+    //                     $options['tracking_centres'] ?? []
+    //                 )->firstWhere('value', $trackingCentre);
+
+    //                 $selectedSide = collect(
+    //                     $selectedTc['placement_sides'] ?? []
+    //                 )->firstWhere(
+    //                     'value',
+    //                     $request->placement_leg
+    //                 );
+
+    //                 if (!$selectedTc || !$selectedSide) {
+    //                     return response()->json([
+    //                         'status' => false,
+    //                         'message' => 'Invalid placement selection.',
+    //                     ], 422);
+    //                 }
+
+    //             } catch (\Illuminate\Validation\ValidationException $e) {
+
+    //                 return $this->placementErrorResponse($e);
+    //             }
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Save Registration Step 2
+    //         |--------------------------------------------------------------------------
+    //         */
+
+    //         $updateData = [
+    //             'sponsor_id' => $sponsorId,
+    //             'preferred_placement_ba_id' => $preferredId,
+    //             'placement_tracking_centre' => $trackingCentre,
+    //             'placement_leg' => $request->placement_leg,
+    //             'registration_step' => max(
+    //                 $user->registration_step ?? 0,
+    //                 2
+    //             ),
+    //         ];
+
+    //         if ($request->filled('ba_id')) {
+    //             $updateData['distributor_id'] = trim(
+    //                 $request->ba_id
+    //             );
+    //         }
+
+    //         $user->update($updateData);
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Final Response
+    //         |--------------------------------------------------------------------------
+    //         */
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' => 'Sponsor validated and saved.',
+    //             'step' => 2,
+    //             'next_step' => 3,
+    //             'sponsor' => [
+    //                 'ba_id' => $sponsorData['ba_id'] ?? $sponsorId,
+    //                 'member_id' => $sponsorData['member_id'] ?? null,
+    //                 'full_name' => $sponsorData['name'] ?? null,
+    //                 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
+    //                 'plan' => $sponsorData['plan'] ?? null,
+    //             ],
+    //             'user' => $user->fresh(),
+    //         ]);
+
+    //     } catch (\Exception $e) {
+
+    //         Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Something went wrong. Please try again.',
+    //         ], 500);
+    //     }
+    // }
 
     public function distributorStep2Sponsor(Request $request)
     {
+        $startedAt = microtime(true);
+        $requestId = $request->attributes->get('registration_request_id')
+            ?? (string) \Illuminate\Support\Str::uuid();
+        $request->attributes->set('registration_request_id', $requestId);
+
+        $user = null;
+
+        // Logging failures must not interrupt registration.
+        $registrationLog = static function (
+            string $level,
+            string $event,
+            array $context = []
+        ) use ($requestId, $startedAt, &$user): void {
+            try {
+                Log::channel('registration')->log($level, $event, array_merge([
+                    'request_id' => $requestId,
+                    'step' => 'STEP_2_SPONSOR',
+                    'user_id' => $user?->id,
+                    'step_duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                ], $context));
+            } catch (\Throwable $e) {
+                self::runLogSafely(fn () => error_log('[Step2-Sponsor] Logging failed: ' . get_class($e)));
+            }
+        };
+
+        $registrationLog('info', '[STEP2][STARTED]');
+
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
+                'phone' => 'required|string|min:10|max:15',
                 'ba_id' => 'nullable|string|max:50',
-                'sponsor_id' => 'required|string|max:50',
-                'preferred_placement_ba_id' => 'required_without:ba_id|nullable|string|max:50',
-                'placement_tracking_centre' => 'required_without:ba_id|nullable|in:001,002,003',
-                'placement_leg' => 'required_without:ba_id|nullable|in:left,right',
+                'sponsor_id' => 'nullable|string|max:50',
+                'preferred_placement_ba_id' => 'nullable|string|max:50',
+                'placement_tracking_centre' => 'nullable|in:001,002,003',
+                'placement_leg' => 'nullable|in:left,right',
             ]);
-
             if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
+                return response()->json(['status' => false, 'errors' => $validator->errors()], 422);
             }
-
-            $user = User::where('phone', $request->phone)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.',
-                ], 422);
+            $user = $this->registrationUserBy('phone', (string) $request->phone);
+            if (!$user || $user->is_registered || $user->account_type !== 'distributor' ||
+                (int) $user->registration_step < 1 || !$user->phone_verified || !$user->email_verified_at) {
+                $this->placementProblem('phone', 'Please complete step 1 first.');
             }
-
-            if (!$user->phone_verified || !$user->email_verified_at) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete step 1 first.',
-                ], 422);
+            $existingBa = $this->registrationBaBase((string) ($request->filled('ba_id') ? $request->ba_id : $user->distributor_id));
+            if ($request->filled('ba_id') && $existingBa === '') { $this->placementProblem('ba_id', 'Invalid BA ID.'); }
+            $state = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
+            if ($existingBa === '' && $state && $state->approved_ba_id) { $existingBa = $state->approved_ba_id; }
+            if ($state && in_array($state->attempt_status, ['pending', 'issued', 'legacy_review'], true)) {
+                $this->placementProblem('ba_id', 'A registration attempt is already pending. Retry Step 7 or contact support.', 409);
             }
-
-            /*
-        |--------------------------------------------------------------------------
-        | Normalize Sponsor ID
-        |--------------------------------------------------------------------------
-        */
-
-            $sponsorId = $this->placementMainBaId(
-                $request->sponsor_id
-            );
-
-            $sponsorValidationId = preg_replace(
-                '/-001$/',
-                '',
-                $sponsorId
-            );
-
-            /*
-        |--------------------------------------------------------------------------
-        | Validate Sponsor
-        |--------------------------------------------------------------------------
-        */
-
-            try {
-                $response = $this->ignite->validateSponsor(
-                    $sponsorValidationId
-                );
-            } catch (\Exception $e) {
-                Log::error('[Step2-Sponsor] Ignite validateSponsor threw', [
-                    'user_id' => $user->id,
-                    'sponsor' => $sponsorId,
-                    'validation_id' => $sponsorValidationId,
-                    'error' => $e->getMessage(),
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Unable to validate sponsor right now. Please try again.',
-                ], 503);
-            }
-
-            if (
-                (string) ($response['code'] ?? '') !==
-                (string) ResultCode::OK->value
-            ) {
-                Log::warning('[Step2-Sponsor] validateSponsor rejected', [
-                    'user_id' => $user->id,
-                    'sponsor' => $sponsorId,
-                    'validation_id' => $sponsorValidationId,
-                    'code' => $response['code'] ?? null,
-                    'msg' => $response['msg']
-                        ?? $response['message']
-                        ?? null,
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid sponsor ID: ' . (
-                        $response['msg']
-                        ?? $response['message']
-                        ?? 'Not found'
-                    ),
-                    'code' => $response['code'] ?? null,
-                ], 422);
-            }
-
-            $sponsorData = $response['data'] ?? [];
-
-            $preferredId = null;
-            $trackingCentre = null;
-
-            /*
-        |--------------------------------------------------------------------------
-        | Validate Placement for New Distributor
-        |--------------------------------------------------------------------------
-        */
-
-            if (!$request->filled('ba_id')) {
-
-                $preferredId = $this->placementMainBaId(
-                    $request->preferred_placement_ba_id
-                );
-
-                $trackingCentre = (string) $request->placement_tracking_centre;
-
-                try {
-                    $options = $this->getRegistrationPlacementOptions(
-                        $sponsorId,
-                        $preferredId
-                    );
-
-                    $selectedTc = collect(
-                        $options['tracking_centres'] ?? []
-                    )->firstWhere('value', $trackingCentre);
-
-                    $selectedSide = collect(
-                        $selectedTc['placement_sides'] ?? []
-                    )->firstWhere(
-                        'value',
-                        $request->placement_leg
-                    );
-
-                    if (!$selectedTc || !$selectedSide) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => 'Invalid placement selection.',
-                        ], 422);
-                    }
-                } catch (\Illuminate\Validation\ValidationException $e) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => $e->getMessage(),
-                        'errors' => $e->errors(),
-                    ], 422);
+            if ($existingBa !== '') {
+                $suppliedSponsor = $request->filled('sponsor_id') ? $this->placementMainBaId($request->sponsor_id) : null;
+                $member = $this->verifiedExistingRegistrationBa($user, $existingBa, '', $registrationLog);
+                $fields = $this->existingRegistrationFields($member);
+                if (!empty($user->distributor_id)) { $fields['distributor_id'] = $user->distributor_id; }
+                // Selected placement is intentionally not applied to an existing member.
+                $sponsorData = ['ba_id' => $fields['sponsor_id'], 'member_id' => $member['unilevel_parent_id'] ?? null];
+            } else {
+                foreach (['sponsor_id', 'preferred_placement_ba_id', 'placement_tracking_centre', 'placement_leg'] as $field) {
+                    if (!$request->filled($field)) { $this->placementProblem($field, 'Required for new distributor registration.'); }
                 }
+                $sponsorId = $this->placementMainBaId($request->sponsor_id);
+                $preferredId = $this->placementMainBaId($request->preferred_placement_ba_id);
+                $tc = (string) $request->placement_tracking_centre;
+                $leg = (string) $request->placement_leg;
+                $sponsorData = $this->placementLookup($sponsorId, fn ($method, $id) => $this->traceRegistrationIgnite($method, $id), true);
+                if (!$sponsorData) { $this->placementProblem('sponsor_id', 'Invalid sponsor ID.'); }
+                $options = $this->getRegistrationPlacementOptions($sponsorId, $preferredId);
+                $selected = collect($options['tracking_centres'] ?? [])->firstWhere('value', $tc);
+                $side = collect($selected['placement_sides'] ?? [])->firstWhere('value', $leg);
+                if (!$side || empty($side['placement_member_id'])) { $this->placementProblem('preferred_placement_ba_id', 'Invalid placement selection.'); }
+                // validate the selected TC as required by the current integration.
+                $this->validateIgnitePlacement($sponsorId, $preferredId, $leg, $tc);
+                $fields = ['sponsor_id' => $sponsorId, 'preferred_placement_ba_id' => $preferredId,
+                    'placement_tracking_centre' => $tc, 'placement_leg' => $leg];
             }
-
-            /*
-        |--------------------------------------------------------------------------
-        | Save Registration Step 2
-        |--------------------------------------------------------------------------
-        */
-
-            $updateData = [
-                'sponsor_id' => $sponsorId,
-                'preferred_placement_ba_id' => $preferredId,
-                'placement_tracking_centre' => $trackingCentre,
-                'placement_leg' => $request->placement_leg,
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    2
-                ),
-            ];
-
-            if ($request->filled('ba_id')) {
-                $updateData['distributor_id'] = trim(
-                    $request->ba_id
-                );
-            }
-
-            $user->update($updateData);
-
-            /*
-        |--------------------------------------------------------------------------
-        | Final Response
-        |--------------------------------------------------------------------------
-        */
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Sponsor validated and saved.',
-                'step' => 2,
-                'next_step' => 3,
-                'sponsor' => [
-                    'ba_id' => $sponsorData['ba_id'] ?? $sponsorId,
-                    'member_id' => $sponsorData['member_id'] ?? null,
-                    'full_name' => $sponsorData['name'] ?? null,
-                    'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
-                    'plan' => $sponsorData['plan'] ?? null,
-                ],
-                'user' => $user->fresh(),
-            ]);
-        } catch (\Exception $e) {
-            Log::error('[Step2-Sponsor] Error: ' . $e->getMessage());
-
-            return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong. Please try again.',
-            ], 500);
+            DB::transaction(function () use ($user, $fields, $existingBa) {
+                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if ($locked->is_registered || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
+                    $locked->distributor_id !== $user->distributor_id) {
+                    $this->placementProblem('phone', 'Registration changed. Please retry.', 409);
+                }
+                $current = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
+                if ($current && in_array($current->attempt_status, ['pending','issued','legacy_review'], true)) {
+                    $this->placementProblem('ba_id', 'A registration attempt already exists. Retry Step 7 or contact support.', 409);
+                }
+                if ($existingBa !== '') { $this->assertUniqueRegistrationBa($locked, $existingBa); }
+                $locked->update($fields + ['registration_step' => max((int) $locked->registration_step, 2)]);
+            });
+            $user->refresh();
+            $registrationLog('info', '[STEP2][SAVED]', ['ba_id' => $user->distributor_id, 'sponsor_ba_id' => $user->sponsor_id,
+                'preferred_placement_ba_id' => $user->preferred_placement_ba_id, 'tracking_centre' => $user->placement_tracking_centre,
+                'placement_leg' => $user->placement_leg, 'existing_ba_id_supplied' => $request->filled('ba_id'), 'http_status' => 200]);
+            return response()->json(['status' => true, 'message' => 'Sponsor validated and saved.', 'step' => 2, 'next_step' => 3,
+                'sponsor' => ['ba_id' => $sponsorData['ba_id'] ?? $user->sponsor_id, 'member_id' => $sponsorData['member_id'] ?? null,
+                    'full_name' => $sponsorData['name'] ?? null, 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
+                    'plan' => $sponsorData['plan'] ?? null], 'user' => $user]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            $registrationLog('error', '[STEP2][EXCEPTION]', ['exception_type' => get_class($e)]);
+            return response()->json(['status' => false, 'message' => 'Unable to complete sponsor step. Please retry.'], 503);
         }
     }
 
@@ -3801,88 +4768,175 @@ class AuthController extends Controller
     //     }
     // }
 
-    //    public function distributorStep3Aadhaar(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone'             => 'required|min:10|max:15',
-    //             'encrypted_aadhaar' => 'required|digits:12',
-    //             'aadhaar_consent'   => 'required|in:1',
-    //             'reference_id'      => 'nullable|string',
-    //             'otp'               => 'nullable|digits:6',
-    //         ]);
+    /** Normalize complete identifiers only; never treat a masked value as identity. */
+    private static function normalizeRegistrationKyc(string $type, mixed $value): ?string
+    {
+        if (!is_string($value) && !is_int($value)) { return null; }
+        $value = strtoupper(trim((string) $value));
+        if ($type === 'aadhaar') {
+            $value = preg_replace('/[\s-]+/u', '', $value);
+            return is_string($value) && preg_match('/^[0-9]{12}$/D', $value) ? $value : null;
+        }
+        return $type === 'pan' && preg_match('/^[A-Z]{5}[0-9]{4}[A-Z]$/D', $value) ? $value : null;
+    }
 
-    //         if ($validator->fails()) {
-    //             Log::warning('[Step3-Aadhaar] Validation failed', [
-    //                 'errors' => $validator->errors()->toArray(),
-    //                 'phone'  => $request->phone,
-    //             ]);
+    /** Existing Laravel encrypt() data, encryptString() data, or historical full plaintext. */
+    private static function readRegistrationKyc(string $type, mixed $stored): ?string
+    {
+        if ($stored === null || $stored === '') { return null; }
+        if (($plain = self::normalizeRegistrationKyc($type, $stored)) !== null) { return $plain; }
+        if (!is_string($stored)) { return null; }
+        // Avoid unserializing arbitrary PHP objects. Existing encrypt() stores a serialized string.
+        try {
+            $decoded = decrypt($stored, false);
+            if (($plain = self::normalizeRegistrationKyc($type, $decoded)) !== null) { return $plain; }
+            if (is_string($decoded) && preg_match('/^s:[0-9]+:"([^"]*)";$/sD', $decoded, $match)) {
+                return self::normalizeRegistrationKyc($type, $match[1]);
+            }
+            if (is_string($decoded) && preg_match('/^i:([0-9]+);$/D', $decoded, $match)) {
+                return self::normalizeRegistrationKyc($type, $match[1]);
+            }
+        } catch (\Throwable $e) { /* Never log ciphertext or decrypted identifiers. */ }
+        return null;
+    }
 
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors(),
-    //             ], 422);
-    //         }
+    /** Local v1 fingerprint. Never hash ciphertext or accept a hash from the request.
+     *  Keep the application key stable; imported hash algorithms remain unknown.
+     */
+    private static function registrationKycHash(string $type, string $value): string
+    {
+        $normalized = self::normalizeRegistrationKyc($type, $value);
+        $key = (string) config('app.key');
+        if ($normalized === null || trim($key) === '') {
+            throw new \RuntimeException('KYC fingerprint configuration or input is invalid.');
+        }
+        return hash_hmac('sha256', 'indiekonnect:kyc:v1:' . $type . ':' . $normalized, $key);
+    }
 
-    //         $user = User::where('phone', $request->phone)->first();
+    /** Preserve imported fingerprints. A locally generated fingerprint may be
+     *  replaced only when it is proven to match the previous readable value.
+     *  A legacy fingerprint with no comparable saved value requires review.
+     */
+    private function registrationKycHashForWrite(string $type, string $value, DistributorProfile $profile): string
+    {
+        $candidate = self::registrationKycHash($type, $value);
+        $existing = trim((string) $profile->getRawOriginal($type . '_hash'));
+        if ($existing === '') { return $candidate; }
+        if (!preg_match('/^[a-fA-F0-9]{64}$/D', $existing)) {
+            $this->placementProblem('encrypted_' . $type, 'Existing identity details require review. Please contact support.', 409);
+        }
+        $old = self::readRegistrationKyc($type, $profile->getRawOriginal('encrypted_' . $type));
+        if (hash_equals(strtolower($existing), $candidate) || hash_equals(strtolower($existing), hash('sha256', $value))) {
+            return $existing;
+        }
+        if ($old !== null && hash_equals($old, $value)) { return $existing; }
+        if ($old !== null && hash_equals(strtolower($existing), self::registrationKycHash($type, $old))) { return $candidate; }
+        $this->placementProblem('encrypted_' . $type, 'Existing identity details require review. Please contact support.', 409);
+    }
 
-    //         if (!$user) {
-    //             Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]);
+    /** MySQL/MariaDB session locks serialize signup KYC writes and final submission.
+     *  No reliance on transactional row locks on the existing MyISAM tables.
+     */
+    private function acquireRegistrationKycLock(string $scope, array &$locks): void
+    {
+        $key = 'idk:kyc:' . substr(hash_hmac('sha256', $scope, (string) config('app.key')), 0, 48);
+        if (in_array($key, $locks, true)) { return; }
+        try {
+            $row = DB::connection()->selectOne('SELECT GET_LOCK(?, 5) AS acquired', [$key], false);
+        } catch (\Throwable $e) {
+            $this->placementProblem('kyc', 'Identity checks are temporarily unavailable. Please try again later.', 503);
+        }
+        if ((int) ($row->acquired ?? 0) !== 1) {
+            $this->placementProblem('kyc', 'Identity checks are busy. Please try again shortly.', 503);
+        }
+        $locks[] = $key;
+    }
 
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.',
-    //             ], 422);
-    //         }
+    private function releaseRegistrationKycLocks(array $locks): void
+    {
+        foreach (array_reverse($locks) as $key) {
+            self::runLogSafely(fn () => DB::connection()->selectOne('SELECT RELEASE_LOCK(?) AS released', [$key], false));
+        }
+    }
 
-    //         if ($user->is_registered || $user->account_type !== 'distributor') {
-    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-    //         }
+    /** Do not create an additional identity or proceed on unreadable full KYC data. */
+    private function assertUniqueRegistrationKyc(string $type, string $value, int $ownerId): void
+    {
+        try {
+            $this->compareRegistrationKycOwners($type, $value, $ownerId);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('[REGISTRATION][KYC_CHECK_FAILED]', ['identity_type' => $type, 'exception_type' => get_class($e)]));
+            $this->placementProblem('encrypted_' . $type, 'Identity validation is temporarily unavailable. Please try again later.', 503);
+        }
+    }
 
+    private function compareRegistrationKycOwners(string $type, string $value, int $ownerId, bool $strictUnreadable = true): void
+    {
+        $field = 'encrypted_' . $type;
+        $legacyField = $type === 'aadhaar' ? 'complete_aadhar_card' : 'complete_pan_card';
+        $hashField = $type . '_hash';
+        $label = $type === 'aadhaar' ? 'Aadhaar' : 'PAN';
+        $duplicate = function () use ($field, $type, $label, $ownerId): never {
+            $this->registrationAudit('[REGISTRATION][DUPLICATE_KYC_BLOCKED]', ['user_id' => $ownerId, 'identity_type' => $type], 'warning');
+            $this->duplicateRegistration($field, 'DUPLICATE_' . strtoupper($type), "$label details conflict with an existing account. Please contact support to verify your identity.");
+        };
+        $unreadable = false;
+        // Search all accounts, regardless of role/status or verification flags. No writes to owners.
+        foreach (DB::table('users')->useWritePdo()->where('id', '<>', $ownerId)->whereNotNull($legacyField)->where($legacyField, '<>', '')->select('id', $legacyField)->lazyById(250) as $row) {
+            $plain = self::readRegistrationKyc($type, $row->{$legacyField});
+            if ($plain !== null && hash_equals($plain, $value)) { $duplicate(); }
+            // Known non-identity placeholders and masked values cannot prove ownership.
+            if ($plain === null && !in_array(trim((string) $row->{$legacyField}), ['', '-', 'NULL', 'N/A'], true)) { $unreadable = true; }
+        }
+        foreach (DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereNotNull($field)->where($field, '<>', '')->select('id', $field)->lazyById(250) as $row) {
+            $plain = self::readRegistrationKyc($type, $row->{$field});
+            if ($plain !== null && hash_equals($plain, $value)) { $duplicate(); }
+            if ($plain === null) { $unreadable = true; }
+        }
+        // A 64-character legacy hash does not identify its algorithm. Match a plain
+        // SHA-256 candidate where it agrees; non-matches are NOT proof of uniqueness.
+        // Never overwrite imported hashes or expose newly calculated hashes.
+        $candidate = hash('sha256', $value);
+        $localCandidate = self::registrationKycHash($type, $value);
+        $schema = DB::connection()->getSchemaBuilder();
+        if ($schema->hasColumn('distributor_profiles', $hashField) &&
+            DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereRaw('LOWER(TRIM(`' . $hashField . '`)) IN (?, ?)', [$candidate, $localCandidate])->exists()) {
+            $duplicate();
+        }
+        if ($schema->hasTable('legacy_import_customers_bas') && $schema->hasColumns('legacy_import_customers_bas', ['user_id', 'source_data'])) {
+            if (DB::table('legacy_import_customers_bas')->useWritePdo()->where(function ($q) use ($ownerId) { $q->whereNull('user_id')->orWhere('user_id', '<>', $ownerId); })
+                ->whereRaw('LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(source_data, ?)))) = ?', ['$.' . $hashField, $candidate])->exists()) {
+                $duplicate();
+            }
+        }
+        if ($unreadable && $strictUnreadable) {
+            $this->registrationAudit('[REGISTRATION][KYC_COMPARISON_UNAVAILABLE]', ['identity_type' => $type], 'warning');
+            $this->placementProblem($field, 'Identity validation is temporarily unavailable. Please contact support or try again later.', 503);
+        }
+    }
 
-    //         if ($user->registration_step < 2) {
-    //             return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
-    //         }
+    private function registrationKycValueOrFail(string $type, mixed $stored): string
+    {
+        $value = self::readRegistrationKyc($type, $stored);
+        if ($value === null) {
+            $this->placementProblem('encrypted_' . $type, 'Unable to validate the saved identity details. Please contact support.', 422);
+        }
+        return $value;
+    }
 
-    //         $aadhaarNumber = $request->encrypted_aadhaar;
-
-    //         DB::transaction(function () use ($user, $request, $aadhaarNumber) {
-    //             DistributorProfile::updateOrCreate(
-    //                 ['user_id' => $user->id],
-    //                 [
-    //                     'encrypted_aadhaar' => encrypt($aadhaarNumber),
-    //                     'aadhaar_consent' => $request->aadhaar_consent,
-    //                     'aadhaar_verified' => 0,
-    //                     'aadhaar_verified_at' => null,
-    //                     'kyc_status' => 'pending',
-    //                 ]
-    //             );
-    //             $user->update([
-    //                 'registration_step' => max($user->registration_step ?? 0, 3),
-    //                 'aadhaar_last4' => substr($aadhaarNumber, -4),
-    //             ]);
-    //         });
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => 'Aadhaar details saved successfully.',
-    //             'step' => 3,
-    //             'next_step' => 4,
-    //             'aadhaar_verified' => false,
-    //             'aadhaar_submitted' => true,
-    //             'otp_required' => false,
-    //             'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]);
-    //         return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
-    //     }
-    // }
+    /** Existing OTP flow remains unchanged; do not accept KYC for unverified drafts. */
+    private function requireRegistrationKycContacts(User $user): void
+    {
+        if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
+            $this->placementProblem('phone', 'Please verify your email and mobile number before submitting identity details.', 422);
+        }
+    }
 
     public function distributorStep3Aadhaar(Request $request)
     {
-        $documentPath = null;
-
+        $kycLocks = [];
         try {
             $validator = Validator::make($request->all(), [
                 'phone'             => 'required|min:10|max:15',
@@ -3890,14 +4944,13 @@ class AuthController extends Controller
                 'aadhaar_consent'   => 'required|in:1',
                 'reference_id'      => 'nullable|string',
                 'otp'               => 'nullable|digits:6',
-                'adhar_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
             ]);
 
             if ($validator->fails()) {
-                Log::warning('[Step3-Aadhaar] Validation failed', [
+                self::runLogSafely(fn () => Log::warning('[Step3-Aadhaar] Validation failed', [
                     'errors' => $validator->errors()->toArray(),
                     'phone'  => $request->phone,
-                ]);
+                ]));
 
                 return response()->json([
                     'status' => false,
@@ -3905,111 +4958,73 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
+                self::runLogSafely(fn () => Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]));
+
                 return response()->json([
                     'status'  => false,
                     'message' => 'User not found.',
                 ], 422);
             }
 
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+            $user->refresh();
+            $this->protectExistingRegistrationOwner($user);
             if ($user->is_registered || $user->account_type !== 'distributor') {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Invalid registration request.',
-                ], 422);
+                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
+
 
             if ($user->registration_step < 2) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Invalid registration step.',
-                ], 422);
+                return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
             }
 
-            $aadhaarNumber = $request->encrypted_aadhaar;
-
-            /*
-        |--------------------------------------------------------------------------
-        | Upload Aadhaar Document
-        |--------------------------------------------------------------------------
-        */
-
-            if ($request->hasFile('adhar_doc')) {
-                $documentPath = $request->file('adhar_doc')
-                    ->store('aadhaar_documents', 'local');
-
-                if (!$documentPath) {
-                    throw new \RuntimeException('Document upload failed.');
-                }
+            $this->requireRegistrationKycContacts($user);
+            $aadhaarNumber = self::normalizeRegistrationKyc('aadhaar', $request->encrypted_aadhaar);
+            if ($aadhaarNumber === null) {
+                $this->placementProblem('encrypted_aadhaar', 'Please enter a valid 12-digit Aadhaar number.', 422);
             }
+            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaarNumber, $kycLocks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaarNumber, (int) $user->id);
 
-            /*
-        |--------------------------------------------------------------------------
-        | Save Aadhaar Details Without Third-Party Verification
-        |--------------------------------------------------------------------------
-        */
-
-            DB::transaction(function () use (
-                $user,
-                $request,
-                $aadhaarNumber,
-                $documentPath
-            ) {
-                DistributorProfile::updateOrCreate(
-                    ['user_id' => $user->id],
-                    [
-                        'encrypted_aadhaar'   => encrypt($aadhaarNumber),
-                        'aadhaar_consent'     => $request->aadhaar_consent,
-                        'aadhaar_verified'    => 0,
-                        'aadhaar_verified_at' => null,
-                        'kyc_status'          => 'pending',
-                    ]
-                );
-
-                $userData = [
-                    'registration_step' => max(
-                        $user->registration_step ?? 0,
-                        3
-                    ),
+            DB::transaction(function () use ($user, $request, $aadhaarNumber) {
+                $profile = DistributorProfile::query()->useWritePdo()->firstOrNew(['user_id' => $user->id]);
+                $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaarNumber, $profile);
+                $profile->fill([
+                    'encrypted_aadhaar' => encrypt($aadhaarNumber),
+                    'aadhaar_consent' => $request->aadhaar_consent,
+                    'aadhaar_verified' => 0,
+                    'aadhaar_verified_at' => null,
+                    'kyc_status' => 'pending',
+                ]);
+                // Set server-generated value explicitly; not a client-fillable field.
+                $profile->forceFill(['aadhaar_hash' => $aadhaarHash]);
+                if (!$profile->save()) { throw new \RuntimeException('Unable to persist Aadhaar identity.'); }
+                $user->update([
+                    'registration_step' => max($user->registration_step ?? 0, 3),
                     'aadhaar_last4' => substr($aadhaarNumber, -4),
-                ];
-
-                // Update document only when a new file is uploaded
-                if ($documentPath !== null) {
-                    $userData['adhar_doc'] = $documentPath;
-                }
-
-                $user->update($userData);
+                ]);
             });
 
             return response()->json([
-                'status'             => true,
-                'message'            => 'Aadhaar details saved successfully.',
-                'step'               => 3,
-                'next_step'          => 4,
-                'aadhaar_verified'   => false,
-                'aadhaar_submitted'  => true,
-                'otp_required'       => false,
-                'aadhaar_last4'      => '****' . substr($aadhaarNumber, -4),
-                'adhar_doc_uploaded' => !empty($user->adhar_doc),
+                'status' => true,
+                'message' => 'Aadhaar details saved successfully.',
+                'step' => 3,
+                'next_step' => 4,
+                'aadhaar_verified' => false,
+                'aadhaar_submitted' => true,
+                'otp_required' => false,
+                'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-
-            // Remove uploaded file if database operation fails
-            if ($documentPath) {
-                Storage::disk('local')->delete($documentPath);
-            }
-
-            Log::error('[Step3-Aadhaar] Save failed', [
-                'exception_type' => get_class($e),
-            ]);
-
-            return response()->json([
-                'status'  => false,
-                'message' => 'Unable to save Aadhaar details.',
-            ], 500);
+            self::runLogSafely(fn () => Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]));
+            return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
         }
     }
 
@@ -4191,136 +5206,22 @@ class AuthController extends Controller
     //     }
     // }
 
-    // public function distributorStep4Pan(Request $request)
-    // {
-    //     try {
-    //         $validator = Validator::make($request->all(), [
-    //             'phone'           => 'required|min:10|max:15',
-    //             'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
-    //             'name_as_per_pan' => 'required|string|max:255',
-    //             'date_of_birth'   => 'required|date_format:d/m/Y',
-    //         ]);
-
-    //         if ($validator->fails()) {
-    //             Log::warning('[Step4-PAN] Validation failed', [
-    //                 'errors' => $validator->errors()->toArray(),
-    //                 'phone'  => $request->phone,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status' => false,
-    //                 'errors' => $validator->errors(),
-    //             ], 422);
-    //         }
-
-    //         $user = User::where('phone', $request->phone)->first();
-
-    //         if (!$user) {
-    //             Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'User not found.',
-    //             ], 422);
-    //         }
-
-    //         if ($user->is_registered || $user->account_type !== 'distributor') {
-    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-    //         }
-
-
-    //         $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
-
-    //         if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
-    //             Log::warning('[Step4-PAN] Aadhaar not verified', [
-    //                 'user_id'          => $user->id,
-    //                 'profile_exists'   => (bool) $distributorProfile,
-    //                 'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
-    //             ]);
-
-    //             return response()->json([
-    //                 'status'  => false,
-    //                 'message' => 'Please submit Aadhaar details first.',
-    //             ], 422);
-    //         }
-
-    //         $pan = strtoupper($request->encrypted_pan);
-
-    //         $distributorProfile->update([
-    //             'encrypted_pan'   => encrypt($pan),
-    //             'pan_verified'    => 0,
-    //             'pan_verified_at' => null,
-    //             'kyc_status'      => 'pending',
-    //         ]);
-
-    //         $user->update([
-    //             'registration_step' => max($user->registration_step ?? 0, 4),
-    //             'pan_last4'         => substr($pan, -4),
-    //         ]);
-
-    //         $distributorProfile->refresh();
-    //         $user->refresh();
-
-    //         Log::info('[Step4-PAN] Saved to DB', [
-    //             'user_id' => $user->id,
-    //             'distributor_profile' => [
-    //                 'pan_verified'    => $distributorProfile->pan_verified,
-    //                 'pan_verified_at' => $distributorProfile->pan_verified_at,
-    //                 'kyc_status'      => $distributorProfile->kyc_status,
-    //             ],
-    //             'user' => [
-    //                 'registration_step' => $user->registration_step,
-    //                 'pan_last4'         => $user->pan_last4,
-    //             ],
-    //         ]);
-
-    //         return response()->json([
-    //             'status'       => true,
-    //             'message'      => 'PAN details saved successfully.',
-    //             'step'         => 4,
-    //             'next_step'    => 5,
-    //             'pan_verified' => false,
-    //             'pan_submitted' => true,
-    //             'pan_last4'    => '****' . substr($pan, -4),
-    //             'pan_name'     => $request->name_as_per_pan,
-    //         ]);
-    //     } catch (\Exception $e) {
-    //         Log::error('[Step4-PAN] Exception', [
-    //             'message' => $e->getMessage(),
-    //             'line'    => $e->getLine(),
-    //             'file'    => $e->getFile(),
-    //             'trace'   => $e->getTraceAsString(),
-    //         ]);
-
-    //         return response()->json([
-    //             'status'  => false,
-    //             'message' => $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
-
     public function distributorStep4Pan(Request $request)
     {
-        $documentPath = null;
-
+        $kycLocks = [];
         try {
             $validator = Validator::make($request->all(), [
                 'phone'           => 'required|min:10|max:15',
-                'encrypted_pan'   => [
-                    'required',
-                    'string',
-                    'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'
-                ],
+                'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
                 'name_as_per_pan' => 'required|string|max:255',
                 'date_of_birth'   => 'required|date_format:d/m/Y',
-                'pan_doc'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
             ]);
 
             if ($validator->fails()) {
-                Log::warning('[Step4-PAN] Validation failed', [
+                self::runLogSafely(fn () => Log::warning('[Step4-PAN] Validation failed', [
                     'errors' => $validator->errors()->toArray(),
                     'phone'  => $request->phone,
-                ]);
+                ]));
 
                 return response()->json([
                     'status' => false,
@@ -4328,12 +5229,10 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
-                Log::warning('[Step4-PAN] User not found', [
-                    'phone' => $request->phone
-                ]);
+                self::runLogSafely(fn () => Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]));
 
                 return response()->json([
                     'status'  => false,
@@ -4341,26 +5240,22 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+            $user->refresh();
+            $this->protectExistingRegistrationOwner($user);
             if ($user->is_registered || $user->account_type !== 'distributor') {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Invalid registration request.',
-                ], 422);
+                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
 
-            $distributorProfile = DistributorProfile::where(
-                'user_id',
-                $user->id
-            )->first();
 
-            if (
-                !$distributorProfile ||
-                empty($distributorProfile->encrypted_aadhaar)
-            ) {
-                Log::warning('[Step4-PAN] Aadhaar details not submitted', [
-                    'user_id'        => $user->id,
-                    'profile_exists' => (bool) $distributorProfile,
-                ]);
+            $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
+
+            if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
+                self::runLogSafely(fn () => Log::warning('[Step4-PAN] Aadhaar not verified', [
+                    'user_id'          => $user->id,
+                    'profile_exists'   => (bool) $distributorProfile,
+                    'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
+                ]));
 
                 return response()->json([
                     'status'  => false,
@@ -4368,98 +5263,67 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $pan = strtoupper($request->encrypted_pan);
-
-            /*
-        |--------------------------------------------------------------------------
-        | Upload PAN Document
-        |--------------------------------------------------------------------------
-        */
-
-            if ($request->hasFile('pan_doc')) {
-
-                $documentPath = $request->file('pan_doc')
-                    ->store('pan_documents', 'local');
-
-                if (!$documentPath) {
-                    throw new \RuntimeException(
-                        'PAN document upload failed.'
-                    );
-                }
+            $this->requireRegistrationKycContacts($user);
+            $aadhaar = $this->registrationKycValueOrFail('aadhaar', $distributorProfile->encrypted_aadhaar);
+            $pan = self::normalizeRegistrationKyc('pan', $request->encrypted_pan);
+            if ($pan === null) {
+                $this->placementProblem('encrypted_pan', 'Please enter a valid PAN number.', 422);
             }
+            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaar, $kycLocks);
+            $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
+            $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
 
-            /*
-        |--------------------------------------------------------------------------
-        | Save PAN Details Without Third-Party Verification
-        |--------------------------------------------------------------------------
-        */
+            $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaar, $distributorProfile);
+            $panHash = $this->registrationKycHashForWrite('pan', $pan, $distributorProfile);
+            $distributorProfile->fill([
+                'encrypted_pan'   => encrypt($pan),
+                'pan_verified'    => 0,
+                'pan_verified_at' => null,
+                'kyc_status'      => 'pending',
+            ]);
+            $distributorProfile->forceFill(['aadhaar_hash' => $aadhaarHash, 'pan_hash' => $panHash]);
+            if (!$distributorProfile->save()) { throw new \RuntimeException('Unable to persist PAN identity.'); }
 
-            DB::transaction(function () use (
-                $user,
-                $distributorProfile,
-                $pan,
-                $documentPath
-            ) {
-                $distributorProfile->update([
-                    'encrypted_pan'   => encrypt($pan),
-                    'pan_verified'    => 0,
-                    'pan_verified_at' => null,
-                    'kyc_status'      => 'pending',
-                ]);
-
-                $userData = [
-                    'registration_step' => max(
-                        $user->registration_step ?? 0,
-                        4
-                    ),
-                    'pan_last4' => substr($pan, -4),
-                ];
-
-                // Update document only if a new file is uploaded
-                if ($documentPath !== null) {
-                    $userData['pan_doc'] = $documentPath;
-                }
-
-                $user->update($userData);
-            });
-        } catch (\Exception $e) {
-
-            // Delete newly uploaded document if saving fails
-            if ($documentPath) {
-                Storage::disk('local')->delete($documentPath);
-            }
-
-            Log::error('[Step4-PAN] Exception', [
-                'exception_type' => get_class($e),
-                'line'           => $e->getLine(),
-                'file'           => $e->getFile(),
+            $user->update([
+                'registration_step' => max($user->registration_step ?? 0, 4),
+                'pan_last4'         => substr($pan, -4),
             ]);
 
+            $distributorProfile->refresh();
+            $user->refresh();
+
+            self::runLogSafely(fn () => Log::info('[Step4-PAN] Saved to DB', [
+                'user_id' => $user->id,
+                'distributor_profile' => [
+                    'pan_verified'    => $distributorProfile->pan_verified,
+                    'pan_verified_at' => $distributorProfile->pan_verified_at,
+                    'kyc_status'      => $distributorProfile->kyc_status,
+                ],
+                'user' => [
+                    'registration_step' => $user->registration_step,
+                    'pan_last4'         => $user->pan_last4,
+                ],
+            ]));
+
             return response()->json([
-                'status'  => false,
-                'message' => 'Unable to save PAN details.',
-            ], 500);
+                'status'       => true,
+                'message'      => 'PAN details saved successfully.',
+                'step'         => 4,
+                'next_step'    => 5,
+                'pan_verified' => false,
+                'pan_submitted' => true,
+                'pan_last4'    => '****' . substr($pan, -4),
+                'pan_name'     => $request->name_as_per_pan,
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Exception $e) {
+            self::runLogSafely(fn () => Log::error('[Step4-PAN] Save failed', ['exception_type' => get_class($e)]));
+            return response()->json(['status' => false, 'message' => 'Unable to save PAN details.'], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
         }
-
-        Log::info('[Step4-PAN] Saved to DB', [
-            'user_id'           => $user->id,
-            'registration_step' => $user->registration_step,
-            'pan_verified'      => false,
-            'kyc_status'        => 'pending',
-            'pan_doc_uploaded'  => !empty($user->pan_doc),
-        ]);
-
-        return response()->json([
-            'status'           => true,
-            'message'          => 'PAN details saved successfully.',
-            'step'             => 4,
-            'next_step'        => 5,
-            'pan_verified'     => false,
-            'pan_submitted'    => true,
-            'pan_last4'        => '****' . substr($pan, -4),
-            'pan_name'         => $request->name_as_per_pan,
-            'pan_doc_uploaded' => !empty($user->pan_doc),
-        ]);
     }
 
     /**
@@ -4685,7 +5549,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
                 return response()->json([
@@ -4741,13 +5605,13 @@ class AuthController extends Controller
                 'account_last4'     => substr($request->encrypted_bank_account, -4),
             ]);
 
-            Log::info('[Step5-Bank] Bank details saved', [
+            self::runLogSafely(fn () => Log::info('[Step5-Bank] Bank details saved', [
                 'user_id'           => $user->id,
                 'ifsc'              => $request->bank_ifsc,
                 'last4'             => substr($request->encrypted_bank_account, -4),
                 'bank_verified'     => $bankVerified,
                 'verification_note' => $verificationNote,
-            ]);
+            ]));
 
             // ============ Response ============
             $message = $bankVerified
@@ -4770,11 +5634,13 @@ class AuthController extends Controller
                     'verified_name'    => $nameAtBank,
                 ],
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Distributor step 5 bank error: ' . $e->getMessage(), [
+            self::runLogSafely(fn () => Log::error('Distributor step 5 bank error: ' . $e->getMessage(), [
                 'line' => $e->getLine(),
                 'file' => $e->getFile(),
-            ]);
+            ]));
 
             return response()->json([
                 'status'  => false,
@@ -4803,7 +5669,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
                 return response()->json([
@@ -4812,6 +5678,9 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            if ($user->is_registered || $user->account_type !== 'distributor') {
+                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+            }
             // Check if step 5 is completed
             if ($user->registration_step < 5) {
                 return response()->json([
@@ -4843,8 +5712,10 @@ class AuthController extends Controller
                 'next_step' => 7,
                 'location_consent' => $request->location_consent == 1
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Distributor step 6 location error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Distributor step 6 location error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -5348,8 +6219,630 @@ class AuthController extends Controller
     //     }
     // }
 
-    public function distributorStep7Submit(Request $request)
+    // public function distributorStep7Submit(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|min:10',
+    //             'accept_terms' => 'required|in:0,1',
+    //             'accept_agreement' => 'required|in:0,1',
+    //             'accept_code_of_conduct' => 'required|in:0,1',
+    //             'accept_terms_text' => 'nullable|string',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Match acceptance text with settings (case-insensitive, spelling exact)
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         // $termsText = DB::table('settings')->where('key', 'terms_conditions')->value('value');
+
+    //         // if (empty($termsText)) {
+    //         //     return response()->json([
+    //         //         'status'  => false,
+    //         //         'message' => 'Terms and conditions are not configured.',
+    //         //     ], 422);
+    //         // }
+
+    //         // $submittedTerms = (string) $request->input('accept_terms_text', $request->input('terms_text', ''));
+
+    //         // if (!$this->matchesSettingText($submittedTerms, $termsText)) {
+    //         //     return response()->json([
+    //         //         'status'  => false,
+    //         //         'message' => 'Terms and conditions text does not match. Please read and accept the exact terms.',
+    //         //         'errors'  => [
+    //         //             'accept_terms_text' => ['The accepted terms text does not match the official terms.'],
+    //         //         ],
+    //         //     ], 422);
+    //         // }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Check All Acceptances
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (
+    //             $request->accept_terms != 1 ||
+    //             $request->accept_agreement != 1 ||
+    //             $request->accept_code_of_conduct != 1
+    //         ) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please accept all terms and conditions.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Find User By Phone OR Email
+    //         |--------------------------------------------------------------------------
+    //         | Request will contain only `phone`.
+    //         | Example:
+    //         | phone = 9876543210
+    //         | OR
+    //         | phone = user@example.com
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $user = User::where('phone', $request->phone)
+    //             ->orWhere('email', $request->phone)
+    //             ->first();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'User not found.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Check Step 6 Completion
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (($user->registration_step ?? 0) < 6) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete step 6 (Location) first.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Check Distributor Profile
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $distributorProfile = DistributorProfile::where(
+    //             'user_id',
+    //             $user->id
+    //         )->first();
+
+    //         if (!$distributorProfile) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete all previous steps.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify Phone & Email
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (!$user->phone_verified || !$user->email_verified_at) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Phone and email verification required.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify Aadhaar
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (empty($distributorProfile->encrypted_aadhaar)) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Aadhaar details required.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify PAN
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (empty($distributorProfile->encrypted_pan)) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'PAN details required.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify Bank Details
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (empty($distributorProfile->encrypted_bank_account)) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Bank details required.'
+    //             ], 422);
+    //         }
+
+    //         /* ============ SPONSOR CHECK ============ */
+    //         if (empty($user->sponsor_id)) {
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Sponsor is required. Please go back to Step 2.',
+    //             ], 422);
+    //         }
+
+    //         /* ============ IGNITE: Register Member ============ */
+    //         if (empty($user->distributor_id)) {
+    //             $partnerRef = 'IDK-' . $user->id . '-' . time();
+
+    //             try {
+    //                 if (
+    //                     empty($user->preferred_placement_ba_id) ||
+    //                     empty($user->placement_tracking_centre) ||
+    //                     !in_array($user->placement_leg, ['left', 'right'], true)
+    //                 ) {
+    //                     return response()->json([
+    //                         'status' => false,
+    //                         'message' => 'Please complete placement details in Step 2.',
+    //                     ], 422);
+    //                 }
+
+    //                 // try {
+    //                 //     $options = $this->getRegistrationPlacementOptions(
+    //                 //         $user->sponsor_id,
+    //                 //         $user->preferred_placement_ba_id
+    //                 //     );
+    //                 // } catch (\Illuminate\Validation\ValidationException $e) {
+    //                 //     return $this->placementErrorResponse($e);
+    //                 // }
+
+    //                 try {
+
+    //                 // NEW: Validate placement directly from Ignite
+    //                 $this->validateIgnitePlacement(
+    //                     $user->sponsor_id,
+    //                     $user->preferred_placement_ba_id,
+    //                     $user->placement_leg
+    //                 );
+
+    //                 // Existing tracking centre validation
+    //                 $options = $this->getRegistrationPlacementOptions(
+    //                     $user->sponsor_id,
+    //                     $user->preferred_placement_ba_id
+    //                 );
+
+    //             } catch (\Illuminate\Validation\ValidationException $e) {
+    //                 return $this->placementErrorResponse($e);
+    //             }
+
+    //                 $selectedTc = collect($options['tracking_centres'])
+    //                     ->firstWhere('value', $user->placement_tracking_centre);
+
+    //                 $selectedSide = collect(
+    //                     $selectedTc['placement_sides'] ?? []
+    //                 )->firstWhere('value', $user->placement_leg);
+
+    //                 if (
+    //                     !$selectedTc ||
+    //                     !$selectedSide ||
+    //                     empty($selectedSide['placement_member_id'])
+    //                 ) {
+    //                     return response()->json([
+    //                         'status' => false,
+    //                         'message' => 'Selected placement is no longer available.',
+    //                     ], 422);
+    //                 }
+
+    //                 // $igniteResponse = $this->ignite->registerMember(
+    //                 //     partnerMemberRef: $partnerRef,
+    //                 //     sponsorBaId: $user->sponsor_id,
+    //                 //     fullname: $user->full_name,
+    //                 //     placementParent: (int) $selectedSide['placement_member_id'],
+    //                 //     side: (int) $selectedSide['side'],
+    //                 // );
+    //                 $sponsorBaId = preg_replace(
+    //                     '/(?:-\d{3,})+$/',
+    //                     '',
+    //                     strtoupper(trim($user->sponsor_id))
+    //                 );
+
+    //                 $igniteResponse = $this->ignite->registerMember(
+    //                     partnerMemberRef: $partnerRef,
+    //                     sponsorBaId: $sponsorBaId,
+    //                     fullname: $user->full_name,
+    //                     placementParent: (int) $selectedSide['placement_member_id'],
+    //                     side: (int) $selectedSide['side'],
+    //                 );
+    //             } catch (\Exception $e) {
+    //                 Log::error('[Step7-Submit] Ignite call failed', [
+    //                     'user_id' => $user->id,
+    //                     'error'   => $e->getMessage(),
+    //                 ]);
+
+    //                 return response()->json([
+    //                     'status'  => false,
+    //                     'message' => 'Unable to register with Ignite right now. Please try again.',
+    //                 ], 503);
+    //             }
+
+    //             // Handle duplicate
+    //             if ($igniteResponse['code'] === ResultCode::ORDER_DUPLICATE->value) {
+    //                 $igniteResponse = $this->ignite->getOrder($partnerRef);
+    //             }
+
+    //             if ($igniteResponse['code'] !== ResultCode::OK->value) {
+    //                 Log::error('[Step7-Submit] Ignite error', [
+    //                     'user_id' => $user->id,
+    //                     'code'    => $igniteResponse['code'],
+    //                     'msg'     => $igniteResponse['msg'],
+    //                 ]);
+
+    //                 return response()->json([
+    //                     'status'  => false,
+    //                     'message' => 'Ignite registration failed: ' . ($igniteResponse['msg'] ?? ''),
+    //                     'code'    => $igniteResponse['code'],
+    //                 ], 422);
+    //             }
+
+    //             $igniteData = $igniteResponse['data'];
+
+    //             // Save BA ID
+    //             $user->update([
+    //                 'distributor_id' => $igniteData['ba_id'],
+    //             ]);
+
+    //             Log::info('[Step7-Submit] Ignite member registered', [
+    //                 'user_id'   => $user->id,
+    //                 'ba_id'     => $igniteData['ba_id'],
+    //                 'member_id' => $igniteData['member_id'],
+    //             ]);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Finalize Registration
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $user->update([
+    //             'is_registered' => 1,
+    //             'distributor_status' => 'pending',
+    //             'registration_step' => max(
+    //                 $user->registration_step ?? 0,
+    //                 7
+    //             ),
+    //             'registration_completed_at' => now(),
+
+    //             // Clear OTPs
+    //             'otp' => null,
+    //             'otp_expires_at' => null,
+    //             'email_otp' => null,
+    //             'email_otp_expires_at' => null,
+
+    //             // Acceptances
+    //             'accept_terms' => $request->accept_terms,
+    //             'accept_agreement' => $request->accept_agreement,
+    //             'accept_code_of_conduct' => $request->accept_code_of_conduct,
+    //         ]);
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Update Distributor Profile
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $distributorProfile->update([
+    //             'registration_completed' => 1,
+    //             'submitted_at' => now(),
+    //             'terms_accepted_at' => now(),
+    //             'kyc_status' => 'pending',
+    //             'application_status' => 'submitted',
+    //         ]);
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Assign Distributor Role
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $this->assignRoleToUser($user);
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Send Notification To Admin
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $admin = DB::table('admins')->first();
+
+    //         if ($admin) {
+    //             DB::table('admin_notifications')->insert([
+    //                 'admin_id' => $admin->id ?? 1,
+    //                 'type' => 'new_distributor_registration',
+    //                 'title' => 'New Distributor Registration',
+    //                 'message' => "{$user->full_name} has completed distributor registration.",
+    //                 'reference_type' => 'user',
+    //                 'reference_id' => $user->id,
+    //                 'priority' => 'high',
+
+    //                 'extra_data' => json_encode([
+    //                     'distributor_id' => $user->id,
+    //                     'name' => $user->full_name,
+    //                     'phone' => $user->phone,
+    //                     'email' => $user->email,
+    //                     'distributor_profile' => $distributorProfile,
+    //                 ]),
+
+    //                 'created_at' => now(),
+    //                 'updated_at' => now(),
+    //             ]);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | User Notification Settings
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         UserNotificationSetting::updateOrCreate(
+    //             [
+    //                 'user_id' => $user->id
+    //             ],
+    //             [
+    //                 'email_notifications' => true,
+    //                 'order_updates' => true,
+    //                 'payment_alerts' => true,
+    //                 'promotional_emails' => true,
+    //                 'security_alerts' => true,
+    //             ]
+    //         );
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Send User Notification
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         try {
+    //             $this->notificationService->sendUserNotification(
+    //                 $user,
+    //                 'distributor_registration_completed',
+    //                 [
+    //                     'title' => 'Registration Submitted Successfully',
+
+    //                     'message' =>
+    //                     'Your distributor registration has been submitted successfully. ' .
+    //                         'We will notify you once the KYC review is complete.',
+
+    //                     'customer_name' =>
+    //                     $user->full_name ??
+    //                         $user->name ??
+    //                         'Distributor',
+
+    //                     'phone' => $user->phone,
+    //                     'email' => $user->email,
+
+    //                     'submitted_at' =>
+    //                     now()->format('d M Y, h:i A'),
+
+    //                     'url' =>
+    //                     rtrim(
+    //                         config(
+    //                             'app.frontend_url',
+    //                             config('app.url')
+    //                         ),
+    //                         '/'
+    //                     ) . '/dashboard',
+    //                 ],
+    //                 ['database', 'mail']
+    //             );
+    //         } catch (\Throwable $e) {
+
+    //             Log::error(
+    //                 'Distributor registration notification failed',
+    //                 [
+    //                     'user_id' => $user->id,
+    //                     'error' => $e->getMessage(),
+    //                 ]
+    //             );
+    //         }
+
+    //         /* =============================================
+    //     | SEND REGISTRATION SUBMITTED SMS (AIRTEL)
+    //     ============================================= */
+    //         $phone = $user->phone;
+
+    //         // if ($phone) {
+    //         //     $message = "Hi {$user->full_name}! Your distributor registration has been "
+    //         //         . "submitted successfully. We will notify you once KYC review is complete.";
+
+    //         //     try {
+    //         //         $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
+    //         //     } catch (\Throwable $e) {
+    //         //         Log::error('Distributor registration SMS failed', [
+    //         //             'user_id' => $user->id,
+    //         //             'error'   => $e->getMessage(),
+    //         //         ]);
+    //         //     }
+    //         // }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Clear Registration Token
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         Cache::forget(
+    //             'registration_token_' . $request->phone
+    //         );
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Success Response
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' =>
+    //             'Distributor registration submitted successfully. ' .
+    //                 'Please wait for admin approval.',
+
+    //             'user' => $user,
+
+    //             'distributor_profile' => $distributorProfile,
+
+    //             'registration_status' => 'pending_approval',
+    //         ]);
+    //     } catch (\Exception $e) {
+
+    //         Log::error(
+    //             'Distributor step 7 submit error: ' . $e->getMessage()
+    //         );
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
+    /** Persist the exact registration intent before sending a remote write. */
+    private function registerNewIgniteMember(User $user, callable $log): void
     {
+        $table = 'ignite_registration_states';
+        $state = DB::table($table)->where('user_id', $user->id)->first();
+        $hash = $this->registrationIdentityHash($user);
+        if ($state && $state->attempt_status === 'legacy_review') {
+            $this->placementProblem('ba_id', 'Previous registration needs HQ reconciliation. Contact support.', 409);
+        }
+        $historicalBa = DB::table('ignite_registration_legacy_identities')->where('user_id', $user->id)->value('ba_id');
+        if ($historicalBa) { $this->rejectUnexpectedRegistrationBa($user, $historicalBa, 'Historical BA mapping exists; reconcile rather than create a new member'); }
+        if ($state && $state->approved_ba_id) {
+            $this->rejectUnexpectedRegistrationBa($user, (string) $state->approved_ba_id, 'Existing BA approval found but local BA mapping is absent; complete verified Step 2 first');
+        }
+        if ($state && in_array($state->attempt_status, ['pending', 'issued'], true)) {
+            if (!hash_equals((string) $state->attempt_identity_hash, $hash) || !$state->attempt_payload) {
+                $this->placementProblem('ba_id', 'Registration identity changed after submission. Contact support.', 409);
+            }
+            $payload = json_decode(decrypt($state->attempt_payload), true, 512, JSON_THROW_ON_ERROR);
+            if (($payload['partnerMemberRef'] ?? '') !== $state->attempt_ref) {
+                $this->placementProblem('ba_id', 'Stored registration reference mismatch. Contact support.', 409);
+            }
+            $this->registrationAudit('[REGISTRATION][REPLAY_PENDING_INTENT]', ['partner_member_ref' => $state->attempt_ref]);
+        } else {
+            if (empty($user->sponsor_id) || empty($user->preferred_placement_ba_id) ||
+                !in_array((string) $user->placement_tracking_centre, ['001','002','003'], true) ||
+                !in_array($user->placement_leg, ['left','right'], true)) {
+                $this->placementProblem('preferred_placement_ba_id', 'Complete sponsor and placement in Step 2.');
+            }
+            $this->validateIgnitePlacement($user->sponsor_id, $user->preferred_placement_ba_id, $user->placement_leg, (string) $user->placement_tracking_centre);
+            $options = $this->getRegistrationPlacementOptions($user->sponsor_id, $user->preferred_placement_ba_id);
+            $tc = collect($options['tracking_centres'] ?? [])->firstWhere('value', (string) $user->placement_tracking_centre);
+            $side = collect($tc['placement_sides'] ?? [])->firstWhere('value', $user->placement_leg);
+            if (empty($side['placement_member_id'])) { $this->placementProblem('preferred_placement_ba_id', 'Selected placement is no longer available.'); }
+            $ref = $state?->attempt_ref ?: 'IDK-' . $user->id;
+            $payload = ['partnerMemberRef' => $ref, 'sponsorBaId' => $this->registrationBaBase($user->sponsor_id),
+                'fullname' => $user->full_name, 'placementParent' => (int) $side['placement_member_id'], 'side' => (int) $side['side']];
+            DB::transaction(function () use ($user, $hash, $payload, $table) {
+                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if ($locked->is_registered || !empty($locked->distributor_id) || $this->registrationIdentityHash($locked) !== $hash ||
+                    $locked->sponsor_id !== $user->sponsor_id || $locked->preferred_placement_ba_id !== $user->preferred_placement_ba_id ||
+                    $locked->placement_tracking_centre !== $user->placement_tracking_centre || $locked->placement_leg !== $user->placement_leg) {
+                    $this->placementProblem('phone', 'Registration changed before submission. Please retry.', 409);
+                }
+                DB::table($table)->insertOrIgnore(['user_id' => $user->id, 'created_at' => now(), 'updated_at' => now()]);
+                $current = DB::table($table)->where('user_id', $user->id)->lockForUpdate()->first();
+                if (!$current || $current->approved_ba_id || in_array($current->attempt_status, ['pending','issued','legacy_review'], true)) {
+                    $this->placementProblem('ba_id', 'Registration state changed. Please retry.', 409);
+                }
+                DB::table($table)->where('user_id', $user->id)->update(['attempt_ref' => $payload['partnerMemberRef'],
+                    'attempt_payload' => encrypt(json_encode($payload, JSON_THROW_ON_ERROR)), 'attempt_identity_hash' => $hash,
+                    'attempt_status' => 'pending', 'updated_at' => now()]);
+            });
+            $this->registrationAudit('[REGISTRATION][INTENT_PERSISTED]', ['partner_member_ref' => $payload['partnerMemberRef']]);
+        }
+        try {
+            request()->attributes->set('registration_register_attempted', true);
+            $result = $this->traceRegistrationIgnite('registerMember', ...$payload);
+        } catch (\Throwable $e) {
+            // Keep pending intent on transport failure; the next call replays exactly this request.
+            $this->registrationAudit('[REGISTRATION][REMOTE_OUTCOME_UNKNOWN]', ['partner_member_ref' => $payload['partnerMemberRef']], 'warning');
+            $this->placementProblem('ba_id', 'Ignite registration outcome is pending. Retry Step 7.', 503);
+        }
+        $rawCode = $result['code'] ?? null;
+        $code = (is_int($rawCode) || (is_string($rawCode) && ctype_digit($rawCode))) ? (int) $rawCode : -1;
+        if ($code !== 0) {
+            // Only SDK-documented definitive rejections permit a fresh placement with the same reference.
+            $definitive = in_array($code, [ResultCode::VALIDATION_FAILED->value, ResultCode::MEMBER_NOT_FOUND->value, ResultCode::PLACEMENT_REFUSED->value], true);
+            if ($definitive) {
+                DB::table($table)->where('user_id', $user->id)->where('attempt_ref', $payload['partnerMemberRef'])->where('attempt_status', 'pending')
+                    ->update(['attempt_status' => 'refused', 'updated_at' => now()]);
+            }
+            $this->registrationAudit('[REGISTRATION][IGNITE_REGISTRATION_REJECTED]', ['ignite_code' => $code, 'definitive' => $definitive], 'warning');
+            $this->placementProblem('ba_id', $definitive ? 'Ignite declined registration. Review sponsor and placement.' : 'Ignite registration is pending. Retry Step 7.', $definitive ? 422 : 503);
+        }
+        $data = $result['data'] ?? [];
+        if (empty($data['ba_id']) || empty($data['member_id']) || !empty($data['main_member_id']) ||
+            (string) ($data['partner_member_ref'] ?? '') !== $payload['partnerMemberRef'] ||
+            (int) ($data['binary_parent_id'] ?? 0) !== $payload['placementParent'] || (int) ($data['binary_side'] ?? 0) !== $payload['side']) {
+            $this->registrationAudit('[REGISTRATION][REMOTE_RECONCILIATION_REQUIRED]', ['partner_member_ref' => $payload['partnerMemberRef'], 'returned_ba_id' => $data['ba_id'] ?? null], 'error');
+            $this->placementProblem('ba_id', 'Ignite response requires reconciliation. Contact support.', 409);
+        }
+        DB::transaction(function () use ($user, $hash, $data, $payload, $table) {
+            $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if ($this->registrationIdentityHash($locked) !== $hash || $locked->is_registered ||
+                (!empty($locked->distributor_id) && $this->registrationBaBase($locked->distributor_id) !== $this->registrationBaBase($data['ba_id']))) {
+                $this->placementProblem('ba_id', 'Local registration changed. Contact support.', 409);
+            }
+            $this->assertUniqueRegistrationBa($locked, $data['ba_id']);
+            DB::table($table)->where('user_id', $user->id)->where('attempt_ref', $payload['partnerMemberRef'])->update([
+                'issued_ba_id' => $this->registrationBaBase($data['ba_id']), 'attempt_status' => 'issued', 'updated_at' => now()]);
+            $locked->update(['distributor_id' => $data['ba_id']]);
+        });
+        $user->refresh();
+        $this->registrationAudit('[REGISTRATION][NEW_BA_SAVED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id,
+            'member_id' => $data['member_id'], 'partner_member_ref' => $payload['partnerMemberRef']]);
+    }
+
+      public function distributorStep7Submit(Request $request)
+    {
+        $startedAt = microtime(true);
+        $user = null;
+        $submitLock = null;
+        $kycLocks = [];
+        $lockAcquired = false;
+        $requestId = $request->attributes->get('registration_request_id')
+            ?? (string) \Illuminate\Support\Str::uuid();
+        $request->attributes->set('registration_request_id', $requestId);
+
+        $registrationLog = static function (
+            string $level, string $event, array $context = []
+        ) use ($requestId, $startedAt, &$user): void {
+            try {
+                Log::channel('registration')->log($level, $event, array_merge([
+                    'request_id' => $requestId,
+                    'step' => 'STEP_7_SUBMIT',
+                    'user_id' => $user?->id,
+                    'ba_id' => $user?->distributor_id,
+                    'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                ], $context));
+            } catch (\Throwable $e) {
+                // Logging must not interrupt registration.
+                self::runLogSafely(fn () => error_log('Registration logging failed: ' . get_class($e)));
+            }
+        };
+
+        $request->attributes->set('registration_step7_active', true);
+        $registrationLog('info', '[STEP7][STARTED]');
+
         try {
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10',
@@ -5360,6 +6853,11 @@ class AuthController extends Controller
             ]);
 
             if ($validator->fails()) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'invalid_request',
+                    'validation_fields' => array_keys($validator->errors()->toArray()),
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'errors' => $validator->errors()
@@ -5402,6 +6900,10 @@ class AuthController extends Controller
                 $request->accept_agreement != 1 ||
                 $request->accept_code_of_conduct != 1
             ) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'acceptances_required',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'Please accept all terms and conditions.'
@@ -5419,11 +6921,15 @@ class AuthController extends Controller
             | phone = user@example.com
             |--------------------------------------------------------------------------
             */
-            $user = User::where('phone', $request->phone)
-                ->orWhere('email', $request->phone)
-                ->first();
+            // Keep the existing phone field (including its legacy email-as-identifier support).
+            $identifier = (string) $request->phone;
+            $user = $this->registrationUserBy(filter_var($identifier, FILTER_VALIDATE_EMAIL) ? 'email' : 'phone', $identifier);
 
             if (!$user) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'user_not_found',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'User not found.'
@@ -5435,7 +6941,32 @@ class AuthController extends Controller
             | Check Step 6 Completion
             |--------------------------------------------------------------------------
             */
+            $submitLock = Cache::lock('distributor-registration-submit:' . $user->id, 300);
+            $lockAcquired = $submitLock->get();
+            if (!$lockAcquired) {
+                return response()->json(['status' => false, 'message' => 'Registration is already being processed. Please retry.'], 409);
+            }
+            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+            $user->refresh();
+            $this->protectExistingRegistrationOwner($user);
+            if ($user->account_type !== 'distributor') {
+                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+            }
+            $wasRegistered = (int) $user->is_registered === 1;
+            if ($wasRegistered) {
+                // Do not reset an already completed or active member to pending.
+                return response()->json(['status' => false, 'message' => 'Registration is already completed. Please contact support if needed.'], 422);
+            }
+            $registrationLog('info', '[STEP7][USER_FOUND]', [
+                'registration_step' => $user->registration_step,
+                'is_registered' => $wasRegistered,
+            ]);
+
             if (($user->registration_step ?? 0) < 6) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'step_6_incomplete',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'Please complete step 6 (Location) first.'
@@ -5453,6 +6984,10 @@ class AuthController extends Controller
             )->first();
 
             if (!$distributorProfile) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'profile_missing',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'Please complete all previous steps.'
@@ -5465,6 +7000,10 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
             if (!$user->phone_verified || !$user->email_verified_at) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'phone_email_not_verified',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'Phone and email verification required.'
@@ -5477,6 +7016,10 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
             if (empty($distributorProfile->encrypted_aadhaar)) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'aadhaar_missing',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'Aadhaar details required.'
@@ -5489,6 +7032,10 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
             if (empty($distributorProfile->encrypted_pan)) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'pan_missing',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'PAN details required.'
@@ -5501,130 +7048,79 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
             if (empty($distributorProfile->encrypted_bank_account)) {
+                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+                    'reason' => 'bank_missing',
+                    'http_status' => 422,
+                ]);
                 return response()->json([
                     'status' => false,
                     'message' => 'Bank details required.'
                 ], 422);
             }
 
-            /* ============ SPONSOR CHECK ============ */
-            if (empty($user->sponsor_id)) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Sponsor is required. Please go back to Step 2.',
-                ], 422);
+            if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
+                $this->placementProblem('phone', 'Please verify both phone and email before final submission.', 422);
             }
-
-            /* ============ IGNITE: Register Member ============ */
+            $emailOwner = $this->registrationUserBy('email', (string) $user->email);
+            $phoneOwner = $this->registrationUserBy('phone', (string) $user->phone);
+            if (!$emailOwner || !$phoneOwner || $emailOwner->id !== $user->id || $phoneOwner->id !== $user->id) {
+                $this->placementProblem('phone', 'Registration contacts no longer match the same user.', 409);
+            }
+            if (!$this->getRoleIdByAccountType('distributor')) {
+                $this->registrationAudit('[REGISTRATION][ROLE_CONFIGURATION_MISSING]', [], 'error');
+                $this->placementProblem('role', 'Distributor role configuration is missing. Contact support.', 503);
+            }
+            // Last identity check BEFORE any external registration or existing-BA finalization.
+            $aadhaar = $this->registrationKycValueOrFail('aadhaar', $distributorProfile->encrypted_aadhaar);
+            $pan = $this->registrationKycValueOrFail('pan', $distributorProfile->encrypted_pan);
+            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaar, $kycLocks);
+            $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
+            $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
+            // Resume older drafts that submitted KYC before fingerprint persistence.
+            // Do this before Ignite is called, with the existing identity locks held.
+            $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaar, $distributorProfile);
+            $panHash = $this->registrationKycHashForWrite('pan', $pan, $distributorProfile);
+            $distributorProfile->forceFill(['aadhaar_hash' => $aadhaarHash, 'pan_hash' => $panHash]);
+            if ($distributorProfile->isDirty() && !$distributorProfile->save()) {
+                $this->placementProblem('kyc', 'Unable to save identity details. Please try again later.', 503);
+            }
+            $verifiedExistingFields = null;
             if (empty($user->distributor_id)) {
-                $partnerRef = 'IDK-' . $user->id . '-' . time();
-
-                try {
-                    if (
-                        empty($user->preferred_placement_ba_id) ||
-                        empty($user->placement_tracking_centre) ||
-                        !in_array($user->placement_leg, ['left', 'right'], true)
-                    ) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => 'Please complete placement details in Step 2.',
-                        ], 422);
-                    }
-
-                    try {
-                        $options = $this->getRegistrationPlacementOptions(
-                            $user->sponsor_id,
-                            $user->preferred_placement_ba_id
-                        );
-                    } catch (\Illuminate\Validation\ValidationException $e) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => $e->getMessage(),
-                            'errors' => $e->errors(),
-                        ], 422);
-                    }
-
-                    $selectedTc = collect($options['tracking_centres'])
-                        ->firstWhere('value', $user->placement_tracking_centre);
-
-                    $selectedSide = collect(
-                        $selectedTc['placement_sides'] ?? []
-                    )->firstWhere('value', $user->placement_leg);
-
-                    if (
-                        !$selectedTc ||
-                        !$selectedSide ||
-                        empty($selectedSide['placement_member_id'])
-                    ) {
-                        return response()->json([
-                            'status' => false,
-                            'message' => 'Selected placement is no longer available.',
-                        ], 422);
-                    }
-
-                    // $igniteResponse = $this->ignite->registerMember(
-                    //     partnerMemberRef: $partnerRef,
-                    //     sponsorBaId: $user->sponsor_id,
-                    //     fullname: $user->full_name,
-                    //     placementParent: (int) $selectedSide['placement_member_id'],
-                    //     side: (int) $selectedSide['side'],
-                    // );
-                    $sponsorBaId = preg_replace(
-                        '/(?:-\d{3,})+$/',
-                        '',
-                        strtoupper(trim($user->sponsor_id))
-                    );
-
-                    $igniteResponse = $this->ignite->registerMember(
-                        partnerMemberRef: $partnerRef,
-                        sponsorBaId: $sponsorBaId,
-                        fullname: $user->full_name,
-                        placementParent: (int) $selectedSide['placement_member_id'],
-                        side: (int) $selectedSide['side'],
-                    );
-                } catch (\Exception $e) {
-                    Log::error('[Step7-Submit] Ignite call failed', [
-                        'user_id' => $user->id,
-                        'error'   => $e->getMessage(),
-                    ]);
-
-                    return response()->json([
-                        'status'  => false,
-                        'message' => 'Unable to register with Ignite right now. Please try again.',
-                    ], 503);
+                // A known migrated-member approval must not be converted into a new BA.
+                $legacyApprovals = config('services.ignite.verified_existing_ba_identities', []);
+                if (is_array($legacyApprovals) && !empty($legacyApprovals[$user->id]['ba_id'])) {
+                    $this->rejectUnexpectedRegistrationBa($user, (string) $legacyApprovals[$user->id]['ba_id'], 'Existing BA approval found but local BA mapping is absent; complete verified Step 2 first');
                 }
-
-                // Handle duplicate
-                if ($igniteResponse['code'] === ResultCode::ORDER_DUPLICATE->value) {
-                    $igniteResponse = $this->ignite->getOrder($partnerRef);
+                $this->registerNewIgniteMember($user, $registrationLog);
+            } else {
+                // Mandatory explicit guard. Never skip registration merely because distributor_id is populated.
+                $this->protectExistingRegistrationOwner($user);
+                $state = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
+                if ($state && in_array($state->attempt_status, ['pending', 'legacy_review'], true)) {
+                    $this->rejectUnexpectedRegistrationBa($user, (string) $user->distributor_id, 'An unresolved previous Ignite registration attempt requires reconciliation');
                 }
-
-                if ($igniteResponse['code'] !== ResultCode::OK->value) {
-                    Log::error('[Step7-Submit] Ignite error', [
-                        'user_id' => $user->id,
-                        'code'    => $igniteResponse['code'],
-                        'msg'     => $igniteResponse['msg'],
-                    ]);
-
-                    return response()->json([
-                        'status'  => false,
-                        'message' => 'Ignite registration failed: ' . ($igniteResponse['msg'] ?? ''),
-                        'code'    => $igniteResponse['code'],
-                    ], 422);
+                // Legitimate existing BA / issued BA retry: read HQ, never create another BA.
+                $existingMember = $this->verifiedExistingRegistrationBa($user, (string) $user->distributor_id, '', $registrationLog);
+                if ($state && $state->issued_ba_id && $state->attempt_ref !== ($existingMember['partner_member_ref'] ?? null)) {
+                    $this->rejectUnexpectedRegistrationBa($user, (string) $user->distributor_id, 'Ignite registration reference mismatch');
                 }
+                // A known outside-partner sponsor may have been verified in Step 2. Do not invent a BA ID.
+                $knownSponsor = null;
+                // A legacy local sponsor is not evidence of HQ placement. Hidden BA stays null.
 
-                $igniteData = $igniteResponse['data'];
-
-                // Save BA ID
-                $user->update([
-                    'distributor_id' => $igniteData['ba_id'],
-                ]);
-
-                Log::info('[Step7-Submit] Ignite member registered', [
-                    'user_id'   => $user->id,
-                    'ba_id'     => $igniteData['ba_id'],
-                    'member_id' => $igniteData['member_id'],
-                ]);
+                $verifiedExistingFields = $this->existingRegistrationFields($existingMember, $knownSponsor);
+                $verifiedExistingFields['distributor_id'] = $user->distributor_id;
+                $decision = [
+                    'user_id' => $user->id,
+                    'ba_id' => $user->distributor_id,
+                    'member_id' => $existingMember['member_id'],
+                    'registration_mode' => $state && $state->attempt_status === 'issued' ? 'issued_ba_retry' : 'verified_existing_ba',
+                    'ignite_register_called' => false,
+                    'reason' => 'Trusted BA ownership and Ignite member details verified',
+                ];
+                $registrationLog('info', '[STEP7][VERIFIED_EXISTING_BA_NO_REGISTER]', $decision);
+                $this->registrationAudit('[STEP7][VERIFIED_EXISTING_BA_NO_REGISTER]', $decision);
             }
 
             /*
@@ -5632,94 +7128,135 @@ class AuthController extends Controller
             | Finalize Registration
             |--------------------------------------------------------------------------
             */
-            $user->update([
-                'is_registered' => 1,
-                'distributor_status' => 'pending',
-                'registration_step' => max(
-                    $user->registration_step ?? 0,
-                    7
-                ),
-                'registration_completed_at' => now(),
+            try {
+                DB::transaction(function () use ($user, $request, $distributorProfile, $registrationLog, $verifiedExistingFields) {
+                    $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                    if ($locked->is_registered || $locked->account_type !== 'distributor' || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
+                        $locked->distributor_id !== $user->distributor_id || !$locked->phone_verified || !$locked->email_verified_at) {
+                        $this->placementProblem('phone', 'Registration changed before finalization. Please contact support or retry.', 409);
+                    }
+                    if (empty($locked->distributor_id)) {
+                        $this->placementProblem('ba_id', 'No verified BA ID available. Registration cannot be completed.', 409);
+                    }
+                    $this->protectExistingRegistrationOwner($locked);
+                    $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
+                    if ($verifiedExistingFields !== null) {
+                        $locked->update($verifiedExistingFields);
+                    }
+                    $user->refresh();
+                    $user->update([
+                        'is_registered' => 1,
+                        'distributor_status' => 'pending',
+                        'registration_step' => max(
+                            $user->registration_step ?? 0,
+                            7
+                        ),
+                        'registration_completed_at' => now(),
 
-                // Clear OTPs
-                'otp' => null,
-                'otp_expires_at' => null,
-                'email_otp' => null,
-                'email_otp_expires_at' => null,
+                        // Clear OTPs
+                        'otp' => null,
+                        'otp_expires_at' => null,
+                        'email_otp' => null,
+                        'email_otp_expires_at' => null,
 
-                // Acceptances
-                'accept_terms' => $request->accept_terms,
-                'accept_agreement' => $request->accept_agreement,
-                'accept_code_of_conduct' => $request->accept_code_of_conduct,
-            ]);
+                        // Acceptances
+                        'accept_terms' => $request->accept_terms,
+                        'accept_agreement' => $request->accept_agreement,
+                        'accept_code_of_conduct' => $request->accept_code_of_conduct,
+                    ]);
 
-            /*
-            |--------------------------------------------------------------------------
-            | Update Distributor Profile
-            |--------------------------------------------------------------------------
-            */
-            $distributorProfile->update([
-                'registration_completed' => 1,
-                'submitted_at' => now(),
-                'terms_accepted_at' => now(),
-                'kyc_status' => 'pending',
-                'application_status' => 'submitted',
-            ]);
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Update Distributor Profile
+                    |--------------------------------------------------------------------------
+                    */
+                    $distributorProfile->update([
+                        'registration_completed' => 1,
+                        'submitted_at' => now(),
+                        'terms_accepted_at' => now(),
+                        'kyc_status' => 'pending',
+                        'application_status' => 'submitted',
+                    ]);
 
-            /*
-            |--------------------------------------------------------------------------
-            | Assign Distributor Role
-            |--------------------------------------------------------------------------
-            */
-            $this->assignRoleToUser($user);
+                    /*
+                    |--------------------------------------------------------------------------
+                    | Assign Distributor Role
+                    |--------------------------------------------------------------------------
+                    */
+                    $roleAssigned = $this->assignRoleToUser($user);
+                    $registrationLog($roleAssigned ? 'info' : 'warning', '[STEP7][ROLE_ASSIGNMENT]', [
+                        'role_assigned' => (bool) $roleAssigned,
+                    ]);
+                    if (!$roleAssigned) {
+                        throw new \RuntimeException('Distributor role assignment failed.');
+                    }
+                });
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                // Preserve the 409 conflict rather than masking it as a generic 503.
+                $registrationLog('warning', '[STEP7][LOCAL_FINALIZATION_BLOCKED]', [
+                    'http_status' => $e->status, 'validation_fields' => array_keys($e->errors()),
+                ]);
+                return $this->placementErrorResponse($e);
+            } catch (\Throwable $e) {
+                $registrationLog('error', '[STEP7][LOCAL_FINALIZATION_FAILED]', ['exception_type' => get_class($e)]);
+                $this->registrationAudit('[REGISTRATION][LOCAL_FINALIZATION_FAILED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id, 'exception_type' => get_class($e)], 'error');
+                return response()->json(['status' => false, 'message' => 'Registration could not be finalized. Please contact support or retry.'], 503);
+            }
 
             /*
             |--------------------------------------------------------------------------
             | Send Notification To Admin
             |--------------------------------------------------------------------------
             */
-            $admin = DB::table('admins')->first();
+            // Non-critical side effects must not turn a committed registration into HTTP 500.
+            try {
+                $admin = DB::table('admins')->first();
 
-            if ($admin) {
-                DB::table('admin_notifications')->insert([
-                    'admin_id' => $admin->id ?? 1,
-                    'type' => 'new_distributor_registration',
-                    'title' => 'New Distributor Registration',
-                    'message' => "{$user->full_name} has completed distributor registration.",
-                    'reference_type' => 'user',
-                    'reference_id' => $user->id,
-                    'priority' => 'high',
+                if ($admin) {
+                    DB::table('admin_notifications')->insert([
+                        'admin_id' => $admin->id ?? 1,
+                        'type' => 'new_distributor_registration',
+                        'title' => 'New Distributor Registration',
+                        'message' => "{$user->full_name} has completed distributor registration.",
+                        'reference_type' => 'user',
+                        'reference_id' => $user->id,
+                        'priority' => 'high',
 
-                    'extra_data' => json_encode([
-                        'distributor_id' => $user->id,
-                        'name' => $user->full_name,
-                        'phone' => $user->phone,
-                        'email' => $user->email,
-                        'distributor_profile' => $distributorProfile,
-                    ]),
+                        'extra_data' => json_encode([
+                            'distributor_id' => $user->id,
+                            'name' => $user->full_name,
+                            'phone' => $user->phone,
+                            'email' => $user->email,
+                            'distributor_profile_id' => $distributorProfile->id,
+                        ]),
 
-                    'created_at' => now(),
-                    'updated_at' => now(),
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | User Notification Settings
+                |--------------------------------------------------------------------------
+                */
+                UserNotificationSetting::updateOrCreate(
+                    [
+                        'user_id' => $user->id
+                    ],
+                    [
+                        'email_notifications' => true,
+                        'order_updates' => true,
+                        'payment_alerts' => true,
+                        'promotional_emails' => true,
+                        'security_alerts' => true,
+                    ]
+                );
+            } catch (\Throwable $e) {
+                $registrationLog('error', '[STEP7][ADMIN_NOTIFICATION_OR_SETTINGS_FAILED]', [
+                    'exception_type' => get_class($e),
                 ]);
             }
-
-            /*
-            |--------------------------------------------------------------------------
-            | User Notification Settings
-            |--------------------------------------------------------------------------
-            */
-            UserNotificationSetting::updateOrCreate(
-                [
-                    'user_id' => $user->id
-                ],
-                [
-                    'email_notifications' => true,
-                    'order_updates' => true,
-                    'payment_alerts' => true,
-                    'promotional_emails' => true,
-                    'security_alerts' => true,
-                ]
-            );
 
             /*
             |--------------------------------------------------------------------------
@@ -5761,13 +7298,9 @@ class AuthController extends Controller
                 );
             } catch (\Throwable $e) {
 
-                Log::error(
-                    'Distributor registration notification failed',
-                    [
-                        'user_id' => $user->id,
-                        'error' => $e->getMessage(),
-                    ]
-                );
+                $registrationLog('error', '[STEP7][NOTIFICATION_FAILED]', [
+                    'exception_type' => get_class($e),
+                ]);
             }
 
             /* =============================================
@@ -5794,15 +7327,31 @@ class AuthController extends Controller
             | Clear Registration Token
             |--------------------------------------------------------------------------
             */
-            Cache::forget(
-                'registration_token_' . $request->phone
-            );
+            self::runLogSafely(fn () => Cache::forget('registration_token_' . $request->phone));
 
             /*
             |--------------------------------------------------------------------------
             | Success Response
             |--------------------------------------------------------------------------
             */
+            $this->registrationAudit('[REGISTRATION][LOCAL_COMPLETED]', [
+                'user_id' => $user->id, 'ba_id' => $user->distributor_id,
+                'registration_step' => 7, 'is_registered' => true,
+                'distributor_status' => $user->distributor_status, 'role_assigned' => true,
+                'source' => 'IndieKonnect local database; not an Ignite response',
+            ]);
+            $registrationLog('info', $wasRegistered
+                ? '[REGISTRATION][RESUBMITTED]'
+                : '[REGISTRATION][COMPLETED]', [
+                'account_type' => $user->account_type,
+                'sponsor_id' => $user->sponsor_id,
+                'registration_step' => $user->registration_step,
+                'is_registered' => (bool) $user->is_registered,
+                'distributor_status' => $user->distributor_status,
+                'registration_completed_at' => (string) $user->registration_completed_at,
+                'http_status' => 200,
+            ]);
+
             return response()->json([
                 'status' => true,
                 'message' =>
@@ -5815,16 +7364,24 @@ class AuthController extends Controller
 
                 'registration_status' => 'pending_approval',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
 
-            Log::error(
-                'Distributor step 7 submit error: ' . $e->getMessage()
-            );
+            $registrationLog('error', '[STEP7][EXCEPTION]', [
+                'exception_type' => get_class($e),
+                'http_status' => 500,
+            ]);
 
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
             ], 500);
+        } finally {
+            $this->releaseRegistrationKycLocks($kycLocks);
+            if ($lockAcquired && $submitLock) {
+                self::runLogSafely(fn () => $submitLock->release());
+            }
         }
     }
 
@@ -5960,11 +7517,12 @@ class AuthController extends Controller
     // }
     public function distributorLogin(Request $request)
     {
+        $accountLock = null;
         try {
             $validator = Validator::make($request->all(), [
                 'email'          => 'nullable|required_without:distributor_id|email',
-                'distributor_id' => 'nullable|required_without:email|string',
-                'password'       => 'required|string',
+                'distributor_id' => 'nullable|required_without:email|string|max:64',
+                'password'       => 'required|string|max:1024',
             ]);
 
             if ($validator->fails()) {
@@ -5974,34 +7532,41 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            /*
-             * Build the base query — only distributor accounts.
-             */
-            $userQuery = User::where('account_type', 'distributor');
-
-            /*
-             * Determine which credential was supplied.
-             * (Both could technically be sent — email takes priority,
-             *  but you can also reject that case if you want strictness.)
-             */
-            if ($request->filled('email')) {
-                $userQuery->where('email', $request->email);
-                $loginType = 'email';
+            // Never select an account by an ambiguous contact. A supplied BA ID
+            // takes precedence; an additional email must match that exact account.
+            $loginType = $request->filled('distributor_id') ? 'distributor_id' : 'email';
+            if ($loginType === 'distributor_id') {
+                $ba = $this->registrationBaBase((string) $request->distributor_id);
+                if (!preg_match('/^[A-Z0-9]+$/D', $ba)) {
+                    return $this->portalAuthError('INVALID_CREDENTIALS', 'Enter a valid BA ID and password.', 422);
+                }
+                $matches = User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->limit(2)->get();
             } else {
-                $userQuery->where('distributor_id', $request->distributor_id);
-                $loginType = 'distributor_id';
+                $matches = self::contactLookupQuery('email', (string) $request->email)->useWritePdo()->limit(2)->get();
+            }
+            if ($matches->count() > 1) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', $loginType === 'email'
+                    ? 'Unable to sign in with this email. Please use your BA ID and password or contact support.'
+                    : 'Account ownership requires review. Please contact support.', 409);
+            }
+            $user = $matches->first();
+            if (!$user || $user->account_type !== 'distributor' || ($request->filled('email') &&
+                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
+                return $this->portalAuthError('INVALID_CREDENTIALS', 'Invalid login details. Please check your BA ID or email and password.', 422);
+            }
+            $accountLock = $this->portalAccountLock((int) $user->id);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            // Revalidate the selected identity after taking the account lock.
+            if ($user->account_type !== 'distributor' || ($loginType === 'distributor_id' &&
+                $this->registrationBaBase((string) $user->distributor_id) !== $ba) || ($request->filled('email') &&
+                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
+                return $this->portalAuthError('INVALID_CREDENTIALS', 'Invalid login details. Please try again.', 422);
+            }
+            if ($loginType === 'email' && self::contactLookupQuery('email', (string) $user->email)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Please use your BA ID and password or contact support.', 409);
             }
 
-            $user = $userQuery->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => $loginType === 'email'
-                        ? 'No distributor account found with this email.'
-                        : 'No distributor account found with this distributor ID.',
-                ], 422);
-            }
+            if ($limited = $this->portalRateLimit($request, 'distributor-password', (string) $user->id, 10, 100, 600)) { return $limited; }
 
             // Check if user is registered
             if ($user->is_registered == 0) {
@@ -6015,7 +7580,7 @@ class AuthController extends Controller
             if (empty($user->password)) {
                 return response()->json([
                     'status'  => false,
-                    'message' => 'Password not set. Please use OTP login or reset your password.',
+                    'message' => 'Password not set. Please use account recovery or contact support.',
                 ], 422);
             }
 
@@ -6047,6 +7612,10 @@ class AuthController extends Controller
             //     ], 422);
             // }
 
+            // Known BA/KYC ownership conflicts require manual review.
+            $this->assertPortalIdentity($user);
+            if ($this->identityConflicts($user)) { return $this->beginIdentityCorrection($user); }
+
             // Generate tokens
             $token        = $user->createToken('distributor-auth')->plainTextToken;
             $refreshToken = Str::random(100);
@@ -6065,11 +7634,11 @@ class AuthController extends Controller
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
 
             // Log which credential was used (helpful for audits)
-            Log::info('Distributor login', [
+            self::runLogSafely(fn () => Log::info('Distributor login', [
                 'user_id'    => $user->id,
                 'login_via'  => $loginType,
                 'ip'         => $request->ip(),
-            ]);
+            ]));
 
             return response()->json([
                 'status'        => true,
@@ -6105,12 +7674,13 @@ class AuthController extends Controller
                     'registration_completed' => $distributorProfile->registration_completed,
                 ] : null,
             ]);
-        } catch (\Exception $e) {
-            Log::error('Distributor login error: ' . $e->getMessage());
-            return response()->json([
-                'status'  => false,
-                'message' => $e->getMessage(),
-            ], 500);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('Distributor login failed', ['exception' => get_class($e)]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to sign in right now. Please try again later.', 503);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
         }
     }
 
@@ -6131,7 +7701,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::where('phone', $request->phone)->first();
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
@@ -6149,7 +7719,7 @@ class AuthController extends Controller
                     'personal_info' => !empty($user->full_name) && !empty($user->email),
                     'phone_verified' => $user->phone_verified ?? false,
                     'email_verified' => !empty($user->email_verified_at),
-                    'sponsor' => !empty($user->placement_leg),
+                    'sponsor' => (int) $user->registration_step >= 2,
                     'aadhaar_verified' => $distributorProfile && $distributorProfile->aadhaar_verified ?? false,
                     'pan_verified' => $distributorProfile && $distributorProfile->pan_verified ?? false,
                     'bank_details' => $distributorProfile && !empty($distributorProfile->encrypted_bank_account),
@@ -6159,8 +7729,10 @@ class AuthController extends Controller
                 'distributor_status' => $user->distributor_status,
                 'distributor_profile' => $distributorProfile
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
-            Log::error('Get distributor progress error: ' . $e->getMessage());
+            self::runLogSafely(fn () => Log::error('Get distributor progress error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
                 'message' => $e->getMessage()
@@ -6248,7 +7820,7 @@ class AuthController extends Controller
     {
         return [
             'step_1_personal_info' => !empty($user->full_name) && !empty($user->email) && $user->phone_verified == 1 && !empty($user->email_verified_at),
-            'step_2_sponsor' => !empty($user->placement_leg),
+            'step_2_sponsor' => (int) $user->registration_step >= 2,
             'step_3_aadhaar' => $distributorProfile && !empty($distributorProfile->encrypted_aadhaar),
             'step_4_pan' => $distributorProfile && !empty($distributorProfile->encrypted_pan),
             'step_5_bank' => $distributorProfile && !empty($distributorProfile->encrypted_bank_account),
@@ -6332,9 +7904,10 @@ class AuthController extends Controller
      */
     public function refreshToken(Request $request)
     {
+        $accountLock = null;
         try {
             $request->validate([
-                'refresh_token' => 'required'
+                'refresh_token' => 'required|string|max:200'
             ]);
 
             $hashedToken = hash('sha256', $request->refresh_token);
@@ -6348,7 +7921,10 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            if ($refreshToken->expires_at->isPast()) {
+            $accountLock = $this->portalAccountLock((int) $refreshToken->user_id);
+            $refreshToken = RefreshToken::where('token', $hashedToken)->first();
+            if (!$refreshToken) { return $this->portalAuthError('INVALID_REFRESH_TOKEN', 'Invalid refresh token. Please sign in again.', 401); }
+            if (!$refreshToken->expires_at || $refreshToken->expires_at->isPast()) {
                 $refreshToken->delete();
                 return response()->json([
                     'status' => false,
@@ -6356,7 +7932,12 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = User::find($refreshToken->user_id);
+            $user = User::query()->useWritePdo()->find($refreshToken->user_id);
+            if (!$user || !$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer', 'distributor'], true)) {
+                $refreshToken->delete();
+                return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
+            }
+            $this->enforcePortalIdentity($user);
             $newAccessToken = $user->createToken('auth_token')->plainTextToken;
 
             $newRefreshToken = Str::random(100);
@@ -6373,11 +7954,13 @@ class AuthController extends Controller
                 'expires_in' => 3600,
                 'refresh_token' => $newRefreshToken
             ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('Token refresh failed', ['exception' => get_class($e)]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to refresh session. Please try again.', 503);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
         }
     }
 
@@ -6435,10 +8018,10 @@ class AuthController extends Controller
                 'message' => 'Password changed successfully',
             ], 200);
         } catch (\Exception $e) {
-            Log::error('changePassword error', [
+            self::runLogSafely(fn () => Log::error('changePassword error', [
                 'error' => $e->getMessage(),
                 'user_id' => Auth::id()
-            ]);
+            ]));
 
             return response()->json([
                 'status' => false,
@@ -6687,11 +8270,606 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
+    // public function profile()
+    // {
+    //     try {
+
+    //         //$user = Auth::user();
+    //         $user = auth('sanctum')->user();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Unauthorized',
+    //             ], 401);
+    //         }
+
+    //         // Load user relationships
+    //         $user->load([
+    //             'roles',
+    //             'latestCorrectionRequest',
+    //         ]);
+
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending PHONE request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'phone_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending EMAIL request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'email_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // Get user beneficiaries
+    //         $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //             ->orderBy('created_at', 'desc')
+    //             ->get();
+
+    //         // Auto-heal legacy email request (reason me email pada ho)
+    //         if (
+    //             $latestPendingEmailRequest &&
+    //             empty($latestPendingEmailRequest->new_email) &&
+    //             !empty($latestPendingEmailRequest->reason) &&
+    //             filter_var($latestPendingEmailRequest->reason, FILTER_VALIDATE_EMAIL)
+    //         ) {
+    //             $latestPendingEmailRequest->new_email = $latestPendingEmailRequest->reason;
+    //             $latestPendingEmailRequest->reason    = 'Email change requested by user';
+    //         }
+
+    //         // Format DOB
+    //         if ($user->date_of_birth) {
+    //             $user->date_of_birth = Carbon::parse($user->date_of_birth)
+    //                 ->format('Y-m-d');
+    //         }
+
+    //         $hasPurchasedMandatoryProduct = DB::table('order_lines')
+    //             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //             ->where('orders.user_id', $user->id)
+    //             ->where('order_lines.product_id', 32)
+    //             ->whereIn('orders.status', [
+    //                 'confirmed',
+    //                 'dispatched',
+    //                 'partial_dispatched',
+    //                 'shipped',
+    //                 'partial_shipped',
+    //                 'partial_delivered',
+    //                 'delivered',
+    //             ])
+    //             ->whereNull('orders.deleted_at')
+    //             ->exists();
+
+    //         $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+    //             ->whereHas('items', function ($query) {
+    //                 $query->where('product_id', 32);
+    //             })
+    //             ->exists();
+
+    //         $canBuy = (
+    //             $hasPurchasedMandatoryProduct ||
+    //             $hasMandatoryProductInCart
+    //         ) ? 1 : 0;
+
+    //         // Get rejection duration from settings
+    //         $rejectionDays = $this->getCorrectionRejectionDays();
+
+    //         $nextAllowedAt = null;
+    //         $canResubmit = true;
+
+    //         $latestCorrection = $user->latestCorrectionRequest;
+
+    //         if (
+    //             $latestCorrection &&
+    //             $latestCorrection->status === 'rejected' &&
+    //             $latestCorrection->rejected_at
+    //         ) {
+    //             $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+    //                 ->addDays($rejectionDays);
+
+    //             $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+    //         }
+
+    //         // Load distributor profile if distributor
+    //         if ($user->account_type === 'distributor') {
+    //             $user->load('distributorProfile');
+
+    //             if (!empty($user->distributor_id)) {
+    //                 $user->distributor_id = preg_replace('/-\d+$/', '', $user->distributor_id);
+    //             }
+    //         }
+
+    //         // Profile picture full URL
+    //         if (!empty($user->profile_picture)) {
+    //             $user->profile_picture = asset(
+    //                 'storage/profile_pictures/' . basename($user->profile_picture)
+    //             );
+    //         }
+
+    //         // Extra distributor link
+    //         $extra = [];
+
+    //         if ($user->account_type === 'distributor') {
+    //             $extra['distributor_link'] =
+    //                 'https://www.markupdesigns.net/indikonnect/distributor/'
+    //                 . $user->distributor_id;
+    //         }
+
+    //         $buybackActivateRaw = DB::table('settings')
+    //             ->where('key', 'buyback_activate')
+    //             ->value('value');
+    //         $buybackActivate = filter_var($buybackActivateRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    //         $buybackActivate = $buybackActivate ?? false;
+
+    //         // ─────────────────────────────────────────────
+    //         //  user ko array me convert karo aur
+    //         // latest_correction_request ko OVERRIDE karo
+    //         // (dono pending requests yahi key me bhejo)
+    //         // ─────────────────────────────────────────────
+    //         $userArray = $user->toArray();
+
+    //         $userArray['latest_correction_request'] = [
+    //             'phone' => $latestPendingPhoneRequest,
+    //             'email' => $latestPendingEmailRequest,
+    //         ];
+
+    //         return response()->json([
+    //             'status'  => true,
+    //             'message' => 'Profile fetched successfully',
+    //             'user'    => $userArray,
+    //             'extra'   => $extra,
+    //             'can_buy' => $canBuy,
+    //             'beneficiaries' => $beneficiaries,
+    //             // Correction rejection information
+    //             'buyback_activate'          => $buybackActivate,
+    //             'correction_rejection_days' => $rejectionDays,
+    //             'next_allowed_at'           => $nextAllowedAt
+    //                 ? $nextAllowedAt->format('Y-m-d H:i:s')
+    //                 : null,
+    //             'can_resubmit_correction'   => $canResubmit,
+
+    //         ], 200);
+    //     } catch (\Exception $e) {
+
+    //         Log::error('Profile API failed.', [
+    //             'user_id' => Auth::id(),
+    //             'error'   => $e->getMessage(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+
+    //     public function profile()
+    // {
+    //     try {
+
+    //         //$user = Auth::user();
+    //         $user = auth('sanctum')->user();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Unauthorized',
+    //             ], 401);
+    //         }
+
+    //         // NEW: decide whether to show distributor price
+    //         $showDistributorPrice = $this->shouldShowDistributorPrice($user->id);
+
+    //         // Load user relationships
+    //         $user->load([
+    //             'roles',
+    //             'latestCorrectionRequest',
+    //         ]);
+
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending PHONE request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'phone_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // ─────────────────────────────────────────────
+    //         // Latest pending EMAIL request
+    //         // ─────────────────────────────────────────────
+    //         $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'email_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // Get user beneficiaries
+    //         $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //             ->orderBy('created_at', 'desc')
+    //             ->get();
+
+    //         // Auto-heal legacy email request (reason me email pada ho)
+    //         if (
+    //             $latestPendingEmailRequest &&
+    //             empty($latestPendingEmailRequest->new_email) &&
+    //             !empty($latestPendingEmailRequest->reason) &&
+    //             filter_var($latestPendingEmailRequest->reason, FILTER_VALIDATE_EMAIL)
+    //         ) {
+    //             $latestPendingEmailRequest->new_email = $latestPendingEmailRequest->reason;
+    //             $latestPendingEmailRequest->reason    = 'Email change requested by user';
+    //         }
+
+    //         // Format DOB
+    //         if ($user->date_of_birth) {
+    //             $user->date_of_birth = Carbon::parse($user->date_of_birth)
+    //                 ->format('Y-m-d');
+    //         }
+
+    //         $hasPurchasedMandatoryProduct = DB::table('order_lines')
+    //             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //             ->where('orders.user_id', $user->id)
+    //             ->where('order_lines.product_id', 32)
+    //             ->whereIn('orders.status', [
+    //                 'confirmed',
+    //                 'dispatched',
+    //                 'partial_dispatched',
+    //                 'shipped',
+    //                 'partial_shipped',
+    //                 'partial_delivered',
+    //                 'delivered',
+    //             ])
+    //             ->whereNull('orders.deleted_at')
+    //             ->exists();
+
+    //         $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+    //             ->whereHas('items', function ($query) {
+    //                 $query->where('product_id', 32);
+    //             })
+    //             ->exists();
+
+    //         $canBuy = (
+    //             $hasPurchasedMandatoryProduct ||
+    //             $hasMandatoryProductInCart
+    //         ) ? 1 : 0;
+
+    //         // Get rejection duration from settings
+    //         $rejectionDays = $this->getCorrectionRejectionDays();
+
+    //         $nextAllowedAt = null;
+    //         $canResubmit = true;
+
+    //         $latestCorrection = $user->latestCorrectionRequest;
+
+    //         if (
+    //             $latestCorrection &&
+    //             $latestCorrection->status === 'rejected' &&
+    //             $latestCorrection->rejected_at
+    //         ) {
+    //             $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+    //                 ->addDays($rejectionDays);
+
+    //             $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+    //         }
+
+    //         // Load distributor profile if distributor
+    //         if ($user->account_type === 'distributor') {
+    //             $user->load('distributorProfile');
+
+    //             if (!empty($user->distributor_id)) {
+    //                 $user->distributor_id = preg_replace('/-\d+$/', '', $user->distributor_id);
+    //             }
+    //         }
+
+    //         // Profile picture full URL
+    //         if (!empty($user->profile_picture)) {
+    //             $user->profile_picture = asset(
+    //                 'storage/profile_pictures/' . basename($user->profile_picture)
+    //             );
+    //         }
+
+    //         // Extra distributor link
+    //         $extra = [];
+
+    //         if ($user->account_type === 'distributor') {
+
+    //             // Base URL from env (fallback to old hardcoded value if env missing)
+    //             $distributorFrontendUrl = rtrim(
+    //                 config('app.distributor_frontend_url', env(
+    //                     'DISTRIBUTOR_FRONTEND_URL',
+    //                     ''
+    //                 )),
+    //                 '/'
+    //             );
+
+    //             $extra['distributor_link'] = $distributorFrontendUrl
+    //                 . '/'
+    //                 . $user->distributor_id;
+    //         }
+
+    //         $buybackActivateRaw = DB::table('settings')
+    //             ->where('key', 'buyback_activate')
+    //             ->value('value');
+    //         $buybackActivate = filter_var($buybackActivateRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    //         $buybackActivate = $buybackActivate ?? false;
+
+    //         // ─────────────────────────────────────────────
+    //         //  user ko array me convert karo aur
+    //         // latest_correction_request ko OVERRIDE karo
+    //         // (dono pending requests yahi key me bhejo)
+    //         // ─────────────────────────────────────────────
+    //         $userArray = $user->toArray();
+
+    //         $userArray['latest_correction_request'] = [
+    //             'phone' => $latestPendingPhoneRequest,
+    //             'email' => $latestPendingEmailRequest,
+    //         ];
+
+    //         return response()->json([
+    //             'status'  => true,
+    //             'message' => 'Profile fetched successfully',
+    //             'user'    => $userArray,
+    //             'extra'   => $extra,
+    //             'can_buy' => $canBuy,
+    //             'beneficiaries' => $beneficiaries,
+    //             // Correction rejection information
+    //             'buyback_activate'          => $buybackActivate,
+    //             'correction_rejection_days' => $rejectionDays,
+    //             'next_allowed_at'           => $nextAllowedAt
+    //                 ? $nextAllowedAt->format('Y-m-d H:i:s')
+    //                 : null,
+    //             'can_resubmit_correction'   => $canResubmit,
+
+    //             // NEW
+    //             'show_distributor_price'    => $showDistributorPrice,
+
+    //         ], 200);
+    //     } catch (\Exception $e) {
+
+    //         Log::error('Profile API failed.', [
+    //             'user_id' => Auth::id(),
+    //             'error'   => $e->getMessage(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+
+    //     public function profile()
+    // {
+    //     try {
+
+    //         $user = auth('sanctum')->user();
+
+    //         if (!$user) {
+    //             return response()->json([
+    //                 'status'  => false,
+    //                 'message' => 'Unauthorized',
+    //             ], 401);
+    //         }
+
+    //         // Distributor pricing and Ignite membership details
+    //         $pricingDetails = $this->getDistributorPricingDetails($user);
+
+    //         $showDistributorPrice = $pricingDetails['show_distributor_price'];
+    //         $qualifiedAt = $pricingDetails['qualified_at'];
+    //         $membershipStatus = $pricingDetails['membership_status'];
+
+    //         // Load user relationships
+    //         $user->load([
+    //             'roles',
+    //             'latestCorrectionRequest',
+    //         ]);
+
+    //         // Latest pending PHONE request
+    //         $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'phone_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // Latest pending EMAIL request
+    //         $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
+    //             ->where('type', 'email_request')
+    //             ->where('status', 'pending')
+    //             ->latest('id')
+    //             ->first();
+
+    //         // Get user beneficiaries
+    //         $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //             ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //             ->orderBy('created_at', 'desc')
+    //             ->get();
+
+    //         // Auto-heal legacy email request
+    //         if (
+    //             $latestPendingEmailRequest &&
+    //             empty($latestPendingEmailRequest->new_email) &&
+    //             !empty($latestPendingEmailRequest->reason) &&
+    //             filter_var(
+    //                 $latestPendingEmailRequest->reason,
+    //                 FILTER_VALIDATE_EMAIL
+    //             )
+    //         ) {
+    //             $latestPendingEmailRequest->new_email =
+    //                 $latestPendingEmailRequest->reason;
+
+    //             $latestPendingEmailRequest->reason =
+    //                 'Email change requested by user';
+    //         }
+
+    //         // Format DOB
+    //         if ($user->date_of_birth) {
+    //             $user->date_of_birth = Carbon::parse($user->date_of_birth)
+    //                 ->format('Y-m-d');
+    //         }
+
+    //         // Check mandatory product purchase
+    //         $hasPurchasedMandatoryProduct = DB::table('order_lines')
+    //             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //             ->where('orders.user_id', $user->id)
+    //             ->where('order_lines.product_id', 32)
+    //             ->whereIn('orders.status', [
+    //                 'confirmed',
+    //                 'dispatched',
+    //                 'partial_dispatched',
+    //                 'shipped',
+    //                 'partial_shipped',
+    //                 'partial_delivered',
+    //                 'delivered',
+    //             ])
+    //             ->whereNull('orders.deleted_at')
+    //             ->exists();
+
+    //         // Check mandatory product in cart
+    //         $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
+    //             ->whereHas('items', function ($query) {
+    //                 $query->where('product_id', 32);
+    //             })
+    //             ->exists();
+
+    //         $canBuy = (
+    //             $hasPurchasedMandatoryProduct ||
+    //             $hasMandatoryProductInCart
+    //         ) ? 1 : 0;
+
+    //         // Get rejection duration from settings
+    //         $rejectionDays = $this->getCorrectionRejectionDays();
+
+    //         $nextAllowedAt = null;
+    //         $canResubmit = true;
+
+    //         $latestCorrection = $user->latestCorrectionRequest;
+
+    //         if (
+    //             $latestCorrection &&
+    //             $latestCorrection->status === 'rejected' &&
+    //             $latestCorrection->rejected_at
+    //         ) {
+    //             $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
+    //                 ->addDays($rejectionDays);
+
+    //             $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+    //         }
+
+    //         // Load distributor profile if distributor
+    //         if ($user->account_type === 'distributor') {
+
+    //             $user->load('distributorProfile');
+
+    //             if (!empty($user->distributor_id)) {
+    //                 $user->distributor_id = preg_replace(
+    //                     '/-\d+$/',
+    //                     '',
+    //                     $user->distributor_id
+    //                 );
+    //             }
+    //         }
+
+    //         // Profile picture full URL
+    //         if (!empty($user->profile_picture)) {
+    //             $user->profile_picture = asset(
+    //                 'storage/profile_pictures/' .
+    //                 basename($user->profile_picture)
+    //             );
+    //         }
+
+    //         // Extra distributor link
+    //         $extra = [];
+
+    //         if ($user->account_type === 'distributor') {
+
+    //             $distributorFrontendUrl = rtrim(
+    //                 config(
+    //                     'app.distributor_frontend_url',
+    //                     env('DISTRIBUTOR_FRONTEND_URL', '')
+    //                 ),
+    //                 '/'
+    //             );
+
+    //             $extra['distributor_link'] = $distributorFrontendUrl
+    //                 . '/'
+    //                 . $user->distributor_id;
+    //         }
+
+    //         // Buyback activation setting
+    //         $buybackActivateRaw = DB::table('settings')
+    //             ->where('key', 'buyback_activate')
+    //             ->value('value');
+
+    //         $buybackActivate = filter_var(
+    //             $buybackActivateRaw,
+    //             FILTER_VALIDATE_BOOLEAN,
+    //             FILTER_NULL_ON_FAILURE
+    //         );
+
+    //         $buybackActivate = $buybackActivate ?? false;
+
+    //         // Convert user into array
+    //         $userArray = $user->toArray();
+
+    //         // Override latest correction requests
+    //         $userArray['latest_correction_request'] = [
+    //             'phone' => $latestPendingPhoneRequest,
+    //             'email' => $latestPendingEmailRequest,
+    //         ];
+
+    //         return response()->json([
+    //             'status'        => true,
+    //             'message'       => 'Profile fetched successfully',
+    //             'user'          => $userArray,
+    //             'extra'         => $extra,
+    //             'can_buy'       => $canBuy,
+    //             'beneficiaries' => $beneficiaries,
+
+    //             // Correction rejection information
+    //             'buyback_activate'          => $buybackActivate,
+    //             'correction_rejection_days' => $rejectionDays,
+
+    //             'next_allowed_at' => $nextAllowedAt
+    //                 ? $nextAllowedAt->format('Y-m-d H:i:s')
+    //                 : null,
+
+    //             'can_resubmit_correction' => $canResubmit,
+
+    //             // Distributor pricing
+    //             'show_distributor_price' => (bool) $showDistributorPrice,
+
+    //             // Ignite membership information
+    //             'qualified_at'      => $qualifiedAt,
+    //             'membership_status' => $membershipStatus,
+
+    //         ], 200);
+
+    //     } catch (\Exception $e) {
+
+    //         Log::error('Profile API failed.', [
+    //             'user_id' => auth('sanctum')->id(),
+    //             'error'   => $e->getMessage(),
+    //         ]);
+
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => 'Unable to fetch profile.',
+    //         ], 500);
+    //     }
+    // }
+
     public function profile()
     {
         try {
 
-            //$user = Auth::user();
             $user = auth('sanctum')->user();
 
             if (!$user) {
@@ -6701,24 +8879,28 @@ class AuthController extends Controller
                 ], 401);
             }
 
+            // Distributor pricing and Ignite membership details
+            // Fetch before modifying distributor_id
+            $pricingDetails = $this->getDistributorPricingDetails($user);
+
+            $showDistributorPrice = (bool) $pricingDetails['show_distributor_price'];
+            $qualifiedAt = $pricingDetails['qualified_at'];
+            $membershipStatus = $pricingDetails['membership_status'];
+
             // Load user relationships
             $user->load([
                 'roles',
                 'latestCorrectionRequest',
             ]);
 
-            // ─────────────────────────────────────────────
             // Latest pending PHONE request
-            // ─────────────────────────────────────────────
             $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
                 ->where('type', 'phone_request')
                 ->where('status', 'pending')
                 ->latest('id')
                 ->first();
 
-            // ─────────────────────────────────────────────
             // Latest pending EMAIL request
-            // ─────────────────────────────────────────────
             $latestPendingEmailRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
                 ->where('type', 'email_request')
                 ->where('status', 'pending')
@@ -6731,15 +8913,21 @@ class AuthController extends Controller
                 ->orderBy('created_at', 'desc')
                 ->get();
 
-            // Auto-heal legacy email request (reason me email pada ho)
+            // Auto-heal legacy email request
             if (
                 $latestPendingEmailRequest &&
                 empty($latestPendingEmailRequest->new_email) &&
                 !empty($latestPendingEmailRequest->reason) &&
-                filter_var($latestPendingEmailRequest->reason, FILTER_VALIDATE_EMAIL)
+                filter_var(
+                    $latestPendingEmailRequest->reason,
+                    FILTER_VALIDATE_EMAIL
+                )
             ) {
-                $latestPendingEmailRequest->new_email = $latestPendingEmailRequest->reason;
-                $latestPendingEmailRequest->reason    = 'Email change requested by user';
+                $latestPendingEmailRequest->new_email =
+                    $latestPendingEmailRequest->reason;
+
+                $latestPendingEmailRequest->reason =
+                    'Email change requested by user';
             }
 
             // Format DOB
@@ -6748,6 +8936,7 @@ class AuthController extends Controller
                     ->format('Y-m-d');
             }
 
+            // Check mandatory product purchase
             $hasPurchasedMandatoryProduct = DB::table('order_lines')
                 ->join('orders', 'orders.id', '=', 'order_lines.order_id')
                 ->where('orders.user_id', $user->id)
@@ -6764,6 +8953,7 @@ class AuthController extends Controller
                 ->whereNull('orders.deleted_at')
                 ->exists();
 
+            // Check mandatory product in cart
             $hasMandatoryProductInCart = \App\Models\Cart::where('user_id', $user->id)
                 ->whereHas('items', function ($query) {
                     $query->where('product_id', 32);
@@ -6788,25 +8978,34 @@ class AuthController extends Controller
                 $latestCorrection->status === 'rejected' &&
                 $latestCorrection->rejected_at
             ) {
-                $nextAllowedAt = Carbon::parse($latestCorrection->rejected_at)
-                    ->addDays($rejectionDays);
+                $nextAllowedAt = Carbon::parse(
+                    $latestCorrection->rejected_at
+                )->addDays($rejectionDays);
 
-                $canResubmit = now()->greaterThanOrEqualTo($nextAllowedAt);
+                $canResubmit = now()->greaterThanOrEqualTo(
+                    $nextAllowedAt
+                );
             }
 
             // Load distributor profile if distributor
             if ($user->account_type === 'distributor') {
+
                 $user->load('distributorProfile');
 
                 if (!empty($user->distributor_id)) {
-                    $user->distributor_id = preg_replace('/-\d+$/', '', $user->distributor_id);
+                    $user->distributor_id = preg_replace(
+                        '/-\d+$/',
+                        '',
+                        $user->distributor_id
+                    );
                 }
             }
 
             // Profile picture full URL
             if (!empty($user->profile_picture)) {
                 $user->profile_picture = asset(
-                    'storage/profile_pictures/' . basename($user->profile_picture)
+                    'storage/profile_pictures/' .
+                        basename($user->profile_picture)
                 );
             }
 
@@ -6814,57 +9013,456 @@ class AuthController extends Controller
             $extra = [];
 
             if ($user->account_type === 'distributor') {
-                $extra['distributor_link'] =
-                    'https://www.markupdesigns.net/indikonnect/distributor/'
+
+                $distributorFrontendUrl = rtrim(
+                    config(
+                        'app.distributor_frontend_url',
+                        env('DISTRIBUTOR_FRONTEND_URL', '')
+                    ),
+                    '/'
+                );
+
+                $extra['distributor_link'] = $distributorFrontendUrl
+                    . '/'
                     . $user->distributor_id;
             }
 
+            // Buyback activation setting
             $buybackActivateRaw = DB::table('settings')
                 ->where('key', 'buyback_activate')
                 ->value('value');
-            $buybackActivate = filter_var($buybackActivateRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+            $buybackActivate = filter_var(
+                $buybackActivateRaw,
+                FILTER_VALIDATE_BOOLEAN,
+                FILTER_NULL_ON_FAILURE
+            );
+
             $buybackActivate = $buybackActivate ?? false;
 
-            // ─────────────────────────────────────────────
-            //  user ko array me convert karo aur
-            // latest_correction_request ko OVERRIDE karo
-            // (dono pending requests yahi key me bhejo)
-            // ─────────────────────────────────────────────
+            // Convert user into array
             $userArray = $user->toArray();
 
+            // Override latest correction requests
             $userArray['latest_correction_request'] = [
                 'phone' => $latestPendingPhoneRequest,
                 'email' => $latestPendingEmailRequest,
             ];
 
             return response()->json([
-                'status'  => true,
-                'message' => 'Profile fetched successfully',
-                'user'    => $userArray,
-                'extra'   => $extra,
-                'can_buy' => $canBuy,
+                'status'        => true,
+                'message'       => 'Profile fetched successfully',
+                'user'          => $userArray,
+                'extra'         => $extra,
+                'can_buy'       => $canBuy,
                 'beneficiaries' => $beneficiaries,
+
                 // Correction rejection information
                 'buyback_activate'          => $buybackActivate,
                 'correction_rejection_days' => $rejectionDays,
-                'next_allowed_at'           => $nextAllowedAt
+
+                'next_allowed_at' => $nextAllowedAt
                     ? $nextAllowedAt->format('Y-m-d H:i:s')
                     : null,
-                'can_resubmit_correction'   => $canResubmit,
+
+                'can_resubmit_correction' => $canResubmit,
+
+                // Distributor pricing
+                'show_distributor_price' => $showDistributorPrice,
+
+                // Ignite membership information
+                'qualified_at'      => $qualifiedAt,
+                'membership_status' => $membershipStatus,
 
             ], 200);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
 
-            Log::error('Profile API failed.', [
-                'user_id' => Auth::id(),
+            self::runLogSafely(fn () => Log::error('Profile API failed.', [
+                'user_id' => auth('sanctum')->id(),
                 'error'   => $e->getMessage(),
-            ]);
+            ]));
 
             return response()->json([
                 'status'  => false,
-                'message' => $e->getMessage(),
+                'message' => 'Unable to fetch profile.',
             ], 500);
         }
+    }
+
+    /**
+     * show_distributor_price = true ONLY if user has at least one order where:
+     *   - order.status NOT IN ('pending', 'payment_failed', 'cancelled', 'refunded')
+     *   - AND that order line's product has commission_value NOT IN (0, null, "", "0", "0.00")
+     */
+    // protected function shouldShowDistributorPrice(?int $userId): bool
+    // {
+    //     if (!$userId) {
+    //         return false;
+    //     }
+
+    //     return \DB::table('order_lines')
+    //         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //         ->join('products', 'products.id', '=', 'order_lines.product_id')
+    //         ->where('orders.user_id', $userId)
+    //         ->whereNull('orders.deleted_at')
+    //         ->whereNotIn('orders.status', ['pending', 'payment_failed', 'cancelled', 'refunded'])
+    //         ->whereNotNull('products.commission_value')
+    //         ->where('products.commission_value', '!=', '')
+    //         ->where('products.commission_value', '!=', 0)
+    //         ->where('products.commission_value', '!=', '0')
+    //         ->where('products.commission_value', '!=', '0.00')
+    //         ->exists();
+    // }
+
+    /**
+     * Check whether distributor price should be displayed.
+     */
+// protected function shouldShowDistributorPrice(?int $userId): bool
+// {
+//     if (!$userId) {
+//         return false;
+//     }
+
+//     $user = User::find($userId);
+
+//     if (!$user) {
+//         return false;
+//     }
+
+//     $pricingDetails = $this->getDistributorPricingDetails($user);
+
+//     return (bool) $pricingDetails['show_distributor_price'];
+// }
+
+    /**
+     * Check whether the user is eligible for distributor pricing.
+     */
+    protected function shouldShowDistributorPrice(?int $userId): bool
+    {
+        if (!$userId) {
+            return false;
+        }
+
+        $user = User::find($userId);
+
+        if (!$user) {
+            return false;
+        }
+
+        $pricingDetails = $this->getDistributorPricingDetails($user);
+
+        return (bool) $pricingDetails['show_distributor_price'];
+    }
+
+    /**
+     * Get BA pricing eligibility and Ignite membership details.
+     */
+// protected function getDistributorPricingDetails(User $user): array
+// {
+//     $result = [
+//         'show_distributor_price' => false,
+//         'qualified_at'           => null,
+//         'membership_status'      => null,
+//     ];
+
+//     // Only registered distributors are eligible
+//     if (
+//         $user->account_type !== 'distributor' ||
+//         (int) $user->is_registered !== 1 ||
+//         empty($user->distributor_id)
+//     ) {
+//         return $result;
+//     }
+
+//     /*
+//     |--------------------------------------------------------------------------
+//     | STEP 1: Check first successful commissionable product purchase
+//     |--------------------------------------------------------------------------
+//     */
+
+//     $hasPurchasedProduct = DB::table('order_lines')
+//         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+//         ->join('products', 'products.id', '=', 'order_lines.product_id')
+//         ->where('orders.user_id', $user->id)
+//         ->whereNull('orders.deleted_at')
+//         ->whereIn('orders.status', [
+//             'confirmed',
+//             'dispatched',
+//             'partial_dispatched',
+//             'shipped',
+//             'partial_shipped',
+//             'partial_delivered',
+//             'delivered',
+//         ])
+//         ->whereNotNull('products.commission_value')
+//         ->where('products.commission_value', '>', 0)
+//         ->exists();
+
+//     $result['show_distributor_price'] = $hasPurchasedProduct;
+
+//     /*
+//     |--------------------------------------------------------------------------
+//     | STEP 2: Fetch Ignite membership details
+//     |--------------------------------------------------------------------------
+//     */
+
+//     try {
+
+//         // Normalize BA ID to TC-001
+//         $baId = preg_replace(
+//             '/(?:-\d{3,})+$/',
+//             '',
+//             strtoupper(trim($user->distributor_id))
+//         ) . '-001';
+
+//         $cacheKey = 'ignite_ba_pricing_details:' . $baId;
+
+//         // Check cached membership details
+//         $member = Cache::get($cacheKey);
+
+//         if (!is_array($member)) {
+
+//             // Use existing Ignite helper function
+//             $response = $this->getPlacementMemberDetails($baId);
+
+//             if (
+//                 (string) ($response['code'] ?? '') !==
+//                 (string) ResultCode::OK->value ||
+//                 empty($response['data']['member_id'])
+//             ) {
+//                 Log::warning('[Ignite] BA membership details failed', [
+//                     'user_id' => $user->id,
+//                     'ba_id'   => $baId,
+//                     'code'    => $response['code'] ?? null,
+//                     'message' => $response['msg']
+//                         ?? $response['message']
+//                         ?? null,
+//                 ]);
+
+//                 return $result;
+//             }
+
+//             $data = $response['data'] ?? [];
+
+//             $member = [
+//                 'qualified_at' => $data['qualified_at'] ?? null,
+
+//                 'membership_status' => $data['membership_status'] ?? null,
+//             ];
+
+//             // Cache Ignite membership details for 5 minutes
+//             Cache::put(
+//                 $cacheKey,
+//                 $member,
+//                 now()->addMinutes(5)
+//             );
+//         }
+
+//         /*
+//         |--------------------------------------------------------------------------
+//         | STEP 3: Set membership information
+//         |--------------------------------------------------------------------------
+//         */
+
+//         $result['qualified_at'] = $member['qualified_at'] ?? null;
+
+//         $result['membership_status'] = $member['membership_status'] ?? null;
+
+//         // Check whether BA is qualified
+//         $isQualified = !empty($result['qualified_at']);
+
+//         // Check whether BA is activated
+//         $isActivated = strtolower(
+//             trim((string) $result['membership_status'])
+//         ) === 'active';
+
+//         /*
+//         |--------------------------------------------------------------------------
+//         | STEP 4: Final distributor price eligibility
+//         |--------------------------------------------------------------------------
+//         |
+//         | BA Price = true when:
+//         |
+//         | 1. First eligible product purchased
+//         | OR
+//         | 2. BA is Qualified AND Activated
+//         |
+//         */
+
+//         $result['show_distributor_price'] = (
+//             $hasPurchasedProduct ||
+//             ($isQualified && $isActivated)
+//         );
+
+//         Log::info('[Ignite] BA pricing details', [
+//             'user_id'                => $user->id,
+//             'ba_id'                  => $baId,
+//             'has_purchased_product'  => $hasPurchasedProduct,
+//             'qualified_at'           => $result['qualified_at'],
+//             'membership_status'      => $result['membership_status'],
+//             'is_qualified'           => $isQualified,
+//             'is_activated'           => $isActivated,
+//             'show_distributor_price' => $result['show_distributor_price'],
+//         ]);
+
+//     } catch (\Throwable $e) {
+
+//         Log::error('[Ignite] BA pricing details error', [
+//             'user_id' => $user->id,
+//             'error'   => $e->getMessage(),
+//         ]);
+
+//         // Retain local purchase eligibility if Ignite fails
+//     }
+
+//     return $result;
+// }
+
+    /**
+     * Get distributor pricing eligibility and Ignite membership details.
+     */
+    protected function getDistributorPricingDetails(User $user): array
+    {
+        $result = [
+            'show_distributor_price' => false,
+            'qualified_at'           => null,
+            'membership_status'      => null,
+        ];
+
+        // Same distributor condition as Dashboard API
+        if (
+            !$user->isDistributor() ||
+            empty($user->distributor_id)
+        ) {
+            return $result;
+        }
+
+        /*
+    |--------------------------------------------------------------------------
+    | STEP 1: Check first successful commissionable product purchase
+    |--------------------------------------------------------------------------
+    */
+
+        $hasPurchasedProduct = DB::table('order_lines')
+            ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+            ->join('products', 'products.id', '=', 'order_lines.product_id')
+            ->where('orders.user_id', $user->id)
+            ->whereNull('orders.deleted_at')
+            ->whereIn('orders.status', [
+                'confirmed',
+                'dispatched',
+                'partial_dispatched',
+                'shipped',
+                'partial_shipped',
+                'partial_delivered',
+                'delivered',
+            ])
+            ->whereNotNull('products.commission_value')
+            ->where('products.commission_value', '>', 0)
+            ->exists();
+
+        // Default eligibility based on successful local purchase
+        $result['show_distributor_price'] = $hasPurchasedProduct;
+
+        /*
+    |--------------------------------------------------------------------------
+    | STEP 2: Fetch Ignite member details
+    |--------------------------------------------------------------------------
+    | Exactly the same SDK call as UserDashboardController.
+    | Do not modify BA ID or append -001.
+    */
+
+        $baId = $user->distributor_id;
+
+        try {
+
+            $response = $this->ignite->memberDetails($baId);
+
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                self::runLogSafely(fn () => Log::warning('[Profile] Ignite memberDetails failed', [
+                    'user_id' => $user->id,
+                    'ba_id'   => $baId,
+                    'code'    => $response['code'] ?? null,
+                    'message' => $response['msg']
+                        ?? $response['message']
+                        ?? null,
+                ]));
+
+                return $result;
+            }
+
+            $data = $response['data'] ?? [];
+
+            /*
+        |--------------------------------------------------------------------------
+        | STEP 3: Extract membership details
+        |--------------------------------------------------------------------------
+        | Same fields as Dashboard API.
+        */
+
+            $result['qualified_at'] =
+                $data['qualified_at'] ?? null;
+
+            $result['membership_status'] =
+                $data['membership_status'] ?? null;
+
+            /*
+        |--------------------------------------------------------------------------
+        | STEP 4: Check qualification and activation
+        |--------------------------------------------------------------------------
+        */
+
+            $isQualified = !empty($result['qualified_at']);
+
+            $isActivated = strtolower(
+                trim((string) $result['membership_status'])
+            ) === 'active';
+
+            /*
+        |--------------------------------------------------------------------------
+        | STEP 5: Final BA pricing eligibility
+        |--------------------------------------------------------------------------
+        |
+        | TRUE:
+        | - First successful commissionable product purchase
+        | OR
+        | - Existing Qualified AND Active BA
+        |
+        | FALSE:
+        | - No eligible purchase and not Qualified & Active
+        |
+        */
+
+            $result['show_distributor_price'] = (
+                $hasPurchasedProduct ||
+                ($isQualified && $isActivated)
+            );
+
+            self::runLogSafely(fn () => Log::info('[Profile] Ignite membership details', [
+                'user_id'                => $user->id,
+                'ba_id'                  => $baId,
+                'qualified_at'           => $result['qualified_at'],
+                'membership_status'      => $result['membership_status'],
+                'has_purchased_product'  => $hasPurchasedProduct,
+                'is_qualified'           => $isQualified,
+                'is_activated'           => $isActivated,
+                'show_distributor_price' => $result['show_distributor_price'],
+            ]));
+        } catch (\Throwable $e) {
+
+            self::runLogSafely(fn () => Log::error('[Profile] Ignite memberDetails exception', [
+                'user_id' => $user->id,
+                'ba_id'   => $baId,
+                'error'   => $e->getMessage(),
+            ]));
+
+            // Retain local purchase eligibility if Ignite API fails
+        }
+
+        return $result;
     }
 
 
@@ -7136,6 +9734,9 @@ class AuthController extends Controller
         DYNAMIC VALIDATION
         --------------------------------
         */
+            if ($request->filled('phone') && self::contactPhoneKey((string)$request->phone) !== self::contactPhoneKey((string)$user->phone)) {
+                return $this->portalAuthError('CONTACT_VERIFICATION_REQUIRED', 'Contact changes require verified account recovery. Please contact support.', 409);
+            }
             $accountType = $request->account_type ?? $user->account_type;
 
             $rules = [
@@ -7202,9 +9803,24 @@ class AuthController extends Controller
         UPDATE USER DATA
         --------------------------------
         */
+            // KYC changes must use the controlled registration / verified support flow.
+            // Allow an unchanged value echoed by existing clients; ignore blank optional fields.
+            // Reject new or changed identities BEFORE making unrelated profile writes.
+            if ($accountType === 'distributor') {
+                $existingProfile = DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first();
+                foreach (['aadhaar', 'pan'] as $identityType) {
+                    $identityField = 'encrypted_' . $identityType;
+                    if (!$request->filled($identityField)) { continue; }
+                    $incoming = self::readRegistrationKyc($identityType, $request->input($identityField));
+                    $existing = self::readRegistrationKyc($identityType, $existingProfile?->getRawOriginal($identityField));
+                    if ($incoming === null || $existing === null || !hash_equals($existing, $incoming)) {
+                        return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Identity changes require verified registration or support. Please contact support.', 409);
+                    }
+                }
+            }
             $data = [
                 'full_name' => $request->full_name ?? $user->full_name,
-                'phone' => $request->phone ?? $user->phone,
+                'phone' => $user->phone,
                 'country' => $request->country ?? $user->country,
             ];
 
@@ -7232,7 +9848,7 @@ class AuthController extends Controller
                     );
                     $user->update(['role_id' => $distributorRole->id]);
                 } else {
-                    Log::error("distributor role not found in database");
+                    self::runLogSafely(fn () => Log::error("distributor role not found in database"));
                     return response()->json([
                         'status' => false,
                         'message' => 'Role configuration error. Please contact admin.'
@@ -7273,13 +9889,8 @@ class AuthController extends Controller
                     'user_id' => $user->id,
                 ];
 
-                // Only update KYC fields if provided
-                if ($request->has('encrypted_aadhaar')) {
-                    $businessData['encrypted_aadhaar'] = $request->encrypted_aadhaar;
-                }
-                if ($request->has('encrypted_pan')) {
-                    $businessData['encrypted_pan'] = $request->encrypted_pan;
-                }
+                // Aadhaar/PAN are never rewritten through a generic profile update.
+                // Other existing business profile fields retain their original behavior.
                 if ($request->has('encrypted_bank_account')) {
                     $businessData['encrypted_bank_account'] = $request->encrypted_bank_account;
                 }
@@ -7372,7 +9983,7 @@ class AuthController extends Controller
             $admin = Admin::first();
 
             if (!$admin) {
-                Log::warning('No admin found in admins table');
+                self::runLogSafely(fn () => Log::warning('No admin found in admins table'));
                 return;
             }
 
@@ -7389,14 +10000,14 @@ class AuthController extends Controller
                 'updated_at' => now(),
             ]);
         } catch (\Exception $e) {
-            Log::error(
+            self::runLogSafely(fn () => Log::error(
                 'Failed to send admin notification: ' . $e->getMessage(),
                 [
                     'type' => $type,
                     'user_id' => $userId,
                     'error' => $e->getMessage(),
                 ]
-            );
+            ));
         }
     }
 
@@ -7446,197 +10057,473 @@ class AuthController extends Controller
     /**
      * Forgot Password - Send OTP
      */
+    /** Detect duplicate contacts and missing required distributor contacts.
+     * A missing contact is a correction requirement, not a duplicate database value.
+     * Preserve the existing customer registration/contact policy.
+     */
+    private function identityConflicts(User $user): array
+    {
+        $conflicts = [];
+        foreach (['email', 'phone'] as $field) {
+            $value = trim((string) $user->{$field});
+            if ($value === '') {
+                if ($user->account_type === 'distributor') { $conflicts[] = $field; }
+                continue;
+            }
+            if (self::contactLookupQuery($field, $value)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+                $conflicts[] = $field;
+                continue;
+            }
+            try { $this->assertHistoricalContactOwner($field, $value, (int) $user->id); }
+            catch (\Illuminate\Validation\ValidationException $e) {
+                if ($e->status !== 409) { throw $e; }
+                request()->attributes->remove('registration_conflict_code');
+                $conflicts[] = $field;
+            }
+        }
+        return $conflicts;
+    }
+
+    /** Also used by middleware for previously issued sessions. Never returns credentials or correction tokens. */
+    public function hasUnresolvedContactConflict(User $user): bool
+    { return (bool)$this->identityConflicts($user); }
+
+    public function enforcePortalIdentity(User $user): void
+    {
+        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) {
+            $this->portalReviewRequired($user);
+        }
+        $this->assertPortalIdentity($user);
+        if ($this->identityConflicts($user)) {
+            $this->duplicateRegistration('account', 'IDENTITY_UPDATE_REQUIRED', 'Please correct your contact details before signing in. Return to login or contact support.', 409);
+        }
+    }
+
+    private function identityVersion(User $user): string
+    {
+        return hash_hmac('sha256', json_encode([(int)$user->id, $user->account_type, (string)$user->distributor_id,
+            (string)$user->email, (string)$user->phone, (string)$user->password, (string)$user->email_verified_at,
+            (string)$user->phone_verified_at, (bool)$user->is_active, (bool)$user->is_registered, (string)$user->distributor_status], JSON_THROW_ON_ERROR), (string)config('app.key'));
+    }
+
+    private function identityFactorEligible(User $user, string $factor): bool
+    {
+        $value = trim((string)$user->{$factor});
+        if ($value === '' || in_array($factor, $this->identityConflicts($user), true)) { return false; }
+        return $factor === 'email' ? (bool)$user->email_verified_at && filter_var($value, FILTER_VALIDATE_EMAIL) !== false
+            : (bool)$user->phone_verified_at && self::validPortalPhone($value);
+    }
+
+    /** A correction capability is not a Sanctum token. It is scoped to one user and one contact. */
+    private function beginIdentityCorrection(User $user, bool $phoneOtpProven = false, bool $customerStart = false): JsonResponse
+    {
+        $this->assertPortalIdentity($user);
+        $fields = $this->identityConflicts($user);
+        if (count($fields) !== 1) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409); }
+        $field = $fields[0];
+        $factor = $field === 'email' ? 'phone' : 'email';
+        if ($customerStart && ($user->account_type !== 'customer' || $field !== 'phone')) {
+            return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
+        }
+        if (!$this->identityFactorEligible($user, $factor)) {
+            return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'No independent verified contact is available. Please contact support.', 409);
+        }
+        $token = bin2hex(random_bytes(32));
+        $key = 'idk:identity:correction:v1:' . hash('sha256', $token);
+        $phase = $phoneOtpProven && $factor === 'phone' ? 'owner_verified' : 'owner_pending';
+        $record = ['uid'=>(int)$user->id, 'version'=>$this->identityVersion($user), 'field'=>$field, 'factor'=>$factor,
+            'phase'=>$phase, 'expires'=>now()->addMinutes(15)->timestamp];
+        if (!Cache::put($key, $record, 900)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503); }
+        return response()->json(['status'=>false, 'code'=>'IDENTITY_UPDATE_REQUIRED', 'message'=>'Please verify ownership and update your contact details before signing in.',
+            'portal_access'=>false, 'correction_token'=>$token, 'field'=>$field, 'factor'=>$factor, 'phase'=>$phase, 'expires_in'=>900], 409)->header('Cache-Control','no-store');
+    }
+
+    /** Customer whose phone is ambiguous may prove a unique, previously verified email, for correction ONLY. */
+    public function startCustomerIdentityCorrection(Request $request): JsonResponse
+    {
+        $request->validate(['phone'=>'required|string|max:24','email'=>'required|email|max:255']);
+        $lock = null;
+        try {
+            if ($limited = $this->portalRateLimit($request, 'identity-start', self::contactPhoneKey((string)$request->phone), 5, 25, 900)) { return $limited; }
+            $matches = self::contactLookupQuery('email', (string)$request->email)->useWritePdo()->limit(2)->get();
+            $user = $matches->count() === 1 ? $matches->first() : null;
+            if (!$user || $user->account_type !== 'customer' || !$user->is_registered || !$user->is_active ||
+                self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone)) {
+                return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
+            }
+            $lock = $this->portalAccountLock((int)$user->id);
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            if ($user->account_type !== 'customer' || self::contactEmailKey((string)$user->email) !== self::contactEmailKey((string)$request->email) ||
+                self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone)) {
+                return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
+            }
+            return $this->beginIdentityCorrection($user, false, true);
+        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
+        catch (\Throwable $e) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503); }
+        finally { if ($lock) { $lock->release(); } }
+    }
+
+    private function identitySendOtp(User $user, string $field, string $destination, string $otp): void
+    {
+        if ($field === 'phone') { $this->deliverRegistrationSms(self::contactPhoneKey($destination), $otp); }
+        else { Mail::mailer('mailgun')->to($destination)->send(new EmailVerificationOtpMail($user, $otp)); }
+    }
+
+    private function identityNewValue(string $field, string $value): string
+    {
+        $value = $field === 'email' ? self::contactEmailKey($value) : self::contactPhoneKey($value);
+        if (($field === 'email' && !filter_var($value, FILTER_VALIDATE_EMAIL)) ||
+            ($field === 'phone' && !preg_match('/^\+91[6-9][0-9]{9}$/D', $value))) {
+            $this->duplicateRegistration($field, 'INVALID_CONTACT', 'Enter a valid new contact.', 422);
+        }
+        return $value;
+    }
+
+    private function assertIdentityNewUnique(User $user, string $field, string $value): void
+    {
+        if (self::contactLookupQuery($field, $value)->useWritePdo()->exists()) {
+            $this->duplicateRegistration($field, $field === 'email' ? 'DUPLICATE_EMAIL' : 'DUPLICATE_PHONE', 'This contact is already in use. Enter a different one.', 409);
+        }
+        $this->assertHistoricalContactOwner($field, $value, (int)$user->id);
+    }
+
+    /** Admin-only, after independently verifying ownership against a support case. No automatic account merge. */
+    public function authorizeIdentityCorrection(Request $request): JsonResponse
+    {
+        $admin = $request->user();
+        abort_unless($admin instanceof Admin && $admin->hasPermission('identity-correction'), 403);
+        $request->validate(['user_id'=>'required|integer|min:1','field'=>'required|in:phone,email','new_contact'=>'required|string|max:255',
+            'case_reference'=>'required|string|max:100','ownership_verified'=>'required|accepted']);
+        $lock = null;
+        try {
+            $lock = $this->portalAccountLock((int)$request->user_id);
+            $user = User::query()->useWritePdo()->find($request->user_id);
+            if (!$user) { return $this->portalAuthError('ACCOUNT_UNAVAILABLE','Account not found.',404); }
+            $this->assertPortalIdentity($user);
+            $field = (string)$request->field;
+            if (!in_array($field,$this->identityConflicts($user),true)) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED','Selected field has no current missing or duplicate contact conflict.',409); }
+            $new = $this->identityNewValue($field,(string)$request->new_contact);
+            $this->assertIdentityNewUnique($user,$field,$new);
+            $token = bin2hex(random_bytes(32));
+            $key = 'idk:identity:correction:v1:' . hash('sha256',$token);
+            $record = ['uid'=>(int)$user->id,'version'=>$this->identityVersion($user),'field'=>$field,'factor'=>null,
+                'phase'=>'owner_verified','expires'=>now()->addMinutes(15)->timestamp,'admin_id'=>(int)$admin->id,'approved_candidate'=>$new];
+            if (!Cache::put($key,$record,900)) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to issue correction code.',503); }
+            self::runLogSafely(fn()=>Log::notice('[AUTH][ADMIN_CORRECTION_AUTHORIZED]',['admin_id'=>$admin->id,'user_id'=>$user->id,'field'=>$field,
+                'case_ref'=>hash_hmac('sha256',(string)$request->case_reference,(string)config('app.key'))]));
+            return response()->json(['status'=>true,'correction_token'=>$token,'field'=>$field,'expires_in'=>900,
+                'message'=>'Deliver this code only via the independently verified support channel. Never use the shared contact.'])->header('Cache-Control','no-store');
+        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
+        catch (\Throwable $e) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to authorize correction.',503); }
+        finally { if ($lock) { $lock->release(); } }
+    }
+
+    /** Four stages. No user id, target field, or ownership flag is accepted from the client. */
+    public function identityCorrection(Request $request, string $stage): JsonResponse
+    {
+        $rules = ['correction_token'=>'required|string|size:64|regex:/^[a-f0-9]+$/D'];
+        if ($stage === 'new-send') { $rules['new_contact'] = 'required|string|max:255'; }
+        if (in_array($stage, ['owner-verify','complete'], true)) { $rules['otp'] = 'required|digits:6'; }
+        $request->validate($rules);
+        $accountLock = null; $contactLocks = [];
+        $key = 'idk:identity:correction:v1:' . hash('sha256', (string)$request->correction_token);
+        try {
+            $record = Cache::get($key);
+            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422); }
+            if ($limited = $this->portalRateLimit($request, 'identity-'.$stage, (string)$record['uid'], in_array($stage,['owner-send','new-send'],true) ? 3 : 8, 40, 900)) { return $limited; }
+            // Match registration's canonical locks and acquire contact before account.
+            $candidate = null;
+            if ($stage === 'new-send' || $stage === 'complete') {
+                $candidate = $stage === 'new-send' ? $this->identityNewValue($record['field'], (string)$request->new_contact) : ($record['candidate'] ?? null);
+                if (!$candidate) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Request a new verification code first.', 422); }
+                $contactLocks = $this->registrationContactLocks(Request::create('/', 'POST', [$record['field']=>$candidate]));
+            }
+            $accountLock = $this->portalAccountLock((int)$record['uid']);
+            $record = Cache::get($key);
+            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422); }
+            $user = User::query()->useWritePdo()->find($record['uid']);
+            if (!$user || !hash_equals($record['version'], $this->identityVersion($user))) { Cache::forget($key); return $this->portalAuthError('CORRECTION_EXPIRED', 'Account details changed. Start again from login.', 422); }
+            $this->assertPortalIdentity($user);
+            $currentConflicts = $this->identityConflicts($user);
+            $adminApproved = isset($record['admin_id']);
+            if ($adminApproved ? !in_array($record['field'],$currentConflicts,true) :
+                ($currentConflicts !== [$record['field']] || !$this->identityFactorEligible($user,$record['factor']))) {
+                Cache::forget($key); return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account details need review. Sign in again or contact support.', 409);
+            }
+            if ($stage === 'complete' && ($record['candidate'] ?? null) !== $candidate) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification changed. Request a new code.', 422); }
+            $phase = $record['phase'];
+            if ($stage === 'inspect') { return response()->json(['status'=>true,'field'=>$record['field'],'factor'=>$record['factor'],'phase'=>$phase])->header('Cache-Control','no-store'); }
+            if ($adminApproved && $stage === 'new-send' && $candidate !== $record['approved_candidate']) { return $this->portalAuthError('INVALID_CONTACT','Enter the contact approved by support.',422); }
+            if ($stage === 'owner-send' || $stage === 'new-send') {
+                $owner = $stage === 'owner-send';
+                if (($owner && !in_array($phase,['owner_pending','owner_otp'],true)) || (!$owner && !in_array($phase,['owner_verified','new_otp'],true))) {
+                    return $this->portalAuthError('OWNERSHIP_PROOF_REQUIRED', 'Verify your existing account first.', 422);
+                }
+                if (!$owner) { $this->assertIdentityNewUnique($user, $record['field'], $candidate); $record['candidate'] = $candidate; }
+                $otp = (string)random_int(100000,999999);
+                $record['phase'] = $owner ? 'owner_otp' : 'new_otp';
+                $record['otp_hash'] = hash_hmac('sha256', $key.':'.$record['phase'].':'.$otp, (string)config('app.key'));
+                $record['otp_expires'] = min($record['expires'], now()->addMinutes(5)->timestamp);
+                $record['attempts'] = 0;
+                if (!Cache::put($key,$record,max(1,$record['expires']-now()->timestamp))) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to send code.',503); }
+                try { $this->identitySendOtp($user, $owner ? $record['factor'] : $record['field'], $owner ? (string)$user->{$record['factor']} : $candidate, $otp); }
+                catch (\Throwable $e) { Cache::forget($key); return $this->portalAuthError('OTP_DELIVERY_FAILED','Unable to deliver code. Restart from login.',503); }
+                return response()->json(['status'=>true,'message'=>'Verification code sent.','phase'=>$record['phase']])->header('Cache-Control','no-store');
+            }
+            $expected = $stage === 'owner-verify' ? 'owner_otp' : 'new_otp';
+            if ($phase !== $expected || ($record['otp_expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('INVALID_OTP','Code expired. Request a new code.',422); }
+            if (!hash_equals((string)$record['otp_hash'], hash_hmac('sha256',$key.':'.$phase.':'.(string)$request->otp,(string)config('app.key')))) {
+                $record['attempts']++;
+                if ($record['attempts'] >= 5) { Cache::forget($key); }
+                else { Cache::put($key,$record,max(1,$record['expires']-now()->timestamp)); }
+                return $this->portalAuthError('INVALID_OTP','Incorrect or expired code.',422);
+            }
+            if ($stage === 'owner-verify') {
+                unset($record['otp_hash'],$record['otp_expires'],$record['attempts']); $record['phase']='owner_verified';
+                if (!Cache::put($key,$record,max(1,$record['expires']-now()->timestamp))) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to confirm verification.',503); }
+                return response()->json(['status'=>true,'phase'=>'owner_verified','message'=>'Account ownership verified.']);
+            }
+            $this->assertIdentityNewUnique($user,$record['field'],$candidate);
+            // MyISAM cannot roll back. Consume proof and revoke sessions before the one-row update.
+            if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to complete verification. Restart.',503); }
+            $user->tokens()->delete(); RefreshToken::where('user_id',$user->id)->delete();
+            $field = $record['field']; $old = (string)$user->{$field};
+            $updates = [$field=>$candidate, $field.'_verified_at'=>now(), 'otp'=>null,'otp_expires_at'=>null,
+                'email_otp'=>null,'email_otp_expires_at'=>null,'temp_token'=>null,'temp_verification_token'=>null,'remember_token'=>null];
+            if ($field === 'phone') { $updates['phone_verified']=1; }
+            $user->update($updates);
+            self::runLogSafely(fn()=>Log::info('[AUTH][CONTACT_CORRECTED]', ['user_id'=>$user->id,'field'=>$field,
+                'admin_id'=>$record['admin_id'] ?? null,'old_ref'=>hash_hmac('sha256',$old,(string)config('app.key')),'new_ref'=>hash_hmac('sha256',$candidate,(string)config('app.key'))]));
+            $user->refresh(); $this->assertPortalIdentity($user);
+            $remaining = $this->identityConflicts($user);
+            return response()->json(['status'=>true,'message'=>$remaining ? 'Contact updated. Contact support to resolve remaining conflicts.' : 'Contact updated. Please sign in again.', 'requires_login'=>true,'remaining_conflicts'=>$remaining]);
+        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
+        catch (\Throwable $e) { self::runLogSafely(fn()=>Log::error('[AUTH][CORRECTION_FAILED]',['stage'=>$stage,'exception'=>get_class($e)])); return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to complete verification. Please try again or contact support.',503); }
+        finally { if ($accountLock) { $accountLock->release(); } foreach (array_reverse($contactLocks) as $lock) { $lock->release(); } }
+    }
+
+    private function portalAuthError(string $code, string $message, int $status): JsonResponse
+    {
+        return response()->json(['status' => false, 'message' => $message, 'code' => $code,
+            'retryable' => in_array($status, [429, 503], true)], $status);
+    }
+
+    private static function validPortalPhone(string $phone): bool
+    {
+        return preg_match('/^\+?[0-9]{10,15}$/D', self::contactPhoneKey($phone)) === 1;
+    }
+
+    private function portalAccountLock(int $userId)
+    {
+        $lock = Cache::lock('idk:portal:account:' . $userId, 120);
+        if (!$lock->get()) {
+            $this->placementProblem('account', 'Account access is busy. Please try again shortly.', 503);
+        }
+        return $lock;
+    }
+
+    private function portalReviewRequired(User $user): never
+    {
+        self::runLogSafely(fn () => Log::warning('[AUTH][IDENTITY_REVIEW_REQUIRED]', ['user_id' => $user->id]));
+        $this->duplicateRegistration('account', 'IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409);
+    }
+
+    /** Gate only confirmed comparable KYC conflicts and BA ownership conflicts.
+     *  Historical unknown hashing algorithms/missing KYC are not proof of identity.
+     */
+    private function assertPortalIdentity(User $user): void
+    {
+        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) { $this->portalReviewRequired($user); }
+        if ($user->account_type === 'customer') {
+            if (!empty($user->distributor_id)) { $this->portalReviewRequired($user); }
+        } else {
+            $ba = $this->registrationBaBase((string) $user->distributor_id);
+            if (!$user->is_active || !$user->is_registered || !preg_match('/^[A-Z0-9]+$/D', $ba) ||
+                in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true) ||
+                User::query()->useWritePdo()->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->where('id', '<>', $user->id)->exists()) {
+                $this->portalReviewRequired($user);
+            }
+            if (\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities') &&
+                DB::table('ignite_registration_legacy_identities')->useWritePdo()->where('ba_id', $ba)->where('user_id', '<>', $user->id)->exists()) {
+                $this->portalReviewRequired($user);
+            }
+        }
+        $profiles = DB::table('distributor_profiles')->useWritePdo()->where('user_id', $user->id)
+            ->get(['encrypted_aadhaar', 'encrypted_pan', 'aadhaar_hash', 'pan_hash']);
+        foreach (['aadhaar' => 'complete_aadhar_card', 'pan' => 'complete_pan_card'] as $type => $legacyField) {
+            $field = 'encrypted_' . $type;
+            $hashField = $type . '_hash';
+            $stored = [$user->{$legacyField}];
+            foreach ($profiles as $profile) {
+                $stored[] = $profile->{$field};
+                $hash = strtolower(trim((string) $profile->{$hashField}));
+                // Same stored 64-digit hexadecimal hash is a review signal; do not infer the hashing algorithm.
+                if (preg_match('/^[a-f0-9]{64}$/D', $hash) && DB::table('distributor_profiles')->useWritePdo()
+                    ->where('user_id', '<>', $user->id)->whereRaw('LOWER(TRIM(`' . $hashField . '`)) = ?', [$hash])->exists()) {
+                    $this->portalReviewRequired($user);
+                }
+            }
+            $values = [];
+            foreach ($stored as $item) {
+                if ($item === null || trim((string) $item) === '') { continue; }
+                $value = self::readRegistrationKyc($type, $item);
+                if ($value === null) {
+                    // Unknown own encrypted identity must be reviewed; unrelated unreadable
+                    // accounts do not cause a blanket outage of legacy login.
+                    $this->portalReviewRequired($user);
+                }
+                $values[] = $value;
+            }
+            if (count(array_unique($values)) > 1) { $this->portalReviewRequired($user); }
+            foreach (array_unique($values) as $value) {
+                try { $this->compareRegistrationKycOwners($type, $value, (int) $user->id, false); }
+                catch (\Illuminate\Validation\ValidationException $e) {
+                    if ($e->status === 409) { $this->portalReviewRequired($user); }
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    /** Enforce limits for each identifier and for IPs; no raw identifiers in cache keys. */
+    private function portalRateLimit(Request $request, string $purpose, string $identifier, int $perIdentity, int $perIp, int $seconds): ?JsonResponse
+    {
+        $prefix = 'idk:auth:' . $purpose . ':';
+        $keys = [[$prefix . 'identity:' . hash_hmac('sha256', $identifier, (string) config('app.key')), $perIdentity],
+            [$prefix . 'ip:' . hash('sha256', (string) $request->ip()), $perIp]];
+        foreach ($keys as [$key, $limit]) {
+            if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($key, $limit)) {
+                return $this->portalAuthError('TOO_MANY_ATTEMPTS', 'Too many attempts. Please try again later.', 429);
+            }
+        }
+        foreach ($keys as [$key, $limit]) { \Illuminate\Support\Facades\RateLimiter::hit($key, $seconds); }
+        return null;
+    }
+
+    /** A shared email is never a recovery factor, even with an explicit BA ID. */
+    private function portalRecoveryUser(Request $request): ?User
+    {
+        $matches = self::contactLookupQuery('email', (string) $request->email)->useWritePdo()->limit(2)->get();
+        if ($matches->count() !== 1) { return null; }
+        $user = $matches->first();
+        if ($user->account_type !== 'distributor' || !$user->is_active || !$user->is_registered || !$user->email_verified_at ||
+            in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true)) { return null; }
+        if ($request->filled('distributor_id') && $this->registrationBaBase((string) $request->distributor_id) !== $this->registrationBaBase((string) $user->distributor_id)) { return null; }
+        $this->assertHistoricalContactOwner('email', (string) $user->email, (int) $user->id);
+        return $user;
+    }
+
+    private function portalRecoveryKey(User $user): string
+    {
+        return 'idk:auth:reset:v2:' . $user->id . ':' . hash_hmac('sha256', self::contactEmailKey((string) $user->email), (string) config('app.key'));
+    }
+
+    private function portalRecoveryVersion(User $user): string
+    {
+        return hash_hmac('sha256', json_encode([(int) $user->id, (string) $user->distributor_id, self::contactEmailKey((string) $user->email), (string) $user->password], JSON_THROW_ON_ERROR), (string) config('app.key'));
+    }
+
+    /** All reset stages use the same account lock as login and refresh. */
+    private function portalPasswordRecovery(Request $request, string $stage): JsonResponse
+    {
+        $contactLocks = [];
+        $accountLock = null;
+        try {
+            $rules = ['email' => 'required|email|max:255', 'distributor_id' => 'nullable|string|max:64'];
+            if ($stage === 'verify') { $rules['otp'] = 'required|digits:6'; }
+            if ($stage === 'reset') {
+                $rules['reset_token'] = 'required|string|size:64';
+                $rules['password'] = ['required', 'string', 'max:72', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->mixedCase()->numbers()->symbols()];
+            }
+            $validator = Validator::make($request->all(), $rules);
+            if ($validator->fails()) {
+                return response()->json(['status' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'reset-' . $stage, self::contactEmailKey((string) $request->email), $stage === 'send' ? 3 : 5, 30, 600)) { return $limited; }
+            $contactLocks = $this->registrationContactLocks($request);
+            $user = $this->portalRecoveryUser($request);
+            if (!$user) { return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to recover this account online. Please contact support to verify ownership.', 409); }
+            $accountLock = $this->portalAccountLock((int) $user->id);
+            $confirmed = $this->portalRecoveryUser($request);
+            if (!$confirmed || (int) $confirmed->id !== (int) $user->id) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Account details changed. Please contact support.', 409);
+            }
+            $user = $confirmed;
+            $this->assertPortalIdentity($user);
+            $key = $this->portalRecoveryKey($user);
+            $version = $this->portalRecoveryVersion($user);
+            if ($stage === 'send') {
+                // Separate from registration/login OTP columns. Invalidate all previous reset proofs.
+                Cache::forget($key);
+                $otp = (string) random_int(100000, 999999);
+                $record = ['phase' => 'otp', 'proof' => hash_hmac('sha256', $key . ':' . $otp, (string) config('app.key')),
+                    'version' => $version, 'expires_at' => now()->addMinutes(10)->timestamp, 'attempts' => 0];
+                if (!Cache::put($key, $record, 600)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start recovery. Please try again.', 503); }
+                try { Mail::mailer('mailgun')->to(trim((string) $user->email))->send(new PasswordResetOtpMail($user, $otp)); }
+                catch (\Throwable $e) {
+                    Cache::forget($key);
+                    self::runLogSafely(fn () => Log::error('[AUTH][RESET_DELIVERY_FAILED]', ['user_id' => $user->id, 'exception' => get_class($e)]));
+                    return $this->portalAuthError('OTP_DELIVERY_FAILED', 'Unable to send OTP. Please try again later.', 503);
+                }
+                return response()->json(['status' => true, 'message' => 'OTP sent to your email', 'expires_in' => 600]);
+            }
+            $record = Cache::get($key);
+            if (!is_array($record) || !hash_equals($version, (string) ($record['version'] ?? '')) || ($record['expires_at'] ?? 0) <= now()->timestamp) {
+                Cache::forget($key);
+                return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Recovery expired. Please request a new OTP.', 422);
+            }
+            if ($stage === 'verify') {
+                if (($record['phase'] ?? '') !== 'otp') { return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Request a new OTP to restart recovery.', 422); }
+                if (!hash_equals((string) $record['proof'], hash_hmac('sha256', $key . ':' . (string) $request->otp, (string) config('app.key')))) {
+                    $record['attempts']++;
+                    if ($record['attempts'] >= 5) { Cache::forget($key); }
+                    else { Cache::put($key, $record, max(1, $record['expires_at'] - now()->timestamp)); }
+                    return $this->portalAuthError('INVALID_OTP', 'Invalid or expired OTP. Please try again.', 422);
+                }
+                $token = bin2hex(random_bytes(32));
+                // OTP is consumed immediately, replaced by a single-use proof bound to this exact user.
+                if (!Cache::put($key, ['phase' => 'verified', 'proof' => hash('sha256', $token), 'version' => $version,
+                    'expires_at' => now()->addMinutes(5)->timestamp], 300)) {
+                    Cache::forget($key);
+                    return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to verify recovery. Please request a new OTP.', 503);
+                }
+                return response()->json(['status' => true, 'message' => 'OTP verified successfully', 'reset_token' => $token, 'expires_in' => 300]);
+            }
+            if (($record['phase'] ?? '') !== 'verified' || !hash_equals((string) $record['proof'], hash('sha256', (string) $request->reset_token))) {
+                return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Please verify your OTP before resetting your password.', 422);
+            }
+            // MyISAM cannot roll back. Consume proof and revoke old sessions before updating password.
+            if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete recovery. Please restart.', 503); }
+            $user->tokens()->delete();
+            RefreshToken::where('user_id', $user->id)->delete();
+            $user->update(['password' => Hash::make((string) $request->password), 'otp' => null, 'otp_expires_at' => null,
+                'remember_token' => null, 'temp_token' => null, 'temp_verification_token' => null]);
+            self::runLogSafely(fn () => Log::info('[AUTH][PASSWORD_RESET_COMPLETED]', ['user_id' => $user->id]));
+            return response()->json(['status' => true, 'message' => 'Password reset successfully. Please sign in again.']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('[AUTH][RECOVERY_FAILED]', ['exception' => get_class($e), 'stage' => $stage]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete account recovery. Please try again later.', 503);
+        } finally {
+            if ($accountLock) { $accountLock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+        }
+    }
+
     public function forgotPassword(Request $request)
     {
-        try {
-            $validator = Validator::make($request->all(), [
-                'email' => 'required|email|max:255',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
-            }
-
-            $user = User::where('email', $request->email)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Email not registered',
-                ], 422);
-            }
-
-            if ($user->is_registered == 0) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete your registration first',
-                ], 422);
-            }
-
-            if ($user->account_type == 'customer') {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please enter a valid email address registered with a Distributor account.',
-                ], 422);
-            }
-
-            // Generate secure OTP
-            $otp = random_int(100000, 999999);
-
-            // Store OTP with expiry
-            $user->update([
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(10),
-            ]);
-
-            // Send OTP through Mailgun API
-            try {
-                // Mail::raw(
-                //     "Your IndieKonnect password reset OTP is {$otp}. "
-                //     . "This OTP is valid for 10 minutes. "
-                //     . "Please do not share this OTP with anyone.",
-                //     function ($message) use ($user) {
-                //         $message->to($user->email)
-                //             ->subject('IndieKonnect Password Reset OTP');
-                //     }
-                // );
-                // Mail::mailer('mailgun')->raw(
-                //     "Your IndieKonnect password reset OTP is {$otp}. "
-                //         . "This OTP is valid for 10 minutes. "
-                //         . "Please do not share this OTP with anyone.",
-                //     function ($message) use ($user) {
-                //         $message->to($user->email)
-                //             ->subject('IndieKonnect Password Reset OTP');
-                //     }
-                // );
-                Mail::mailer('mailgun')->to($user->email)
-                    ->send(new PasswordResetOtpMail($user, $otp));
-
-                Log::info('Password reset OTP accepted by Mailgun', [
-                    'user_id' => $user->id,
-                    'mailer' => config('mail.default'),
-                ]);
-            } catch (\Throwable $mailEx) {
-
-                Log::error('Mailgun password reset OTP failed', [
-                    'user_id' => $user->id,
-                    'exception' => get_class($mailEx),
-                    'code' => $mailEx->getCode(),
-                ]);
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Unable to send OTP. Please try again.',
-                ], 503);
-            }
-
-            return response()->json([
-                'status' => true,
-                'message' => 'OTP sent to your email',
-                ...(app()->environment('testing') ? [
-                    'otp' => $otp,
-                ] : []),
-            ]);
-        } catch (\Throwable $e) {
-
-            Log::error('Forgot password failed', [
-                'exception' => get_class($e),
-                'code' => $e->getCode(),
-            ]);
-
-            return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong. Please try again later.',
-            ], 500);
-        }
+        return $this->portalPasswordRecovery($request, 'send');
     }
 
-    /**
-     * Verify reset password OTP
-     */
     public function verifyResetOtp(Request $request)
     {
-        try {
-            $request->validate([
-                'email' => 'required|email|max:255',
-                'otp' => 'required|digits:6'
-            ]);
-
-            $user = User::where('email', $request->email)->first();
-
-            if (!$user) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'User not found'
-                ], 422);
-            }
-
-            if ($user->otp != $request->otp) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid OTP'
-                ], 422);
-            }
-
-            if (Carbon::now()->gt($user->otp_expires_at)) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'OTP expired'
-                ], 422);
-            }
-
-            return response()->json([
-                'status' => true,
-                'message' => 'OTP verified successfully'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ]);
-        }
+        return $this->portalPasswordRecovery($request, 'verify');
     }
 
-    /**
-     * Reset password
-     */
     public function resetPassword(Request $request)
     {
-        try {
-            $request->validate([
-                'email' => 'required|email|max:255|exists:users,email',
-                'password' => 'required|string|min:8|confirmed'
-            ]);
-
-            $user = User::where('email', $request->email)->first();
-
-            $updateData = [
-                'otp' => null,
-                'otp_expires_at' => null,
-                'password' => Hash::make($request->password)
-            ];
-
-            $user->update($updateData);
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Password reset successfully'
-            ]);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Validation error',
-                'errors' => $e->errors()
-            ], 422);
-        } catch (\Exception $e) {
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage()
-            ], 500);
-        }
+        return $this->portalPasswordRecovery($request, 'reset');
     }
 
     /**
@@ -7715,71 +10602,14 @@ class AuthController extends Controller
         return response()->json($response);
     }
 
-    // public function verifyPlacementDistributor(Request $request)
-    // {
-    //     $validator = Validator::make($request->all(), [
-    //         'phone' => 'required|string|min:10|max:15',
-    //         'sponsor_id' => 'required|string|max:50',
-    //         'preferred_placement_ba_id' => 'nullable|string|max:50',
-    //     ]);
-
-    //     if ($validator->fails()) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'errors' => $validator->errors(),
-    //         ], 422);
-    //     }
-
-    //     try {
-    //         $sponsorId = $this->placementMainBaId(
-    //             $request->sponsor_id
-    //         );
-
-    //         $preferredId = $this->placementMainBaId(
-    //             $request->preferred_placement_ba_id ?: $sponsorId
-    //         );
-
-    //         $data = $this->getRegistrationPlacementOptions(
-    //             $sponsorId,
-    //             $preferredId
-    //         );
-
-    //         foreach ($data['tracking_centres'] as &$centre) {
-    //             foreach ($centre['placement_sides'] as &$side) {
-    //                 unset($side['placement_member_id']);
-    //             }
-    //             unset($side);
-    //         }
-    //         unset($centre);
-
-    //         return response()->json([
-    //             'status' => true,
-    //             'message' => 'Distributor verified successfully.',
-    //             'data' => $data,
-    //         ]);
-    //     } catch (\Illuminate\Validation\ValidationException $e) {
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => $e->getMessage(),
-    //             'errors' => $e->errors(),
-    //         ], 422);
-    //     } catch (\Throwable $e) {
-    //         Log::error('[Verify Placement] ' . $e->getMessage());
-
-    //         return response()->json([
-    //             'status' => false,
-    //             'message' => 'Unable to verify placement right now.',
-    //         ], 503);
-    //     }
-    // }
-
-    public function verifyPlacementDistributor(Request $request)
+    /**
+     * Verify the sponsor independently of placement selection.
+     */
+    public function verifySponsor(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'phone' => 'required|string|min:10|max:15',
             'sponsor_id' => 'required|string|max:50',
-            'preferred_placement_ba_id' => 'nullable|string|max:50',
-            'expansion_token' => 'nullable|string|size:64',
         ]);
 
         if ($validator->fails()) {
@@ -7790,77 +10620,91 @@ class AuthController extends Controller
         }
 
         try {
+            $sponsorId = $this->placementMainBaId($request->sponsor_id);
+            $baseBaId = preg_replace('/-001$/', '', $sponsorId);
 
+            if ($baseBaId === '') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Invalid sponsor ID.',
+                ], 422);
+            }
+
+            $response = $this->traceRegistrationIgnite('validateSponsor', $baseBaId);
+            if (in_array($response['code'] ?? null, [3001, 2001], true)) {
+                $response = $this->traceRegistrationIgnite('validateSponsor', $sponsorId);
+            }
+
+            if (
+                (string) ($response['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                return response()->json([
+                    'status' => false,
+                    'message' => $response['msg']
+                        ?? $response['message']
+                        ?? 'Invalid sponsor ID.',
+                    'code' => $response['code'] ?? null,
+                ], 422);
+            }
+
+            $data = $response['data'] ?? [];
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Sponsor verified successfully.',
+                'data' => [
+                    'sponsor_id' => $sponsorId,
+                    'ba_id' => $data['ba_id'] ?? $sponsorId,
+                    'member_id' => $data['member_id'] ?? null,
+                    'fullname_masked' => $data['fullname_masked'] ?? null,
+                ],
+            ]);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('[Verify Sponsor] ' . $e->getMessage()));
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Unable to verify sponsor right now.',
+            ], 503);
+        }
+    }
+
+    public function verifyPlacementDistributor(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'phone' => 'required|string|min:10|max:15',
+            'sponsor_id' => 'required|string|max:50',
+            'preferred_placement_ba_id' => 'required|string|max:50',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        try {
             $sponsorId = $this->placementMainBaId(
                 $request->sponsor_id
             );
 
             $preferredId = $this->placementMainBaId(
-                $request->preferred_placement_ba_id ?: $sponsorId
+                $request->preferred_placement_ba_id
             );
 
-            // A cursor can only expand a previously verified boundary node.
-            if ($request->filled('expansion_token')) {
-                return $this->expandPreferredDistributors($request, $sponsorId);
-            }
-
-            // Existing sponsor and placement verification.
             $data = $this->getRegistrationPlacementOptions(
                 $sponsorId,
                 $preferredId
             );
 
-            // Fetch preferred distributors from sponsor network.
-            try {
-
-                $tree = $this->getSponsorBinaryTree($sponsorId);
-                $page = $this->preferredExpansionPage(
-                    $sponsorId,
-                    (string) $request->phone,
-                    $tree['data']['rows'],
-                    []
-                );
-                $data = array_merge($data, $page);
-
-                $data['preferred_distributors_available'] = true;
-            } catch (\Throwable $e) {
-
-                Log::warning('[Verify Placement] Sponsor network unavailable', [
-                    'sponsor_id' => $sponsorId,
-                    'error' => $e->getMessage(),
-                ]);
-
-                // Preserve existing registration flow if listing fails.
-                $baseId = preg_replace('/-001$/', '', $sponsorId);
-
-                $data['preferred_distributors'] = [
-                    [
-                        'member_id' => null,
-                        'ba_id' => $sponsorId,
-                        'display_ba_id' => $baseId,
-                        'full_name' => $data['fullname_masked'] ?? null,
-                        'level' => 0,
-                        'is_sponsor' => true,
-                        'label' => $baseId . ' - Sponsor',
-                    ],
-                ];
-
-                $data['preferred_distributors_available'] = false;
-                $data['preferred_expansions'] = [];
-                $data['has_more_preferred_distributors'] = false;
-                $data['preferred_network_limited'] = true;
-            }
-
-            // Hide internal placement member IDs.
             foreach ($data['tracking_centres'] as &$centre) {
-
                 foreach ($centre['placement_sides'] as &$side) {
                     unset($side['placement_member_id']);
                 }
-
                 unset($side);
             }
-
             unset($centre);
 
             return response()->json([
@@ -7869,28 +10713,17 @@ class AuthController extends Controller
                 'data' => $data,
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
-
-            return response()->json([
-                'status' => false,
-                'message' => $e->getMessage(),
-                'errors' => $e->errors(),
-            ], 422);
+            return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
-
-            Log::error('[Verify Placement] Failed', [
-                'sponsor_id' => $request->sponsor_id,
-                'preferred_placement_ba_id' =>
-                $request->preferred_placement_ba_id,
-                'error' => $e->getMessage(),
-            ]);
+            self::runLogSafely(fn () => Log::error('[Verify Placement] ' . $e->getMessage()));
 
             return response()->json([
                 'status' => false,
                 'message' => 'Unable to verify placement right now.',
+                'retryable' => true,
             ], 503);
         }
     }
-
 
     private function placementMainBaId(string $baId): string
     {
@@ -7976,15 +10809,15 @@ class AuthController extends Controller
     |--------------------------------------------------------------------------
     */
 
-        $response = $this->ignite->memberDetails($baId);
+        $response = $this->traceRegistrationIgnite('memberDetails', $baId);
 
-        Log::info('[Ignite] Member details validation', [
+        self::runLogSafely(fn () => Log::info('[Ignite] Member details validation', [
             'ba_id' => $baId,
             'code' => $response['code'] ?? null,
             'message' => $response['msg']
                 ?? $response['message']
                 ?? null,
-        ]);
+        ]));
 
         if (
             (string) ($response['code'] ?? '') ===
@@ -8006,7 +10839,7 @@ class AuthController extends Controller
 
             $baseBaId = preg_replace('/-001$/', '', $baId);
 
-            $fallback = $this->ignite->memberDetails(
+            $fallback = $this->traceRegistrationIgnite('memberDetails',
                 $baseBaId
             );
 
@@ -8014,7 +10847,7 @@ class AuthController extends Controller
                 (string) data_get($fallback, 'data.ba_id', '')
             ));
 
-            Log::info('[Ignite] Member details fallback', [
+            self::runLogSafely(fn () => Log::info('[Ignite] Member details fallback', [
                 'requested_ba_id' => $baseBaId,
                 'returned_ba_id' => $returnedBaId,
                 'code' => $fallback['code'] ?? null,
@@ -8022,7 +10855,7 @@ class AuthController extends Controller
                     ?? $fallback['message']
                     ?? null,
                 'member_id' => data_get($fallback, 'data.member_id'),
-            ]);
+            ]));
 
             if (
                 (string) ($fallback['code'] ?? '') ===
@@ -8168,173 +11001,424 @@ class AuthController extends Controller
     // }
 
 
-    private function getRegistrationPlacementOptions(
-        string $sponsorId,
-        string $preferredId
-    ): array {
+    /**
+     * Read-only placement discovery. A successful read is not a reservation.
+     * Never infer a negative result from an unreadable or truncated branch.
+     */
+    private function placementProblem(string $field, string $message, int $status = 422): never
+    {
+        $this->registrationAudit('[REGISTRATION][VALIDATION_BLOCKED]', ['field' => $field, 'local_http_status' => $status], 'warning');
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            $field => $message,
+        ])->status($status);
+    }
 
-        // Normalize both IDs for internal placement.
+    private function placementErrorResponse(\Illuminate\Validation\ValidationException $e): JsonResponse
+    {
+        $body = [
+            'status' => false,
+            'message' => $e->getMessage(),
+            'errors' => $e->errors(),
+            'retryable' => $e->status === 503,
+        ];
+        $code = request()->attributes->get('registration_conflict_code');
+        if (in_array($e->status, [409, 422], true) && in_array($code, [
+            'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
+            'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
+            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN', 'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED', 'IDENTITY_UPDATE_REQUIRED', 'INVALID_CONTACT',
+        ], true)) {
+            $body['code'] = $code;
+        }
+        return response()->json($body, $e->status);
+    }
+
+    private function placementNodeId(mixed $value): ?int
+    {
+        if ((!is_int($value) && !is_string($value)) ||
+            !ctype_digit((string) $value) || (int) $value <= 0
+        ) {
+            return null;
+        }
+        return (int) $value;
+    }
+
+    private function placementExactBaId(string $baId): string
+    {
+        $baId = strtoupper(trim($baId));
+        return preg_match('/-\d{3,}$/', $baId) ? $baId : $baId . '-001';
+    }
+
+    /** Preserve the existing base-ID compatibility, without treating API errors as not found. */
+    private function placementLookup(string $baId, callable $read, bool $sponsor = false): ?array
+    {
+        $baId = $this->placementExactBaId($baId);
+        $ids = [$baId];
+        if (str_ends_with($baId, '-001')) {
+            $base = substr($baId, 0, -4);
+            $ids = $sponsor ? [$base, $baId] : [$baId, $base];
+        }
+        $notFound = false;
+        foreach ($ids as $id) {
+            $response = $read($sponsor ? 'validateSponsor' : 'memberDetails', $id);
+            $code = $response['code'] ?? null;
+            if ((string) $code === '0') {
+                $data = $response['data'] ?? null;
+                if (
+                    !is_array($data) || !$this->placementNodeId($data['member_id'] ?? null) ||
+                    !is_string($data['ba_id'] ?? null) ||
+                    $this->placementExactBaId($data['ba_id']) !== $baId
+                ) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent member identity.', 503);
+                }
+                return $data;
+            }
+            if ((string) $code === '3001') {
+                $notFound = true;
+                continue;
+            }
+            if ((string) $code === '2001') {
+                continue; // Try the other documented/legacy BA ID format.
+            }
+            $this->placementProblem('preferred_placement_ba_id', 'Ignite could not complete member verification.', 503);
+        }
+        if (!$notFound) {
+            $this->placementProblem('preferred_placement_ba_id', 'Ignite did not accept the BA ID format.', 409);
+        }
+        return null;
+    }
+
+    /** Walk upwards first; collect IDs that can bridge hidden cross-partner parents. */
+    private function placementAncestorProof(array $target, int $sponsorMemberId, callable $read): array
+    {
+        $ancestors = [];
+        $node = $target;
+        // A deep binary chain may contain multiple tracking centres per account.
+        // Prefer direct ancestry over a broad tree scan, while keeping a safety cap.
+        for ($hop = 0; $hop < 100; $hop++) {
+            $id = $this->placementNodeId($node['member_id'] ?? null);
+            if (!$id || isset($ancestors[$id])) {
+                return ['state' => null, 'ancestors' => $ancestors];
+            }
+            $ancestors[$id] = true;
+            if ($id === $sponsorMemberId) {
+                return ['state' => true, 'ancestors' => $ancestors];
+            }
+            if (!array_key_exists('binary_parent_id', $node)) {
+                break;
+            }
+            if ($node['binary_parent_id'] === null) {
+                return ['state' => false, 'ancestors' => $ancestors];
+            }
+            $parentId = $this->placementNodeId($node['binary_parent_id']);
+            if (!$parentId) {
+                break;
+            }
+            if ($parentId === $sponsorMemberId) {
+                return ['state' => true, 'ancestors' => $ancestors];
+            }
+            if (isset($ancestors[$parentId])) {
+                break;
+            }
+            $parentBa = $node['binary_parent_ba_id'] ?? null;
+            if (!is_string($parentBa) || trim($parentBa) === '') {
+                $ancestors[$parentId] = true;
+                break;
+            }
+            $parent = $this->placementLookup($parentBa, $read);
+            if (!$parent || $this->placementNodeId($parent['member_id']) !== $parentId) {
+                $ancestors[$parentId] = true;
+                break;
+            }
+            $node = $parent;
+        }
+        return ['state' => null, 'ancestors' => $ancestors];
+    }
+
+    /** Fetch a tree page and check the returned root matches the requested member. */
+    private function placementTreePage(string $baId, int $rootId, int $depth, callable $read): ?array
+    {
+        $ids = [$this->placementExactBaId($baId)];
+        if (str_ends_with($ids[0], '-001')) {
+            $ids[] = substr($ids[0], 0, -4);
+        }
+        foreach ($ids as $id) {
+            $res = $read('binaryTree', $id, $depth);
+            if (in_array((string) ($res['code'] ?? ''), ['3001', '2001'], true)) {
+                continue;
+            }
+            if ((string) ($res['code'] ?? '') !== '0') {
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite could not read the binary network.', 503);
+            }
+            $rows = $res['data']['rows'] ?? null;
+            if (
+                !is_array($rows) || !$rows || !is_array($rows[0] ?? null) ||
+                $this->placementNodeId($rows[0]['member_id'] ?? null) !== $rootId ||
+                (int) ($rows[0]['level'] ?? -1) !== 0
+            ) {
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree root.', 503);
+            }
+            return $rows;
+        }
+        return null;
+    }
+
+    /** Search accessible branches, five levels per page. Unknown != outside network. */
+    private function placementNetworkProof(string $sponsorId, int $sponsorMemberId, array $ancestors, callable $read): array
+    {
+        $queue = [[$sponsorId, $sponsorMemberId]];
+        $visited = [];
+        $known = [];
+        $incomplete = false;
+        for ($index = 0; $index < count($queue); $index++) {
+            [$ba, $root] = $queue[$index];
+            if (isset($visited[$root])) {
+                continue;
+            }
+            $visited[$root] = true;
+            $rows = $this->placementTreePage($ba, $root, 5, $read);
+            if ($rows === null) {
+                $incomplete = true;
+                continue;
+            }
+            $page = [];
+            $children = [];
+            $match = false;
+            foreach ($rows as $row) {
+                $id = $this->placementNodeId($row['member_id'] ?? null);
+                $level = $row['level'] ?? null;
+                if (!$id || !is_numeric($level) || (int) $level < 0 || (int) $level > 5 || isset($page[$id])) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned an inconsistent tree page.', 503);
+                }
+                $page[$id] = $row;
+                $known[$id] = $row;
+                if (isset($ancestors[$id])) {
+                    $match = true;
+                }
+                foreach (['left', 'right'] as $direction) {
+                    $far = $this->placementNodeId($row['far_' . $direction . '_id'] ?? null);
+                    if ($far && isset($ancestors[$far])) {
+                        $match = true;
+                    }
+                }
+            }
+            foreach ($page as $id => $row) {
+                if ($id === $root) {
+                    continue;
+                }
+                $parent = $this->placementNodeId($row['binary_parent_id'] ?? null);
+                $side = (int) ($row['binary_side'] ?? 0);
+                if (
+                    !$parent || !isset($page[$parent]) || !in_array($side, [1, 2], true) ||
+                    (int) $page[$parent]['level'] + 1 !== (int) $row['level'] || isset($children[$parent][$side])
+                ) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Ignite returned inconsistent binary links.', 503);
+                }
+                $children[$parent][$side] = $id;
+            }
+            if ($match) {
+                return ['state' => true, 'rows' => $known];
+            }
+            foreach ($page as $id => $row) {
+                // Only a boundary with no descendants is safely complete.
+                $hasUnread = false;
+                foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
+                    $key = 'far_' . $direction . '_id';
+                    if (
+                        !array_key_exists($key, $row) ||
+                        ($row[$key] !== null && !isset($children[$id][$side]))
+                    ) {
+                        $hasUnread = true;
+                    }
+                }
+                if (!$hasUnread) {
+                    continue;
+                }
+                $nodeBa = $row['ba_id'] ?? null;
+                if ($id === $root || (int) $row['level'] < 5 || !is_string($nodeBa) || trim($nodeBa) === '') {
+                    $incomplete = true;
+                    continue;
+                }
+                $queue[] = [$nodeBa, $id];
+            }
+        }
+        return ['state' => $incomplete ? null : false, 'rows' => $known];
+    }
+
+    private function getRegistrationPlacementOptions(string $sponsorId, string $preferredId): array
+    {
         $sponsorId = $this->placementMainBaId($sponsorId);
         $preferredId = $this->placementMainBaId($preferredId);
+        $calls = 0;
+        $start = microtime(true);
+        $memo = [];
+        $read = function (string $method, string $baId, ?int $depth = null) use (&$calls, &$memo, $start): array {
+            $key = $method . '|' . $baId . '|' . ($depth ?? '');
+            if (isset($memo[$key])) {
+                return $memo[$key];
+            }
+            // Check the budget before starting each upstream call. An in-flight
+            // Ignite request can still run until the SDK's own timeout.
+            if ($calls >= 160 || microtime(true) - $start >= 45) {
+                self::runLogSafely(fn () => Log::warning('[Placement] Network search budget exhausted', [
+                    'calls' => $calls,
+                    'elapsed_seconds' => round(microtime(true) - $start, 2),
+                    'next_method' => $method,
+                ]));
+                $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Membership is not confirmed. Contact support to verify this placement.', 409);
+            }
+            $calls++;
+            try {
+                return $memo[$key] = $depth === null
+                    ? $this->traceRegistrationIgnite($method, $baId)
+                    : $this->traceRegistrationIgnite($method, $baId, $depth);
+            } catch (\Throwable $e) {
+                self::runLogSafely(fn () => Log::warning('[Placement] Ignite read failed', ['method' => $method]));
+                $this->placementProblem('preferred_placement_ba_id', 'Ignite is temporarily unavailable. Please retry placement verification.', 503);
+            }
+        };
 
-        /*
-        |--------------------------------------------------------------------------
-        | Validate Sponsor Without TC Suffix
-        |--------------------------------------------------------------------------
-        */
-
-        $sponsorValidationId = preg_replace(
-            '/-001$/',
-            '',
-            $sponsorId
-        );
-
-        $sponsorResponse = $this->ignite->validateSponsor(
-            $sponsorValidationId
-        );
-
-        if (
-            (string) ($sponsorResponse['code'] ?? '') !==
-            (string) ResultCode::OK->value
-        ) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'sponsor_id' => 'Unable to validate sponsor ID.',
-            ]);
+        $sponsor = $this->placementLookup($sponsorId, $read, true);
+        if (!$sponsor) {
+            $this->placementProblem('sponsor_id', 'Invalid sponsor ID.');
+        }
+        $sponsorMemberId = (int) $sponsor['member_id'];
+        $preferred = $this->placementLookup($preferredId, $read);
+        // validateSponsor identifies outside-partner main accounts without granting tree access.
+        $identity = $preferred ?? ($preferredId === $sponsorId ? $sponsor : $this->placementLookup($preferredId, $read, true));
+        if (!$identity) {
+            $this->placementProblem('preferred_placement_ba_id', 'Preferred distributor could not be identified.');
+        }
+        $targetId = (int) $identity['member_id'];
+        $proof = $targetId === $sponsorMemberId
+            ? ['state' => true, 'ancestors' => [$targetId => true]]
+            : ($preferred ? $this->placementAncestorProof($preferred, $sponsorMemberId, $read) : ['state' => null, 'ancestors' => [$targetId => true]]);
+        $known = [];
+        if ($proof['state'] === null) {
+            $search = $this->placementNetworkProof($sponsorId, $sponsorMemberId, $proof['ancestors'], $read);
+            $proof['state'] = $search['state'];
+            $known = $search['rows'];
+        }
+        if ($proof['state'] === false) {
+            $this->placementProblem('preferred_placement_ba_id', 'Distributor is not within the sponsor binary network.');
+        }
+        if ($proof['state'] !== true) {
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership cannot be determined with the available Ignite access. Contact support.', 409);
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Verify Preferred Distributor
-        |--------------------------------------------------------------------------
-        */
-
-        $preferredResponse = $this->getPlacementMemberDetails(
-            $preferredId
-        );
-
-        if (
-            (string) ($preferredResponse['code'] ?? '') !==
-            (string) ResultCode::OK->value
-            || empty($preferredResponse['data']['member_id'])
-        ) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'preferred_placement_ba_id' =>
-                'Unable to verify preferred distributor.',
-            ]);
+        // Discover TCs 001/002/003. The root's immediate children are 002/003,
+        // including external rows whose BA IDs are hidden by Ignite.
+        $tcRows = [];
+        $main = $preferred ?? ($known[$targetId] ?? null);
+        if ($main) {
+            $tcRows['001'] = $main;
         }
-
-        $preferredMember = $preferredResponse['data'] ?? [];
-
-        /*
-        |--------------------------------------------------------------------------
-        | Verify Preferred Distributor Within Sponsor Network
-        |--------------------------------------------------------------------------
-        */
-
-        if ($preferredId !== $sponsorId) {
-            $this->assertPreferredNetworkMember(
-                $sponsorId,
-                $preferredId,
-                (int) $preferredMember['member_id']
-            );
+        $base = substr($preferredId, 0, -4);
+        $page = $preferred ? $this->placementTreePage($preferredId, $targetId, 1, $read) : null;
+        foreach (array_merge(array_values($known), $page ?? []) as $row) {
+            $id = $this->placementNodeId($row['member_id'] ?? null);
+            if ($id === $targetId) {
+                $tcRows['001'] = $row;
+            }
+            if ($this->placementNodeId($row['binary_parent_id'] ?? null) !== $targetId) {
+                continue;
+            }
+            $tc = match ((int) ($row['binary_side'] ?? 0)) {
+                1 => '002',
+                2 => '003',
+                default => null
+            };
+            if ($tc === null || !$id) {
+                continue;
+            }
+            if (!empty($row['ba_id']) && $this->placementExactBaId($row['ba_id']) !== $base . '-' . $tc) {
+                continue;
+            }
+            if (isset($tcRows[$tc]) && (int) $tcRows[$tc]['member_id'] !== $id) {
+                $this->placementProblem('preferred_placement_ba_id', 'Tracking centre changed during verification. Please retry.', 503);
+            }
+            $tcRows[$tc] = $row;
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Get Available Tracking Centres
-        |--------------------------------------------------------------------------
-        */
-
-        $baseBaId = preg_replace('/-001$/', '', $preferredId);
+        if ($preferred) {
+            foreach (['002' => 1, '003' => 2] as $tc => $side) {
+                if (isset($tcRows[$tc])) {
+                    continue;
+                }
+                $member = $this->placementLookup($base . '-' . $tc, $read);
+                if ($member && $this->placementNodeId($member['binary_parent_id'] ?? null) === $targetId && (int) ($member['binary_side'] ?? 0) === $side) {
+                    $tcRows[$tc] = $member;
+                }
+            }
+        }
 
         $trackingCentres = [];
-
         foreach (['001', '002', '003'] as $tc) {
-
-            $tcBaId = $baseBaId . '-' . $tc;
-
-            $response = $tc === '001'
-                ? $preferredResponse
-                : $this->getPlacementMemberDetails($tcBaId);
-
-            if (
-                (string) ($response['code'] ?? '') !==
-                (string) ResultCode::OK->value
-            ) {
+            if (!isset($tcRows[$tc])) {
                 continue;
             }
-
-            $member = $response['data'] ?? [];
-
-            if (empty($member['member_id'])) {
-                continue;
+            $member = $tcRows[$tc];
+            $memberId = $this->placementNodeId($member['member_id'] ?? null);
+            $sides = [];
+            foreach ([1 => 'left', 2 => 'right'] as $side => $direction) {
+                $key = 'far_' . $direction . '_id';
+                if (!array_key_exists($key, $member)) {
+                    continue; // Missing data is not a free slot.
+                }
+                $far = $member[$key];
+                $parentId = $this->placementNodeId($far);
+                $parentBa = $member['far_' . $direction . '_ba_id'] ?? null;
+                if ($far === null) {
+                    if ($tc === '001') {
+                        continue; // Main TC cannot directly accept new placements.
+                    }
+                    $parentId = $memberId;
+                    $parentBa = $member['ba_id'] ?? null;
+                }
+                if (
+                    !$parentId || ($tc === '001' && $parentId === $memberId) ||
+                    (is_string($parentBa) && str_ends_with($parentBa, '-001'))
+                ) {
+                    continue;
+                }
+                $sides[] = [
+                    'label' => ucfirst($direction),
+                    'value' => $direction,
+                    'side' => $side,
+                    'placement_member_id' => $parentId,
+                    'placement_ba_id' => $parentBa,
+                    'available' => true,
+                    'availability_status' => 'candidate',
+                ];
             }
-
-            $trackingCentres[] = [
-                'label' => 'TC-' . $tc,
-                'value' => $tc,
-                'ba_id' => $tcBaId,
-
-                'placement_sides' => [
-                    [
-                        'label' => 'Left',
-                        'value' => 'left',
-                        'side' => 1,
-                        'placement_member_id' =>
-                        (int) (
-                            $member['far_left_id']
-                            ?? $member['member_id']
-                        ),
-                    ],
-                    [
-                        'label' => 'Right',
-                        'value' => 'right',
-                        'side' => 2,
-                        'placement_member_id' =>
-                        (int) (
-                            $member['far_right_id']
-                            ?? $member['member_id']
-                        ),
-                    ],
-                ],
-            ];
+            if ($sides) {
+                $trackingCentres[] = [
+                    'label' => 'TC-' . $tc,
+                    'value' => $tc,
+                    'ba_id' => $base . '-' . $tc,
+                    'placement_sides' => $sides,
+                ];
+            }
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Distributor Information
-        |--------------------------------------------------------------------------
-        */
-
-        $distributor = User::whereIn('distributor_id', [
-            $preferredId,
-            preg_replace('/-001$/', '', $preferredId),
-        ])->first();
-
-        $sponsorName = $sponsorResponse['data']['fullname_masked'] ?? null;
-        $localName = $distributor?->full_name;
-        $distributorName = $preferredId === $sponsorId
-            ? $sponsorName
-            : ($preferredMember['fullname_masked'] ?? null);
-        if (!$distributorName && $localName) {
-            $distributorName = Str::mask($localName, '*', 2);
+        if (!$trackingCentres) {
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership verified, but no placement candidates could be confirmed. Contact support.', 409);
         }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Final Response
-        |--------------------------------------------------------------------------
-        */
-
+        $sponsorName = $sponsor['fullname_masked'] ?? null;
+        $name = $preferredId === $sponsorId ? $sponsorName : ($identity['fullname_masked'] ?? null);
+        if (!$name) {
+            $local = User::whereIn('distributor_id', [$preferredId, $base])->first();
+            if ($local && $local->full_name) {
+                $name = implode(' ', array_map(static fn($part) => mb_substr($part, 0, 1) . '***', preg_split('/\s+/u', trim($local->full_name), -1, PREG_SPLIT_NO_EMPTY)));
+            }
+        }
         return [
             'sponsor_id' => $sponsorId,
             'preferred_placement_ba_id' => $preferredId,
             'fullname_masked' => $sponsorName,
-            'distributor_name' => $distributorName,
+            'distributor_name' => $name,
+            'is_in_sponsor_network' => true,
+            'placement_availability' => 'candidate',
             'tracking_centres' => $trackingCentres,
         ];
     }
-
 
     // private function deliverRegistrationSms(string $phone, string $otp): void
     // {
@@ -8451,11 +11535,11 @@ class AuthController extends Controller
             ], 200);
         } catch (\Throwable $e) {
 
-            Log::error('[HQ][WithoutKit] Failed to fetch members', [
+            self::runLogSafely(fn () => Log::error('[HQ][WithoutKit] Failed to fetch members', [
                 'error' => $e->getMessage(),
                 'file'  => $e->getFile(),
                 'line'  => $e->getLine(),
-            ]);
+            ]));
 
             return response()->json([
                 'status'  => false,
@@ -8464,395 +11548,137 @@ class AuthController extends Controller
         }
     }
 
-    // private function getPreferredDistributors(string $sponsorId): array
-    // {
-    //     $sponsorId = $this->placementMainBaId($sponsorId);
+    private function validateIgnitePlacement(
+    string $sponsorId,
+    string $preferredId,
+    string $placementLeg,
+    string $trackingCentre
+): array {
 
-    //     $response = $this->ignite->binaryTree($sponsorId, 5);
+    $startedAt = microtime(true);
 
-    //     if (
-    //         (string) ($response['code'] ?? '') !==
-    //         (string) ResultCode::OK->value
-    //     ) {
-    //         throw \Illuminate\Validation\ValidationException::withMessages([
-    //             'sponsor_id' => 'Unable to fetch sponsor network.',
-    //         ]);
-    //     }
+    $requestId = request()->attributes->get('registration_request_id')
+        ?? (string) Str::uuid();
 
-    //     $rows = collect($response['data']['rows'] ?? [])
-    //         ->filter(function ($row) {
-    //             return !empty($row['ba_id'])
-    //                 && str_ends_with($row['ba_id'], '-001');
-    //         })
-    //         ->unique('ba_id')
-    //         ->values();
+    // Sponsor BA ID without suffix
+    $sponsorBaId = preg_replace(
+        '/(?:-\d{3,})+$/',
+        '',
+        strtoupper(trim($sponsorId))
+    );
 
-    //     $lookupIds = $rows->pluck('ba_id')
-    //         ->flatMap(function ($baId) {
-    //             return [
-    //                 $baId,
-    //                 preg_replace('/-001$/', '', $baId),
-    //             ];
-    //         })
-    //         ->unique()
-    //         ->values()
-    //         ->all();
-
-    //     $users = User::whereIn('distributor_id', $lookupIds)
-    //         ->get(['distributor_id', 'full_name'])
-    //         ->keyBy('distributor_id');
-
-    //     return $rows->map(function ($row) use ($users, $sponsorId) {
-
-    //         $baId = $row['ba_id'];
-    //         $baseId = preg_replace('/-001$/', '', $baId);
-
-    //         $localUser = $users->get($baId)
-    //             ?? $users->get($baseId);
-
-    //         return [
-    //             'member_id' => $row['member_id'] ?? null,
-    //             'ba_id' => $baId,
-    //             'display_ba_id' => $baseId,
-    //             'full_name' => $localUser?->full_name,
-    //             'level' => $row['level'] ?? null,
-    //             'is_sponsor' => $baId === $sponsorId,
-    //             'label' => $baseId . (
-    //                 $localUser?->full_name
-    //                     ? ' - ' . $localUser->full_name
-    //                     : ''
-    //             ),
-    //         ];
-
-    //     })->values()->all();
-    // }
-
-    private function getPreferredDistributors(string $sponsorId, array $rows): array
-    {
-        $sponsorId = $this->placementMainBaId($sponsorId);
-        $rows = collect($rows);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Filter Main BA Accounts Only
-        |--------------------------------------------------------------------------
-        |
-        | AIA4940313          => Accept
-        | AIA4940313-001      => Accept
-        | AIA4940313-002      => Exclude
-        | AIA4940313-003      => Exclude
-        | AIA4940313-001-004  => Exclude
-        | null               => Exclude
-        |
-        */
-
-        $rows = $rows
-            ->filter(function ($row) {
-
-                $baId = strtoupper(trim(
-                    (string) ($row['ba_id'] ?? '')
-                ));
-
-                if ($baId === '') {
-                    return false;
-                }
-
-                return preg_match(
-                    '/^[A-Z0-9]+(?:-001)?$/',
-                    $baId
-                ) === 1;
-            })
-            ->unique(function ($row) {
-                return $this->placementMainBaId($row['ba_id']);
-            })
-            ->sortBy('level')
-            ->values();
-
-        // Prepare local database lookup IDs.
-        $lookupIds = $rows->flatMap(function ($row) {
-
-            $baId = $this->placementMainBaId($row['ba_id']);
-
-            return [
-                $baId,
-                preg_replace('/-001$/', '', $baId),
-            ];
-        })->unique()->values()->all();
-
-        // Fetch distributor names in a single database query.
-        $users = User::whereIn('distributor_id', $lookupIds)
-            ->get([
-                'distributor_id',
-                'full_name',
-            ])
-            ->keyBy('distributor_id');
-
-        $distributors = $rows->map(function ($row) use (
-            $users,
-            $sponsorId
-        ) {
-
-            $baId = $this->placementMainBaId($row['ba_id']);
-
-            $baseId = preg_replace('/-001$/', '', $baId);
-
-            $localUser = $users->get($baId)
-                ?? $users->get($baseId);
-
-            $isSponsor = $baId === $sponsorId;
-
-            // Mask names for the pre-registration endpoint.
-            $fullName = $localUser?->full_name;
-
-            $maskedName = $fullName
-                ? \Illuminate\Support\Str::mask($fullName, '*', 2)
-                : null;
-
-            return [
-                'member_id' => $row['member_id'] ?? null,
-                'ba_id' => $baId,
-                'display_ba_id' => $baseId,
-                'full_name' => $maskedName,
-                'level' => (int) ($row['level'] ?? 0),
-                'is_sponsor' => $isSponsor,
-                'label' => $baseId . (
-                    $isSponsor
-                    ? ' - Sponsor'
-                    : ($maskedName ? ' - ' . $maskedName : '')
-                ),
-            ];
-        })->values();
-
-        return $distributors->all();
-    }
-
-    private function getSponsorBinaryTree(string $sponsorId): array
-    {
-        $sponsorId = $this->placementMainBaId($sponsorId);
-
-        $baseSponsorId = preg_replace('/-001$/', '', $sponsorId);
-
-        foreach ([$sponsorId, $baseSponsorId] as $baId) {
-
-            $response = $this->ignite->binaryTree($baId, 5);
-
-            if (
-                (string) ($response['code'] ?? '') !==
-                (string) ResultCode::OK->value
-            ) {
-                continue;
-            }
-
-            $root = collect($response['data']['rows'] ?? [])
-                ->first(
-                    fn($row) =>
-                    (int) ($row['level'] ?? -1) === 0
-                );
-
-            $rootBaId = strtoupper(trim(
-                (string) ($root['ba_id'] ?? '')
-            ));
-
-            if (
-                !empty($root['member_id']) &&
-                in_array(
-                    $rootBaId,
-                    [$sponsorId, $baseSponsorId],
-                    true
-                )
-            ) {
-                return $response;
-            }
-        }
-
+    // Validate selected tracking centre
+    if (!in_array($trackingCentre, ['001', '002', '003'], true)) {
         throw \Illuminate\Validation\ValidationException::withMessages([
-            'sponsor_id' => 'Unable to verify sponsor network.',
+            'placement_tracking_centre' => 'Invalid tracking centre.',
         ]);
     }
 
+    // Placement BA ID with selected TC suffix
+    $placementBaId = preg_replace(
+        '/(?:-\d{3,})+$/',
+        '',
+        strtoupper(trim($preferredId))
+    ) . '-' . $trackingCentre;
 
-    // A path contains only boundary nodes observed in the original sponsor's tree.
-    // Cache is a lookup aid, never a substitute for fresh membership verification.
-    private function preferredPathKey(string $sponsorId, string $preferredId): string
-    {
-        return 'placement:path:v1:' . hash('sha256', $sponsorId . '|' . $preferredId);
-    }
+    // Left = 1, Right = 2
+    $side = match ($placementLeg) {
+        'left' => 1,
+        'right' => 2,
 
-    private function preferredNodeMatches(array $row, string $baId, int $memberId): bool
-    {
-        $actual = strtoupper(trim((string) ($row['ba_id'] ?? '')));
-        $expected = strtoupper(trim($baId));
-        // Only main BA IDs may be compared with or without -001.
-        $sameId = $actual === $expected || (
-            preg_match('/^[A-Z0-9]+(?:-001)?$/', $actual) === 1 &&
-            preg_match('/^[A-Z0-9]+(?:-001)?$/', $expected) === 1 &&
-            $this->placementMainBaId($actual) === $this->placementMainBaId($expected)
+        default => throw
+            \Illuminate\Validation\ValidationException::withMessages([
+                'placement_leg' => 'Invalid placement side.',
+            ]),
+    };
+
+    $context = [
+        'request_id' => $requestId,
+        'endpoint' => '/members/validatePlacement',
+        'sponsor_ba_id' => $sponsorBaId,
+        'placement_ba_id' => $placementBaId,
+        'placement_tracking_centre' => $trackingCentre,
+        'placement_leg' => $placementLeg,
+        'side' => $side,
+    ];
+
+    self::runLogSafely(fn () => Log::channel('registration')->info(
+        '[IGNITE][PLACEMENT_HELPER][REQUEST]',
+        $context
+    ));
+
+    try {
+
+        $response = $this->traceRegistrationIgnite('validatePlacement',
+            $sponsorBaId,
+            $placementBaId,
+            $side
         );
-        return $memberId > 0 && $sameId && (int) ($row['member_id'] ?? 0) === $memberId;
+
+    } catch (\Throwable $e) {
+
+        self::runLogSafely(fn () => Log::channel('registration')->error(
+            '[IGNITE][PLACEMENT_HELPER][EXCEPTION]',
+            array_merge($context, [
+                'exception_type' => get_class($e),
+                'http_status' => 503,
+                'duration_ms' => round(
+                    (microtime(true) - $startedAt) * 1000,
+                    2
+                ),
+            ])
+        ));
+
+        $this->placementProblem(
+            'preferred_placement_ba_id',
+            'Unable to validate placement. Please try again.',
+            503
+        );
     }
 
-    private function preferredSubtree(string $baId, int $memberId): array
-    {
-        // Preserve the exact TC ID. Main accounts alone may use a suffix fallback.
-        $ids = [$baId];
-        if (preg_match('/^[A-Z0-9]+(?:-001)?$/', $baId) === 1) {
-            $ids[] = $this->placementMainBaId($baId);
-            $ids[] = preg_replace('/-001$/', '', $baId);
-        }
-        foreach (array_unique($ids) as $id) {
-            $response = $this->ignite->binaryTree($id, 5);
-            if ((string) ($response['code'] ?? '') !== (string) ResultCode::OK->value) {
-                continue;
-            }
-            $rows = $response['data']['rows'] ?? [];
-            $root = collect($rows)->first(fn($row) => (int) ($row['level'] ?? -1) === 0);
-            if (is_array($root) && $this->preferredNodeMatches($root, $baId, $memberId)) {
-                return $rows;
-            }
-        }
-        throw new \RuntimeException('Unable to retrieve verified placement subtree.');
+    $code = $response['code'] ?? null;
+
+    $success = (string) ($code ?? '') ===
+        (string) ResultCode::OK->value;
+
+    $context['code'] = $code;
+    $context['success'] = $success;
+    $context['duration_ms'] = round(
+        (microtime(true) - $startedAt) * 1000,
+        2
+    );
+
+    self::runLogSafely(fn () => Log::channel('registration')->log(
+        $success ? 'info' : 'warning',
+        '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
+        $context
+    ));
+
+    if (!$success) {
+
+        $serviceError = $code === null || in_array(
+            (string) $code,
+            ['1001', '1002', '1003'],
+            true
+        );
+
+        $status = $serviceError ? 503 : 422;
+
+        self::runLogSafely(fn () => Log::channel('registration')->warning(
+            '[IGNITE][PLACEMENT_HELPER][REJECTED]',
+            array_merge($context, [
+                'http_status' => $status,
+            ])
+        ));
+
+        $this->placementProblem(
+            'preferred_placement_ba_id',
+            ($response['msg'] ?? '') ?: 'Invalid placement selection.',
+            $status
+        );
     }
 
-    private function preferredPathRows(string $sponsorId, array $path): array
-    {
-        // Limit synchronous requests: at most 20 expansions (100 further binary levels).
-        if (count($path) > 20) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'preferred_placement_ba_id' => 'Placement expansion limit reached.',
-            ]);
-        }
-        $rows = $this->getSponsorBinaryTree($sponsorId)['data']['rows'];
-        $seen = [];
-        foreach ($path as $anchor) {
-            $id = (string) ($anchor['ba_id'] ?? '');
-            $memberId = (int) ($anchor['member_id'] ?? 0);
-            $valid = collect($rows)->contains(
-                fn($row) =>
-                (int) ($row['level'] ?? -1) === 5 &&
-                    $this->preferredNodeMatches($row, $id, $memberId)
-            );
-            if (!$valid || isset($seen[$memberId])) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'preferred_placement_ba_id' => 'Sponsor network changed. Verify and expand again.',
-                ]);
-            }
-            $seen[$memberId] = true;
-            $rows = $this->preferredSubtree($id, $memberId);
-        }
-        return $rows;
-    }
+    return $response;
+}
 
-    private function assertPreferredNetworkMember(string $sponsorId, string $preferredId, int $memberId): void
-    {
-        $rows = $this->preferredPathRows($sponsorId, []);
-        if (collect($rows)->contains(fn($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
-            return;
-        }
-        $proof = Cache::get($this->preferredPathKey($sponsorId, $preferredId));
-        if (is_array($proof) && (int) ($proof['member_id'] ?? 0) === $memberId && !empty($proof['path'])) {
-            $rows = $this->preferredPathRows($sponsorId, $proof['path']);
-            if (collect($rows)->contains(fn($row) => $this->preferredNodeMatches($row, $preferredId, $memberId))) {
-                return;
-            }
-        }
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'preferred_placement_ba_id' => 'Distributor could not be verified within the sponsor network. Verify sponsor and expand the network again if needed.',
-        ]);
-    }
-
-    private function preferredExpansionPage(string $sponsorId, string $phone, array $rows, array $path): array
-    {
-        $offset = count($path) * 5;
-        $options = $this->getPreferredDistributors($sponsorId, $rows);
-        foreach ($options as &$option) {
-            $option['level'] += $offset;
-            // Keep the path for subsequent verification, Step 2 and Step 7.
-            if ($path && !$option['is_sponsor'] && !empty($option['member_id'])) {
-                Cache::put($this->preferredPathKey($sponsorId, $option['ba_id']), [
-                    'member_id' => (int) $option['member_id'],
-                    'path' => $path,
-                ], now()->addHours(24));
-            }
-        }
-        unset($option);
-        $expansions = [];
-        $limited = false;
-        $seen = [];
-        foreach ($rows as $row) {
-            if (
-                (int) ($row['level'] ?? -1) !== 5 ||
-                (empty($row['far_left_id']) && empty($row['far_right_id']))
-            ) {
-                continue;
-            }
-            $baId = strtoupper(trim((string) ($row['ba_id'] ?? '')));
-            $memberId = (int) ($row['member_id'] ?? 0);
-            if (!$baId || !$memberId || count($path) >= 20) {
-                $limited = true;
-                continue;
-            }
-            if (isset($seen[$memberId])) continue;
-            $seen[$memberId] = true;
-            $nextPath = array_merge($path, [['ba_id' => $baId, 'member_id' => $memberId]]);
-            $token = Str::random(64);
-            Cache::put('placement:expand:v1:' . hash('sha256', $token), [
-                'sponsor_id' => $sponsorId,
-                'phone' => $phone,
-                'path' => $nextPath,
-            ], now()->addMinutes(30));
-            $expansions[] = [
-                'ba_id' => $baId,
-                'level' => $offset + 5,
-                'expansion_token' => $token,
-            ];
-        }
-        return [
-            'preferred_distributors' => $options,
-            'preferred_distributors_available' => true,
-            'preferred_expansions' => $expansions,
-            'has_more_preferred_distributors' => count($expansions) > 0,
-            'preferred_network_limited' => $limited,
-        ];
-    }
-
-    private function expandPreferredDistributors(Request $request, string $sponsorId): JsonResponse
-    {
-        $access = Cache::get('placement:expand:v1:' . hash('sha256', $request->expansion_token));
-        if (
-            !is_array($access) || ($access['sponsor_id'] ?? null) !== $sponsorId ||
-            ($access['phone'] ?? null) !== (string) $request->phone || empty($access['path'])
-        ) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Invalid or expired expansion. Verify sponsor again.',
-            ], 403);
-        }
-        // Existing registration uses phone-only identification. Check eligibility,
-        // but this is not authentication of the caller's identity.
-        $eligible = User::where('phone', $request->phone)
-            ->where('is_registered', 0)->where('phone_verified', 1)
-            ->whereNotNull('email_verified_at')->exists();
-        if (!$eligible) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Complete phone and email verification first.',
-            ], 403);
-        }
-        $sponsor = $this->ignite->validateSponsor(preg_replace('/-001$/', '', $sponsorId));
-        if ((string) ($sponsor['code'] ?? '') !== (string) ResultCode::OK->value) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'sponsor_id' => 'Unable to validate sponsor ID.',
-            ]);
-        }
-        $rows = $this->preferredPathRows($sponsorId, $access['path']);
-        $page = $this->preferredExpansionPage($sponsorId, (string) $request->phone, $rows, $access['path']);
-        return response()->json([
-            'status' => true,
-            'message' => 'Preferred distributor network expanded successfully.',
-            'data' => array_merge([
-                'sponsor_id' => $sponsorId,
-                'expanded_ba_id' => $access['path'][count($access['path']) - 1]['ba_id'],
-            ], $page),
-        ]);
-    }
 }
