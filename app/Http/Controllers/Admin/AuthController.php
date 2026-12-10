@@ -2054,45 +2054,6 @@ class AuthController extends Controller
     //             ->where('id', $id)
     //             ->get()
     //             ->map(function ($user) {
-    //                 if ($user->profile_picture) {
-    //                     $user->profile_picture = asset('storage/' . $user->profile_picture);
-    //                 }
-
-    //                 // Ignite payout data inject
-    //                 $user->setAttribute('ignite_payout', $this->buildIgnitePayoutDetail($user));
-
-    //                 return $user;
-    //             });
-
-    //         if ($users->isEmpty()) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'User not found.',
-    //                 'errors'  => ['user_id' => ['User not found.']]
-    //             ], 404);
-    //         }
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'User details fetched successfully.',
-    //             'data'    => $users
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Failed to fetch user details.',
-    //             'error'   => $e->getMessage()
-    //         ], 500);
-    //     }
-    // }
-    // public function getUserDetails($id)
-    // {
-    //     try {
-    //         $users = User::with('role', 'distributorProfile')
-    //             ->where('is_registered', true)
-    //             ->where('id', $id)
-    //             ->get()
-    //             ->map(function ($user) {
 
     //                 if ($user->profile_picture) {
     //                     $user->profile_picture = asset('storage/' . $user->profile_picture);
@@ -2120,6 +2081,14 @@ class AuthController extends Controller
     //                     $buybackUntil?->format('Y-m-d H:i:s')
     //                 );
 
+    //                 // Beneficiaries
+    //                 $beneficiaries = Beneficiary::where('user_id', $user->id)
+    //                     ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+    //                     ->orderBy('created_at', 'desc')
+    //                     ->get();
+
+    //                 $user->setAttribute('beneficiaries', $beneficiaries);
+
     //                 return $user;
     //             });
 
@@ -2127,7 +2096,7 @@ class AuthController extends Controller
     //             return response()->json([
     //                 'success' => false,
     //                 'message' => 'User not found.',
-    //                 'errors'  => [
+    //                 'errors' => [
     //                     'user_id' => ['User not found.']
     //                 ]
     //             ], 404);
@@ -2136,17 +2105,57 @@ class AuthController extends Controller
     //         return response()->json([
     //             'success' => true,
     //             'message' => 'User details fetched successfully.',
-    //             'data'    => $users
+    //             'data' => $users
     //         ], 200);
     //     } catch (\Exception $e) {
     //         return response()->json([
     //             'success' => false,
     //             'message' => 'Failed to fetch user details.',
-    //             'error'   => $e->getMessage()
+    //             'error' => $e->getMessage()
     //         ], 500);
     //     }
     // }
+    private function getPrivateDocument($document, $folder)
+    {
+        if (empty($document)) {
+            return null;
+        }
 
+        if (!in_array($folder, ['aadhaar_documents', 'pan_documents'], true)) {
+            return null;
+        }
+
+        $directory = realpath(
+            storage_path('app/private/' . $folder)
+        );
+
+        if (!$directory) {
+            return null;
+        }
+
+        $fileName = basename($document);
+
+        $filePath = realpath(
+            $directory . DIRECTORY_SEPARATOR . $fileName
+        );
+
+        if (
+            !$filePath ||
+            !is_file($filePath) ||
+            !is_readable($filePath) ||
+            !str_starts_with(
+                $filePath,
+                $directory . DIRECTORY_SEPARATOR
+            )
+        ) {
+            return null;
+        }
+
+        // Return direct document URL
+        return asset(
+            'storage/' . $folder . '/' . rawurlencode($fileName)
+        );
+    }
     public function getUserDetails($id)
     {
         try {
@@ -2156,9 +2165,28 @@ class AuthController extends Controller
                 ->get()
                 ->map(function ($user) {
 
+                    // Profile picture
                     if ($user->profile_picture) {
-                        $user->profile_picture = asset('storage/' . $user->profile_picture);
+                        $user->profile_picture = asset(
+                            'storage/' . $user->profile_picture
+                        );
                     }
+
+                    // ==========================================
+                    // Aadhaar Document - Direct PDF URL
+                    // ==========================================
+                    $user->adhar_doc = $this->getPrivateDocument(
+                        $user->adhar_doc,
+                        'aadhaar_documents'
+                    );
+
+                    // ==========================================
+                    // PAN Document - Direct PDF URL
+                    // ==========================================
+                    $user->pan_doc = $this->getPrivateDocument(
+                        $user->pan_doc,
+                        'pan_documents'
+                    );
 
                     // Ignite payout data
                     $user->setAttribute(
@@ -2167,7 +2195,10 @@ class AuthController extends Controller
                     );
 
                     // Buyback expiry date
-                    $buybackWindowDays = (int) setting('buyback_window_days', 30);
+                    $buybackWindowDays = (int) setting(
+                        'buyback_window_days',
+                        30
+                    );
 
                     $buybackUntil = null;
 
@@ -2183,12 +2214,24 @@ class AuthController extends Controller
                     );
 
                     // Beneficiaries
-                    $beneficiaries = Beneficiary::where('user_id', $user->id)
-                        ->select('id', 'user_id', 'full_name', 'relationship', 'age')
+                    $beneficiaries = Beneficiary::where(
+                        'user_id',
+                        $user->id
+                    )
+                        ->select(
+                            'id',
+                            'user_id',
+                            'full_name',
+                            'relationship',
+                            'age'
+                        )
                         ->orderBy('created_at', 'desc')
                         ->get();
 
-                    $user->setAttribute('beneficiaries', $beneficiaries);
+                    $user->setAttribute(
+                        'beneficiaries',
+                        $beneficiaries
+                    );
 
                     return $user;
                 });
@@ -2207,12 +2250,15 @@ class AuthController extends Controller
                 'success' => true,
                 'message' => 'User details fetched successfully.',
                 'data' => $users
-            ], 200);
+            ], 200)->header(
+                'Cache-Control',
+                'private, no-store'
+            );
         } catch (\Exception $e) {
+
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to fetch user details.',
-                'error' => $e->getMessage()
             ], 500);
         }
     }
