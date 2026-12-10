@@ -33,7 +33,363 @@ class FinanceCommissionExportController extends Controller
      * TIP: Use week=0 to see the full Ignite Sales Calendar for debugging
      */
 
-    public function download(Request $request)
+    // public function download(Request $request)
+    // {
+    //     $request->validate([
+    //         'ba_id' => 'nullable|string|max:100',
+    //         'week'      => 'nullable|integer|min:0|max:53',
+    //         'year'      => 'nullable|integer|min:2020|max:2100',
+    //         'from_date' => 'nullable|date_format:Y-m-d|required_with:to_date',
+    //         'to_date'   => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
+    //         'page' => 'nullable|integer|min:1|max:1000000',
+    //         'per_page' => 'nullable|integer|min:1|max:100',
+    //     ]);
+
+    //     $hasWeek  = $request->filled('week') && $request->filled('year');
+    //     $hasRange = $request->filled('from_date') && $request->filled('to_date');
+
+    //     if (!$hasWeek && !$hasRange) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Provide week+year and/or from_date+to_date.',
+    //         ], 422);
+    //     }
+
+    //     $week = $hasWeek ? (int) $request->week : null;
+    //     $year = $hasWeek ? (int) $request->year : null;
+
+    //     // ---------- DEBUG MODE (week=0) ----------
+    //     if ($hasWeek && $week === 0) {
+    //         $response = $this->ignite->salesCalendar($year);
+    //         $calendar = $response['data'] ?? [];
+
+    //         foreach ($calendar['months'] as &$month) {
+    //             foreach ($month['weeks'] as &$w) {
+    //                 $startRaw = $w['start_at'] ?? null;
+    //                 $endRaw   = $w['end_at'] ?? null;
+
+    //                 if ($startRaw) {
+    //                     $startIst = Carbon::parse($startRaw, 'Asia/Hong_Kong')
+    //                         ->setTimezone('Asia/Kolkata');
+    //                     $w['start_at']   = $startIst->format('Y-m-d H:i:s');
+    //                     $w['start_date'] = $startIst->format('Y-m-d');
+    //                 }
+
+    //                 if ($endRaw) {
+    //                     $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
+    //                         ->setTimezone('Asia/Kolkata')
+    //                         ->subSecond()->endOfSecond();
+    //                     $w['end_at']   = $endIst->format('Y-m-d H:i:s');
+    //                     $w['end_date'] = $endIst->format('Y-m-d');
+    //                 }
+    //             }
+    //             unset($w);
+
+    //             if (!empty($month['weeks'])) {
+    //                 $firstWeek = reset($month['weeks']);
+    //                 $lastWeek  = end($month['weeks']);
+    //                 $month['start_date'] = $firstWeek['start_date'] ?? null;
+    //                 $month['end_date']   = $lastWeek['end_date'] ?? null;
+    //             }
+    //         }
+    //         unset($month);
+
+    //         return response()->json([
+    //             'success'  => true,
+    //             'message'  => 'Full Ignite Sales Calendar (IST) for ' . $year,
+    //             'calendar' => $calendar,
+    //         ]);
+    //     }
+
+    //     // ---------- Build period(s) ----------
+    //     $periods = [];
+
+    //     if ($hasWeek) {
+    //         [$wStart, $wEnd] = $this->getWeekRange($week, $year);
+    //         $periods[] = [
+    //             'type'  => 'week',
+    //             'label' => "W{$week}-{$year}",
+    //             'start' => $wStart,
+    //             'end'   => $wEnd,
+    //         ];
+    //     }
+
+    //     if ($hasRange) {
+    //         $rStart = Carbon::parse($request->from_date, 'Asia/Kolkata')->startOfDay();
+    //         $rEnd   = Carbon::parse($request->to_date,   'Asia/Kolkata')->endOfDay();
+
+    //         if ($rStart->diffInDays($rEnd) > 366) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Date range cannot exceed 366 days.',
+    //             ], 422);
+    //         }
+
+    //         $periods[] = [
+    //             'type'  => 'custom_range',
+    //             'label' => $rStart->toDateString() . ' to ' . $rEnd->toDateString(),
+    //             'start' => $rStart,
+    //             'end'   => $rEnd,
+    //         ];
+    //     }
+
+    //     // Union window
+    //     $unionStart = collect($periods)->min(fn($p) => $p['start']);
+    //     $unionEnd   = collect($periods)->max(fn($p) => $p['end']);
+
+    //     Log::info("Commission export started", [
+    //         'periods'     => array_map(fn($p) => [
+    //             'type'  => $p['type'],
+    //             'label' => $p['label'],
+    //             'start' => $p['start']->toDateTimeString(),
+    //             'end'   => $p['end']->toDateTimeString(),
+    //         ], $periods),
+    //         'union_start' => $unionStart->toDateTimeString(),
+    //         'union_end'   => $unionEnd->toDateTimeString(),
+    //     ]);
+
+    //     $usdRate = (float) Cache::remember('usd_to_inr_rate', 3600, function () {
+    //         return \App\Models\Setting::where('group', 'exchange_rate')
+    //             ->where('key', 'usd_to_inr')->value('value') ?: 0;
+    //     });
+
+    //     if ($usdRate <= 0) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'Exchange rate not configured. Contact admin.',
+    //         ], 500);
+    //     }
+
+    //     $query = User::query()
+    //         ->with(['distributorProfile'])
+    //         ->where('account_type', 'distributor')
+    //         ->whereNotNull('distributor_id')
+    //         ->where('distributor_id', '!=', '')
+    //         ->select('id', 'full_name', 'email', 'distributor_id', 'complete_pan_card')
+    //         ->orderBy('id');
+
+    //     if ($request->filled('ba_id')) {
+    //         $query->where('distributor_id', $request->input('ba_id'));
+    //     }
+
+    //     $page = $query->paginate((int) ($request->input('per_page') ?? 25), ['*'], 'page', (int) ($request->input('page') ?? 1));
+    //     $distributors = $page->getCollection();
+
+    //     // Fetch live Ignite transactions in parallel, before calculating the report.
+    //     $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $unionStart, $unionEnd);
+    //     if ($live['failed']) {
+    //         return $this->incompleteLiveReport($live['failed']);
+    //     }
+
+    //     $rows   = [];
+    //     $failed = [];
+
+    //     foreach ($distributors as $dist) {
+    //         try {
+    //             $history = array_map(
+    //                 fn(array $row) => $this->normalizeRow($row, $usdRate),
+    //                 $live['histories'][$dist->distributor_id] ?? []
+    //             );
+
+    //             // Per-period gross
+    //             $perPeriodGross = [];
+    //             foreach ($periods as $idx => $p) {
+    //                 $gross = 0;
+    //                 foreach ($history as $tx) {
+    //                     if (($tx['point_type'] ?? '') !== 'cash_bal') continue;
+
+    //                     $desc   = $tx['description'] ?? '';
+    //                     $amount = (float) $tx['amount_inr'];
+
+    //                     if ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_')) {
+    //                         continue;
+    //                     }
+    //                     if ($amount <= 0) continue;
+
+    //                     $txAt = Carbon::parse($tx['created_ist'], 'Asia/Kolkata');
+    //                     if ($txAt->gte($p['start']) && $txAt->lte($p['end'])) {
+    //                         $gross += $amount;
+    //                     }
+    //                 }
+    //                 $perPeriodGross[$idx] = round($gross, 2);
+    //             }
+
+    //             // Combined gross
+    //             $combinedGross = 0;
+    //             $seen = [];
+    //             foreach ($history as $tx) {
+    //                 if (($tx['point_type'] ?? '') !== 'cash_bal') continue;
+
+    //                 $desc   = $tx['description'] ?? '';
+    //                 $amount = (float) $tx['amount_inr'];
+
+    //                 if ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_')) continue;
+    //                 if ($amount <= 0) continue;
+
+    //                 $txAt = Carbon::parse($tx['created_ist'], 'Asia/Kolkata');
+    //                 $inAny = false;
+    //                 foreach ($periods as $p) {
+    //                     if ($txAt->gte($p['start']) && $txAt->lte($p['end'])) {
+    //                         $inAny = true;
+    //                         break;
+    //                     }
+    //                 }
+    //                 if (!$inAny) continue;
+    //                 if (isset($seen[$tx['id']])) continue;
+    //                 $seen[$tx['id']] = true;
+
+    //                 $combinedGross += $amount;
+    //             }
+    //             $combinedGross = round($combinedGross, 2);
+
+    //             if ($combinedGross <= 0) {
+    //                 continue;
+    //             }
+
+    //             // ---------- TDS ----------
+    //             $profile     = $dist->distributorProfile;
+    //             $gstIn       = $profile?->gst_in;
+    //             $panVerified = (bool) ($profile?->pan_verified ?? false);
+
+    //             $hasPanCard = !empty(trim((string) $dist->complete_pan_card))
+    //                 && $dist->complete_pan_card !== '-';
+
+    //             $tdsRate    = $hasPanCard ? 0.02 : 0.20;
+    //             $tdsSection = $hasPanCard ? '194-O' : '194J';
+
+    //             $tdsAmount     = round($combinedGross * $tdsRate, 2);
+    //             $netCommission = round($combinedGross - $tdsAmount, 2);
+
+    //             $breakdown = [];
+    //             foreach ($periods as $idx => $p) {
+    //                 $g = $perPeriodGross[$idx] ?? 0;
+    //                 $breakdown[] = [
+    //                     'type'          => $p['type'],
+    //                     'label'         => $p['label'],
+    //                     'start'         => $p['start']->format('Y-m-d H:i:s'),
+    //                     'end'           => $p['end']->format('Y-m-d H:i:s'),
+    //                     'gross_commission' => $g,
+    //                     'tds_amount'    => round($g * $tdsRate, 2),
+    //                     'net_commission' => round($g - round($g * $tdsRate, 2), 2),
+    //                 ];
+    //             }
+
+    //             $rows[] = [
+    //                 //'ba_id'            => $dist->distributor_id,
+    //                 'ba_id' => $this->stripBaIdSuffix($dist->distributor_id),
+    //                 'distributor_name' => $dist->full_name,
+    //                 'email'            => $dist->email,
+
+    //                 'period_type' => count($periods) > 1 ? 'combined' : $periods[0]['type'],
+    //                 'breakdown'   => $breakdown,
+
+    //                 'gross_commission' => $combinedGross,
+    //                 'tds_section'      => $tdsSection,
+    //                 'tds_rate_percent' => round($tdsRate * 100, 2),
+    //                 'tds_amount'       => $tdsAmount,
+    //                 'net_commission'   => $netCommission,
+
+    //                 'gst_in'       => $gstIn ?: '-',
+    //                 'pan_verified' => $panVerified,
+
+    //                 'bank_holder_name'    => $profile->bank_holder_name ?? '-',
+    //                 'bank_ifsc'           => $profile->bank_ifsc ?? '-',
+    //                 'pan_number'          => $dist->complete_pan_card ?? '-',
+    //                 'bank_account_number' => $profile?->complete_bank_account ?? '-',
+    //             ];
+    //         } catch (\Throwable $e) {
+    //             $failed[] = [
+    //                 'distributor_id' => $dist->distributor_id,
+    //                 'error'          => $e->getMessage(),
+    //             ];
+    //             Log::warning('Commission export failed', [
+    //                 'distributor_id' => $dist->distributor_id,
+    //                 'error'          => $e->getMessage(),
+    //             ]);
+    //         }
+    //     }
+
+    //     if ($failed) {
+    //         return $this->incompleteLiveReport(array_map(fn($row) => [
+    //             'distributor_id' => $row['distributor_id'],
+    //             'error' => 'Commission calculation failed.',
+    //         ], $failed));
+    //     }
+
+    //     // ---------- purchase_not (placeholder entry, period meta only) ----------
+    //     $purchaseNot = [[
+    //         'ba_id'            => null,
+    //         'distributor_name' => null,
+    //         'email'            => null,
+    //         'period_type'      => count($periods) > 1 ? 'combined' : $periods[0]['type'],
+    //         'breakdown'        => array_map(fn($p) => [
+    //             'type'             => $p['type'],
+    //             'label'            => $p['label'],
+    //             'start'            => $p['start']->format('Y-m-d H:i:s'),
+    //             'end'              => $p['end']->format('Y-m-d H:i:s'),
+    //             'gross_commission' => null,
+    //             'tds_amount'       => null,
+    //             'net_commission'   => null,
+    //         ], $periods),
+    //         'gross_commission'    => null,
+    //         'tds_section'         => null,
+    //         'tds_rate_percent'    => null,
+    //         'tds_amount'          => null,
+    //         'net_commission'      => null,
+    //         'gst_in'              => null,
+    //         'pan_verified'        => null,
+    //         'bank_holder_name'    => null,
+    //         'bank_ifsc'           => null,
+    //         'pan_number'          => null,
+    //         'bank_account_number' => null,
+    //     ]];
+
+    //     Log::info('Commission export completed', ['total_distributors' => $distributors->count(), 'total_eligible' => count($rows)]);
+
+    //     return response()->json([
+    //         'success'  => true,
+    //         'message'  => empty($rows)
+    //             ? 'No commission data available for the specified period.'
+    //             : 'Commission data fetched successfully.',
+    //         'currency' => [
+    //             'base'          => 'USD',
+    //             'display'       => 'INR',
+    //             'exchange_rate' => $usdRate,
+    //         ],
+    //         'period_type' => count($periods) > 1 ? 'combined' : $periods[0]['type'],
+    //         'filters' => [
+    //             'week'      => $week,
+    //             'year'      => $year,
+    //             'from_date' => $hasRange ? $request->from_date : null,
+    //             'to_date'   => $hasRange ? $request->to_date   : null,
+    //         ],
+    //         'periods' => array_map(fn($p) => [
+    //             'type'  => $p['type'],
+    //             'label' => $p['label'],
+    //             'start' => $p['start']->format('Y-m-d H:i:s'),
+    //             'end'   => $p['end']->format('Y-m-d H:i:s'),
+    //         ], $periods),
+    //         'week_range' => [
+    //             'start' => $unionStart->format('Y-m-d H:i:s'),
+    //             'end'   => $unionEnd->format('Y-m-d H:i:s'),
+    //         ],
+    //         'pagination' => $this->reportPagination($page),
+    //         'summary' => [
+    //             'scope' => 'page',
+    //             'total_distributors' => $distributors->count(),
+    //             'total_eligible'     => count($rows),
+    //             'failed_count'       => count($failed),
+    //             'total_gross'        => round(array_sum(array_column($rows, 'gross_commission')), 2),
+    //             'total_tds'          => round(array_sum(array_column($rows, 'tds_amount')), 2),
+    //             'total_net'          => round(array_sum(array_column($rows, 'net_commission')), 2),
+    //         ],
+    //         'data'         => $rows,
+    //         'purchase_not' => $purchaseNot,
+    //         'failed'       => $failed,
+    //     ]);
+    // }
+
+        public function download(Request $request)
     {
         $request->validate([
             'ba_id' => 'nullable|string|max:100',
@@ -43,6 +399,7 @@ class FinanceCommissionExportController extends Controller
             'to_date'   => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
             'page' => 'nullable|integer|min:1|max:1000000',
             'per_page' => 'nullable|integer|min:1|max:100',
+            'require_complete' => 'nullable|boolean',
         ]);
 
         $hasWeek  = $request->filled('week') && $request->filled('year');
@@ -177,18 +534,52 @@ class FinanceCommissionExportController extends Controller
 
         // Fetch live Ignite transactions in parallel, before calculating the report.
         $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $unionStart, $unionEnd);
-        if ($live['failed']) {
+        // Only MEMBER_NOT_FOUND (HTTP 400 / code 3001) can be skipped
+        // in a partial report. All other Ignite errors remain blocking.
+        // Match the controlled error emitted by fetchLivePointTxs().
+        $missingMembers = [];
+        $blockingFailures = [];
+        $missingBaIds = [];
+
+        foreach ($live['failed'] as $failure) {
+            if (($failure['error'] ?? '') === 'Ignite pointTxs failed (HTTP 400, code 3001).') {
+                $missingMembers[] = $failure;
+                $missingBaIds[(string) $failure['distributor_id']] = true;
+            } else {
+                $blockingFailures[] = $failure;
+            }
+        }
+
+        if ($blockingFailures || ($request->boolean('require_complete') && $missingMembers)) {
             return $this->incompleteLiveReport($live['failed']);
+        }
+
+        if ($missingMembers) {
+            Log::warning('Commission export partial: Ignite members not found', [
+                'week' => $week,
+                'year' => $year,
+                'page' => $page->currentPage(),
+                'ba_ids' => array_keys($missingBaIds),
+                'skipped_count' => count($missingMembers),
+            ]);
         }
 
         $rows   = [];
         $failed = [];
 
         foreach ($distributors as $dist) {
+            // Do not calculate or assume zero commission for unresolved BA IDs.
+            if (isset($missingBaIds[(string) $dist->distributor_id])) {
+                continue;
+            }
+
             try {
+                if (!array_key_exists($dist->distributor_id, $live['histories'])) {
+                    throw new \RuntimeException('Ignite transaction history missing.');
+                }
                 $history = array_map(
                     fn(array $row) => $this->normalizeRow($row, $usdRate),
-                    $live['histories'][$dist->distributor_id] ?? []
+                    $live['histories'][$dist->distributor_id]
                 );
 
                 // Per-period gross
@@ -310,10 +701,10 @@ class FinanceCommissionExportController extends Controller
         }
 
         if ($failed) {
-            return $this->incompleteLiveReport(array_map(fn($row) => [
+            return $this->incompleteLiveReport(array_merge($missingMembers, array_map(fn($row) => [
                 'distributor_id' => $row['distributor_id'],
                 'error' => 'Commission calculation failed.',
-            ], $failed));
+            ], $failed)));
         }
 
         // ---------- purchase_not (placeholder entry, period meta only) ----------
@@ -344,13 +735,28 @@ class FinanceCommissionExportController extends Controller
             'bank_account_number' => null,
         ]];
 
-        Log::info('Commission export completed', ['total_distributors' => $distributors->count(), 'total_eligible' => count($rows)]);
+        $reportComplete = empty($missingMembers);
+        $processedCount = $distributors->count() - $distributors->filter(
+            fn($dist) => isset($missingBaIds[(string) $dist->distributor_id])
+        )->count();
+
+        Log::info('Commission export completed', [
+            'total_distributors' => $distributors->count(),
+            'processed_distributors' => $processedCount,
+            'total_eligible' => count($rows),
+            'skipped_count' => count($missingMembers),
+            'report_complete' => $reportComplete,
+        ]);
 
         return response()->json([
-            'success'  => true,
-            'message'  => empty($rows)
-                ? 'No commission data available for the specified period.'
-                : 'Commission data fetched successfully.',
+            'success' => true,
+            // Completeness applies to this page only, not the full export.
+            'report_complete' => $reportComplete,
+            'message' => !$reportComplete
+                ? 'Partial commission report. Some BA IDs were not found in Ignite. Do not use for final payout.'
+                : (empty($rows)
+                    ? 'No commission data available for the specified period.'
+                    : 'Commission data fetched successfully.'),
             'currency' => [
                 'base'          => 'USD',
                 'display'       => 'INR',
@@ -378,16 +784,19 @@ class FinanceCommissionExportController extends Controller
                 'scope' => 'page',
                 'total_distributors' => $distributors->count(),
                 'total_eligible'     => count($rows),
-                'failed_count'       => count($failed),
+                'processed_distributors' => $processedCount,
+                'skipped_count'      => count($missingMembers),
+                'failed_count'       => count($missingMembers),
                 'total_gross'        => round(array_sum(array_column($rows, 'gross_commission')), 2),
                 'total_tds'          => round(array_sum(array_column($rows, 'tds_amount')), 2),
                 'total_net'          => round(array_sum(array_column($rows, 'net_commission')), 2),
             ],
             'data'         => $rows,
             'purchase_not' => $purchaseNot,
-            'failed'       => $failed,
+            'failed'       => $missingMembers,
         ]);
     }
+
 
     // ============================================================
     // REPORT #2: Weekly Commission Report (with per-distributor TDS)
