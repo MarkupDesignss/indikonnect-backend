@@ -149,9 +149,10 @@ final class DigiLockerClient
         } catch (ValidationException $e) { throw $e; } catch (\Throwable $e) { self::fail(); }
     }
     private function call(string $method,string $path,array $body = []): array {
-        // Only the exact hosted-session creation operation uses the initiation gate.
-        // Document, status, PAN and bank requests retain full verification readiness.
-        if ($method === 'POST' && $path === '/kyc/digilocker/sessions/init') {
+        // Hosted-session creation and status polling do not approve identity ownership.
+        // Document, PAN and bank requests retain full verification readiness.
+        if (($method === 'POST' && $path === '/kyc/digilocker/sessions/init') ||
+            ($method === 'GET' && preg_match('~^/kyc/digilocker/sessions/[a-f0-9-]{36}/status$~iD', $path) === 1)) {
             $this->readyForInitiation();
         } else {
             $this->ready();

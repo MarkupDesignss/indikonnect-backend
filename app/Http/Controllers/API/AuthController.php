@@ -5154,7 +5154,6 @@ class AuthController extends Controller
     {
         $locks=[];
         try {
-            $api->ready();
             $request->validate(['session_id'=>'required|uuid']);
             $u=$this->digiDraft($request);
             $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
@@ -5176,6 +5175,16 @@ class AuthController extends Controller
             if($remote['status']!==config('digilocker.success_status')) return response()->json(['status'=>true,'state'=>'pending','aadhaar_verified'=>false,'pan_verified'=>false],202);
             $docs=$remote['documents_consented']??null;
             if(!is_array($docs)||!in_array('aadhaar',$docs,true)||!in_array('pan',$docs,true)) \App\Services\Identity\DigiLockerClient::fail('Consent for both Aadhaar and PAN is required.',422);
+            // Consent is not verification. Return a distinct review state without marking KYC verified.
+            // Keep the full readiness gate immediately before document verification/identity writes.
+            if (!$api->readinessReport()['ready']) {
+                return response()->json([
+                    'status'=>false, 'state'=>'pending_review', 'code'=>'KYC_REVIEW_REQUIRED',
+                    'message'=>'DigiLocker consent received. Identity ownership verification is pending review.',
+                    'aadhaar_verified'=>false, 'pan_verified'=>false, 'retryable'=>false,
+                ],202)->header('Cache-Control','no-store');
+            }
+            $api->ready();
             $v=\App\Services\Identity\VerifiedKyc::extract($api,$s->provider_session_id,$u);
             $panHash=\App\Services\Identity\VerifiedKyc::fingerprint('pan',$v['pan']);
             $this->acquireRegistrationKycLock('pan:'.$v['pan'],$locks);
