@@ -369,6 +369,8 @@ Route::prefix('distributor')->group(function () {
     Route::post('verify-sponsor', [APIAuthController::class, 'verifySponsor']);
     Route::post('/verify-placement', [APIAuthController::class, 'verifyPlacementDistributor']);
     Route::post('step2-sponsor', [APIAuthController::class, 'distributorStep2Sponsor']);
+    Route::post('kyc/digilocker/initiate', [APIAuthController::class, 'initiateDigiLocker'])->middleware('throttle:10,1');
+    Route::post('kyc/digilocker/complete', [APIAuthController::class, 'completeDigiLocker'])->middleware('throttle:60,1');
     Route::post('step3-aadhaar', [APIAuthController::class, 'distributorStep3Aadhaar']);
     Route::post('step4-pan', [APIAuthController::class, 'distributorStep4Pan']);
     Route::post('step5-bank', [APIAuthController::class, 'distributorStep5Bank']);
@@ -1203,3 +1205,5 @@ Route::middleware(['auth:sanctum', 'admin'])
             'syncLine'
         ])->whereNumber('orderLineId')->middleware('throttle:5,1,indiapost-sync:');
     });
+// Public browser landing only. Never trust provider redirect parameters.
+Route::get('/kyc/digilocker/callback', [\App\Http\Controllers\API\DigiLockerCallbackController::class, 'show'])->middleware('throttle:60,1');

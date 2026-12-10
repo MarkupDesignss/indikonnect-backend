@@ -2321,7 +2321,35 @@ class AuthController extends Controller
             'rejection_reason' => 'required_if:kyc_status,rejected|string|max:500|nullable',
         ]);
 
+<<<<<<< HEAD
         try {
+=======
+    if ($request->kyc_status === 'verified') {
+        $admin=$request->user();
+        if(!$admin instanceof \App\Models\Admin) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
+        \App\Services\Identity\VerifiedKyc::approve($id,$admin);
+        return response()->json(['success'=>true,'message'=>'KYC approved. Distributor activated.','data'=>['user_id'=>$id,'kyc_status'=>'verified','distributor_status'=>'active','aadhaar_verified'=>1,'pan_verified'=>1,'bank_verified'=>1]]);
+    }
+    if (!$request->user() instanceof \App\Models\Admin || !$request->user()->hasPermission((string)config('digilocker.approval_permission','kyc.approve'))) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
+    try {
+        $newKycStatus = $request->kyc_status;
+
+        $rejectionReason = $newKycStatus === 'rejected'
+            ? $request->rejection_reason
+            : null;
+
+        $newDistributorStatus = match ($newKycStatus) {
+            'verified' => 'active',
+            'rejected' => 'suspended',
+        };
+
+        $result = DB::transaction(function () use (
+            $id,
+            $newKycStatus,
+            $newDistributorStatus,
+            $rejectionReason
+        ) {
+>>>>>>> bffb1d7 (wef)
             // Find distributor
             $distributor = User::where('id', $id)
                 ->where('account_type', 'distributor')

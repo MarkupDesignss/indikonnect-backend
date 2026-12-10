@@ -17,7 +17,7 @@ class DistributorProfile extends Model
     ];
     // Never expose credentials or full account numbers through default serialization.
     // Do not enable mass assignment of the plaintext complete_bank_account field.
-    protected $hidden = ['encrypted_aadhaar','encrypted_pan','encrypted_bank_account','complete_bank_account'];
+    protected $hidden = ['encrypted_aadhaar','encrypted_pan','encrypted_bank_account','complete_bank_account','pan_hash','aadhaar_hash'];
     protected $casts = [
         'aadhaar_verified'=>'boolean','aadhaar_verified_at'=>'datetime','aadhaar_consent'=>'boolean',
         'pan_verified'=>'boolean','pan_verified_at'=>'datetime','bank_verified'=>'boolean',

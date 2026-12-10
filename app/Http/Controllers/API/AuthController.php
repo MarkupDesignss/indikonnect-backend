@@ -359,6 +359,7 @@ class AuthController extends Controller
                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                     'is_registered' => 0,
                     'account_type' => 'customer',
+                    'distributor_status' => 'pending',
                 ]);
 
                 $message = 'OTP sent successfully. Please verify to complete registration.';
@@ -806,7 +807,7 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Customer registration error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
@@ -1187,7 +1188,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -2551,6 +2552,7 @@ class AuthController extends Controller
                         'is_registered' => 0,
                         'registration_step' => 0,
                         'account_type' => 'customer',
+                    'distributor_status' => 'pending',
                         'temp_token' => Str::random(60),
                     ]);
                 }
@@ -2652,6 +2654,7 @@ class AuthController extends Controller
                     'is_registered' => 0,
                     'registration_step' => 0,
                     'account_type' => 'customer',
+                    'distributor_status' => 'pending',
                     'temp_token' => Str::random(60),
                 ]);
             }
@@ -2759,7 +2762,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
@@ -2834,7 +2837,7 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
@@ -2923,7 +2926,7 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Verify phone OTP error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
@@ -3066,7 +3069,7 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Verify email OTP error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
@@ -3422,7 +3425,7 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Distributor step 1 error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
@@ -5099,99 +5102,106 @@ class AuthController extends Controller
         }
     }
 
+    /** Hosted DigiLocker session. The browser callback is never a proof of verification. */
+    private function digiDraft(Request $request): User
+    {
+        $request->validate(['phone'=>'required|string|min:10|max:15']);
+        $u=$this->registrationUserBy('phone',(string)$request->phone);
+        if(!$u || $u->is_registered || !$u->is_active || $u->account_type!=='distributor' || (int)$u->registration_step<2) {
+            \App\Services\Identity\DigiLockerClient::fail('Complete personal details and placement before eKYC.',422);
+        }
+        $this->protectExistingRegistrationOwner($u);
+        $this->assertRegistrationDraftContacts($u);
+        return $u;
+    }
+
+    public function initiateDigiLocker(Request $request, \App\Services\Identity\DigiLockerClient $api)
+    {
+        $locks=[];
+        try {
+            $api->ready();
+            $request->validate(['consent'=>'required|accepted']);
+            $u=$this->digiDraft($request);
+            $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
+            $u=$this->digiDraft($request);
+            if($limited=$this->portalRateLimit($request,'digilocker-start',(string)$u->id,4,30,600)) return $limited;
+            $p=\App\Services\Identity\VerifiedKyc::profile($u);
+            if(DB::table('idk_kyc_evidence')->where('user_id',$u->id)->exists()) {
+                \App\Services\Identity\VerifiedKyc::assertDocuments($u,$p);
+                return response()->json(['status'=>true,'state'=>'verified','next_step'=>5]);
+            }
+            // Historical identity values may not be silently replaced by a new session.
+            if(!empty($u->complete_aadhar_card)||!empty($u->complete_pan_card)||!empty($p->encrypted_aadhaar)||!empty($p->encrypted_pan)||!empty($p->aadhaar_hash)||!empty($p->pan_hash)||$p->aadhaar_verified||$p->pan_verified) {
+                \App\Services\Identity\DigiLockerClient::fail('Existing identity requires support reconciliation before eKYC.',409);
+            }
+            $binding=\App\Services\Identity\VerifiedKyc::binding($u);
+            $existing=DB::table('idk_digilocker_sessions')->where('user_id',$u->id)->where('binding',$binding)->where('state','created')->where('expires_at','>',now())->orderByDesc('created_at')->first();
+            if($existing) return response()->json(['status'=>true,'state'=>'created','session_id'=>$existing->id,'authorization_url'=>\Illuminate\Support\Facades\Crypt::decryptString($existing->authorization_url_encrypted)])->header('Cache-Control','no-store');
+            $mobile=substr(preg_replace('/\D/','',(string)$u->phone),-10);
+            $remote=$api->start($mobile);
+            $id=(string)Str::uuid();
+            DB::transaction(function()use($u,$binding,$remote,$id){
+                $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
+                if(!hash_equals($binding,\App\Services\Identity\VerifiedKyc::binding($fresh))||$fresh->is_registered) \App\Services\Identity\DigiLockerClient::fail('Registration session changed.',409);
+                DB::table('idk_digilocker_sessions')->where('user_id',$u->id)->where('state','created')->update(['state'=>'superseded','updated_at'=>now()]);
+                DB::table('idk_digilocker_sessions')->insert(['id'=>$id,'user_id'=>$u->id,'provider_session_id'=>$remote['id'],'binding'=>$binding,'authorization_url_encrypted'=>\Illuminate\Support\Facades\Crypt::encryptString($remote['url']),'state'=>'created','consented_at'=>now(),'expires_at'=>now()->addMinutes((int)config('digilocker.ttl_minutes')),'created_at'=>now(),'updated_at'=>now()]);
+            });
+            return response()->json(['status'=>true,'state'=>'created','session_id'=>$id,'authorization_url'=>$remote['url']])->header('Cache-Control','no-store');
+        }catch(\Illuminate\Validation\ValidationException $e){return $this->placementErrorResponse($e);}catch(\Throwable $e){self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][INIT_FAILED]',['type'=>get_class($e)]));return $this->portalAuthError('KYC_UNAVAILABLE','Unable to initiate verification.',503);}finally{$this->releaseRegistrationKycLocks($locks);}
+    }
+
+    public function completeDigiLocker(Request $request, \App\Services\Identity\DigiLockerClient $api)
+    {
+        $locks=[];
+        try {
+            $api->ready();
+            $request->validate(['session_id'=>'required|uuid']);
+            $u=$this->digiDraft($request);
+            $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
+            $u=$this->digiDraft($request);
+            if($limited=$this->portalRateLimit($request,'digilocker-poll',(string)$u->id,30,120,60)) return $limited;
+            $s=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id',$request->session_id)->where('user_id',$u->id)->first();
+            $binding=\App\Services\Identity\VerifiedKyc::binding($u);
+            if(!$s||!hash_equals($s->binding,$binding)) \App\Services\Identity\DigiLockerClient::fail('Verification session does not belong to this registration.',409);
+            if($s->state==='verified'){
+                \App\Services\Identity\VerifiedKyc::assertDocuments($u,\App\Services\Identity\VerifiedKyc::profile($u));
+                return response()->json(['status'=>true,'state'=>'verified','aadhaar_verified'=>true,'pan_verified'=>true,'next_step'=>5]);
+            }
+            if($s->state!=='created'||now()->gte(\Carbon\Carbon::parse($s->expires_at))) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.',422);
+            $remote=$api->status($s->provider_session_id);
+            if(in_array($remote['status'],['failed','expired'],true)){
+                DB::table('idk_digilocker_sessions')->where('id',$s->id)->update(['state'=>$remote['status'],'updated_at'=>now()]);
+                return response()->json(['status'=>false,'state'=>$remote['status'],'message'=>'DigiLocker consent or session did not complete.'],422);
+            }
+            if($remote['status']!==config('digilocker.success_status')) return response()->json(['status'=>true,'state'=>'pending','aadhaar_verified'=>false,'pan_verified'=>false],202);
+            $docs=$remote['documents_consented']??null;
+            if(!is_array($docs)||!in_array('aadhaar',$docs,true)||!in_array('pan',$docs,true)) \App\Services\Identity\DigiLockerClient::fail('Consent for both Aadhaar and PAN is required.',422);
+            $v=\App\Services\Identity\VerifiedKyc::extract($api,$s->provider_session_id,$u);
+            $panHash=\App\Services\Identity\VerifiedKyc::fingerprint('pan',$v['pan']);
+            $this->acquireRegistrationKycLock('pan:'.$v['pan'],$locks);
+            $this->assertUniqueRegistrationKyc('pan',$v['pan'],(int)$u->id);
+            DB::transaction(function()use($u,$s,$v,$panHash,$binding){
+                $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
+                $this->assertRegistrationDraftContacts($fresh);
+                if($fresh->is_registered||!hash_equals($binding,\App\Services\Identity\VerifiedKyc::binding($fresh))) \App\Services\Identity\DigiLockerClient::fail('Registration changed during verification.',409);
+                $p=\App\Services\Identity\VerifiedKyc::profile($fresh);
+                $p=DistributorProfile::whereKey($p->id)->lockForUpdate()->firstOrFail();
+                if(!empty($fresh->complete_aadhar_card)||!empty($fresh->complete_pan_card)||!empty($p->encrypted_aadhaar)||!empty($p->encrypted_pan)||!empty($p->aadhaar_hash)||!empty($p->pan_hash)||$p->aadhaar_verified||$p->pan_verified) \App\Services\Identity\DigiLockerClient::fail('Existing identity cannot be overwritten.',409);
+                if((!empty($fresh->aadhaar_last4)&&$fresh->aadhaar_last4!==$v['last4'])||(!empty($fresh->pan_last4)&&$fresh->pan_last4!==substr($v['pan'],-4))) \App\Services\Identity\DigiLockerClient::fail('Existing identity requires review.',409);
+                \App\Services\Identity\VerifiedKyc::claim((int)$u->id,'pan',$panHash);
+                \App\Services\Identity\VerifiedKyc::claim((int)$u->id,'subject',$v['subject']);
+                DB::table('idk_kyc_evidence')->insert(['user_id'=>$u->id,'session_id'=>$s->id,'subject_fingerprint'=>$v['subject'],'pan_fingerprint'=>$panHash,'personal_fingerprint'=>\App\Services\Identity\VerifiedKyc::personal($fresh),'aadhaar_last4'=>$v['last4'],'pan_transaction_id'=>$v['pan_tx'],'documents_verified_at'=>now(),'created_at'=>now(),'updated_at'=>now()]);
+                $p->forceFill(['aadhaar_consent'=>1,'aadhaar_verified'=>1,'aadhaar_verified_at'=>now(),'encrypted_pan'=>encrypt($v['pan']),'pan_hash'=>self::registrationKycHash('pan',$v['pan']),'pan_verified'=>1,'pan_verified_at'=>now(),'kyc_status'=>'pending'])->saveOrFail();
+                $fresh->forceFill(['aadhaar_last4'=>$v['last4'],'pan_last4'=>substr($v['pan'],-4),'registration_step'=>max((int)$fresh->registration_step,4)])->saveOrFail();
+                DB::table('idk_digilocker_sessions')->where('id',$s->id)->where('state','created')->update(['state'=>'verified','updated_at'=>now()]);
+            });
+            return response()->json(['status'=>true,'state'=>'verified','aadhaar_verified'=>true,'pan_verified'=>true,'next_step'=>5]);
+        }catch(\Illuminate\Validation\ValidationException $e){return $this->placementErrorResponse($e);}catch(\Throwable $e){self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][VERIFY_FAILED]',['type'=>get_class($e)]));return $this->portalAuthError('KYC_UNAVAILABLE','Unable to complete identity verification.',503);}finally{$this->releaseRegistrationKycLocks($locks);}
+    }
+
     public function distributorStep3Aadhaar(Request $request)
     {
-        $kycLocks = [];
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone'             => 'required|min:10|max:15',
-                'encrypted_aadhaar' => 'required|digits:12',
-                'aadhaar_consent'   => 'required|in:1',
-                'reference_id'      => 'nullable|string',
-                'otp'               => 'nullable|digits:6',
-            ]);
-
-            if ($validator->fails()) {
-                self::runLogSafely(fn () => Log::warning('[Step3-Aadhaar] Validation failed', [
-                    'errors' => $validator->errors()->toArray(),
-                    'phone'  => $request->phone,
-                ]));
-
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
-            }
-
-            $user = $this->registrationUserBy('phone', (string) $request->phone);
-
-            if (!$user) {
-                self::runLogSafely(fn () => Log::warning('[Step3-Aadhaar] User not found', ['phone' => $request->phone]));
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'User not found.',
-                ], 422);
-            }
-
-            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
-            $user->refresh();
-            $this->protectExistingRegistrationOwner($user);
-            if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
-            if ($user->is_registered || $user->account_type !== 'distributor') {
-                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-            }
-
-
-            if ($user->registration_step < 2) {
-                return response()->json(['status' => false, 'message' => 'Invalid registration step.'], 422);
-            }
-
-            $this->requireRegistrationKycContacts($user);
-            $aadhaarNumber = self::normalizeRegistrationKyc('aadhaar', $request->encrypted_aadhaar);
-            if ($aadhaarNumber === null) {
-                $this->placementProblem('encrypted_aadhaar', 'Please enter a valid 12-digit Aadhaar number.', 422);
-            }
-            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaarNumber, $kycLocks);
-            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaarNumber, (int) $user->id);
-
-            DB::transaction(function () use ($user, $request, $aadhaarNumber) {
-                $profile = DistributorProfile::query()->useWritePdo()->firstOrNew(['user_id' => $user->id]);
-                $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaarNumber, $profile);
-                $profile->fill([
-                    'encrypted_aadhaar' => encrypt($aadhaarNumber),
-                    'aadhaar_consent' => $request->aadhaar_consent,
-                    'aadhaar_verified' => 0,
-                    'aadhaar_verified_at' => null,
-                    'kyc_status' => 'pending',
-                ]);
-                // Set server-generated value explicitly; not a client-fillable field.
-                $profile->forceFill(['aadhaar_hash' => $aadhaarHash]);
-                if (!$profile->save()) { throw new \RuntimeException('Unable to persist Aadhaar identity.'); }
-                $user->update([
-                    'registration_step' => max($user->registration_step ?? 0, 3),
-                    'aadhaar_last4' => substr($aadhaarNumber, -4),
-                ]);
-            });
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Aadhaar details saved successfully.',
-                'step' => 3,
-                'next_step' => 4,
-                'aadhaar_verified' => false,
-                'aadhaar_submitted' => true,
-                'otp_required' => false,
-                'aadhaar_last4' => '****' . substr($aadhaarNumber, -4),
-            ]);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return $this->placementErrorResponse($e);
-        } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('[Step3-Aadhaar] Save failed', ['exception_type' => get_class($e)]));
-            return response()->json(['status' => false, 'message' => 'Unable to save Aadhaar details.'], 500);
-        } finally {
-            $this->releaseRegistrationKycLocks($kycLocks);
-        }
+        return $this->portalAuthError('DIGILOCKER_REQUIRED','Complete Aadhaar and PAN using DigiLocker. Manual submission is disabled.',403);
     }
 
 
@@ -5374,123 +5384,7 @@ class AuthController extends Controller
 
     public function distributorStep4Pan(Request $request)
     {
-        $kycLocks = [];
-        try {
-            $validator = Validator::make($request->all(), [
-                'phone'           => 'required|min:10|max:15',
-                'encrypted_pan'   => ['required', 'string', 'regex:/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/'],
-                'name_as_per_pan' => 'required|string|max:255',
-                'date_of_birth'   => 'required|date_format:d/m/Y',
-            ]);
-
-            if ($validator->fails()) {
-                self::runLogSafely(fn () => Log::warning('[Step4-PAN] Validation failed', [
-                    'errors' => $validator->errors()->toArray(),
-                    'phone'  => $request->phone,
-                ]));
-
-                return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
-            }
-
-            $user = $this->registrationUserBy('phone', (string) $request->phone);
-
-            if (!$user) {
-                self::runLogSafely(fn () => Log::warning('[Step4-PAN] User not found', ['phone' => $request->phone]));
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'User not found.',
-                ], 422);
-            }
-
-            $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
-            $user->refresh();
-            $this->protectExistingRegistrationOwner($user);
-            if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
-            if ($user->is_registered || $user->account_type !== 'distributor') {
-                return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
-            }
-
-
-            $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
-
-            if (!$distributorProfile || empty($distributorProfile->encrypted_aadhaar)) {
-                self::runLogSafely(fn () => Log::warning('[Step4-PAN] Aadhaar not verified', [
-                    'user_id'          => $user->id,
-                    'profile_exists'   => (bool) $distributorProfile,
-                    'aadhaar_verified' => $distributorProfile->aadhaar_verified ?? null,
-                ]));
-
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Please submit Aadhaar details first.',
-                ], 422);
-            }
-
-            $this->requireRegistrationKycContacts($user);
-            $aadhaar = $this->registrationKycValueOrFail('aadhaar', $distributorProfile->encrypted_aadhaar);
-            $pan = self::normalizeRegistrationKyc('pan', $request->encrypted_pan);
-            if ($pan === null) {
-                $this->placementProblem('encrypted_pan', 'Please enter a valid PAN number.', 422);
-            }
-            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaar, $kycLocks);
-            $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
-            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
-            $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
-
-            $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaar, $distributorProfile);
-            $panHash = $this->registrationKycHashForWrite('pan', $pan, $distributorProfile);
-            $distributorProfile->fill([
-                'encrypted_pan'   => encrypt($pan),
-                'pan_verified'    => 0,
-                'pan_verified_at' => null,
-                'kyc_status'      => 'pending',
-            ]);
-            $distributorProfile->forceFill(['aadhaar_hash' => $aadhaarHash, 'pan_hash' => $panHash]);
-            if (!$distributorProfile->save()) { throw new \RuntimeException('Unable to persist PAN identity.'); }
-
-            $user->update([
-                'registration_step' => max($user->registration_step ?? 0, 4),
-                'pan_last4'         => substr($pan, -4),
-            ]);
-
-            $distributorProfile->refresh();
-            $user->refresh();
-
-            self::runLogSafely(fn () => Log::info('[Step4-PAN] Saved to DB', [
-                'user_id' => $user->id,
-                'distributor_profile' => [
-                    'pan_verified'    => $distributorProfile->pan_verified,
-                    'pan_verified_at' => $distributorProfile->pan_verified_at,
-                    'kyc_status'      => $distributorProfile->kyc_status,
-                ],
-                'user' => [
-                    'registration_step' => $user->registration_step,
-                    'pan_last4'         => $user->pan_last4,
-                ],
-            ]));
-
-            return response()->json([
-                'status'       => true,
-                'message'      => 'PAN details saved successfully.',
-                'step'         => 4,
-                'next_step'    => 5,
-                'pan_verified' => false,
-                'pan_submitted' => true,
-                'pan_last4'    => '****' . substr($pan, -4),
-                'pan_name'     => $request->name_as_per_pan,
-            ]);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return $this->placementErrorResponse($e);
-        } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('[Step4-PAN] Save failed', ['exception_type' => get_class($e)]));
-            return response()->json(['status' => false, 'message' => 'Unable to save PAN details.'], 500);
-        } finally {
-            $this->releaseRegistrationKycLocks($kycLocks);
-        }
+        return $this->portalAuthError('DIGILOCKER_REQUIRED','Complete Aadhaar and PAN using DigiLocker. Manual submission is disabled.',403);
     }
 
     /**
@@ -5691,13 +5585,13 @@ class AuthController extends Controller
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
                 'phone' => 'required|min:10|max:15',
-                'bank_holder_name' => 'required|string|max:255',
-                'bank_name' => 'required|string|max:255',
-                'title' => 'required|string|max:255',
-                'type_of_entity' => 'required|string|max:255',
-                'branch_name' => 'required|string|max:255',
+                'bank_holder_name' => 'required|string|max:191',
+                'bank_name' => 'required|string|max:191',
+                'title' => 'required|string|max:191',
+                'type_of_entity' => 'required|string|max:191',
+                'branch_name' => 'required|string|max:191',
                 'gst_in' => 'nullable|string|max:15',
-                'company_name' => 'nullable|string|required_with:gst_in',
+                'company_name' => 'nullable|string|max:191|required_with:gst_in',
                 'encrypted_bank_account' => 'required|string|max:50',
                 'confirm_account_number' => 'required|string|max:50',
                 'bank_ifsc' => 'required|string|max:20',
@@ -5731,7 +5625,7 @@ class AuthController extends Controller
             $this->acquireRegistrationKycLock('user:' . $user->id, $kycLocks);
             $user = User::query()->useWritePdo()->findOrFail($user->id);
             $this->assertRegistrationDraftContacts($user);
-            if ($user->is_registered || $user->account_type !== 'distributor') {
+            if ($user->is_registered || !$user->is_active || $user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
 
@@ -5745,7 +5639,7 @@ class AuthController extends Controller
             }
 
             // Check if PAN is verified
-            $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
+            $distributorProfile = \App\Services\Identity\VerifiedKyc::profile($user);
             if (!$distributorProfile || empty($distributorProfile->encrypted_pan)) {
                 return response()->json([
                     'status' => false,
@@ -5753,19 +5647,41 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Strict incident mode: an already saved bank identity cannot be replaced.
-            // Existing values and verified status are never rewritten in this incident mode.
-            if (!empty($distributorProfile->encrypted_bank_account) || !empty($distributorProfile->complete_bank_account) || $distributorProfile->bank_verified) {
-                return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Existing bank details require support verification before any change.', 409);
+            $ifsc=strtoupper(trim((string)$request->bank_ifsc));
+            $account=trim((string)$request->encrypted_bank_account);
+            $bankKey=\App\Services\Identity\VerifiedKyc::bankKey($ifsc,$account);
+            // Idempotent retry only for the exact already-verified account, never overwrite.
+            if($distributorProfile->bank_verified){
+                \App\Services\Identity\VerifiedKyc::assertComplete($user,$distributorProfile);
+                $saved=\App\Services\Identity\VerifiedKyc::readStored($distributorProfile->getRawOriginal('encrypted_bank_account'));
+                if($saved!==$account||strtoupper((string)$distributorProfile->bank_ifsc)!==$ifsc) return $this->portalAuthError('BANK_REVIEW_REQUIRED','Existing bank identity cannot be replaced.',409);
+                return response()->json(['status'=>true,'message'=>'Bank already verified.','step'=>5,'next_step'=>6,'bank_verified'=>true]);
             }
-            $bankVerified = false;
-            $nameAtBank = null;
-            $verificationNote = 'Pending manual verification.';
+            if(!empty($distributorProfile->encrypted_bank_account)||!empty($distributorProfile->complete_bank_account)) return $this->portalAuthError('BANK_REVIEW_REQUIRED','Existing bank details require support verification before any change.',409);
+            $api=app(\App\Services\Identity\DigiLockerClient::class);
+            $api->ready();
+            \App\Services\Identity\VerifiedKyc::assertDocuments($user,$distributorProfile);
+            $this->acquireRegistrationKycLock('bank:'.$bankKey,$kycLocks);
+            \App\Services\Identity\VerifiedKyc::assertNoLegacyBank((int)$user->id,$ifsc,$account);
+            $bankHash=\App\Services\Identity\VerifiedKyc::fingerprint('bank',$bankKey);
+            if (\App\Services\Identity\VerifiedKyc::name((string)$request->bank_holder_name)!==\App\Services\Identity\VerifiedKyc::name((string)$user->full_name)) \App\Services\Identity\DigiLockerClient::fail('Bank holder name must match the verified identity.',422);
+            $tx=$api->verifyBank($ifsc,$account,(string)$user->full_name);
+            $bankVerified=true;
+            $nameAtBank=$user->full_name;
+            $verificationNote='Verified by provider.';
+            DB::transaction(function()use($user,$distributorProfile,$request,$ifsc,$account,$bankHash,$tx){
+            $fresh=User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $this->assertRegistrationDraftContacts($fresh);
+            if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor') \App\Services\Identity\DigiLockerClient::fail('Registration already complete.',409);
+            $distributorProfile=DistributorProfile::whereKey($distributorProfile->id)->lockForUpdate()->firstOrFail();
+            \App\Services\Identity\VerifiedKyc::assertDocuments($fresh,$distributorProfile);
+            if(!empty($distributorProfile->encrypted_bank_account)||!empty($distributorProfile->complete_bank_account)||$distributorProfile->bank_verified) \App\Services\Identity\DigiLockerClient::fail('Existing bank ownership cannot be replaced.',409);
+            \App\Services\Identity\VerifiedKyc::claim((int)$user->id,'bank',$bankHash);
 
-            // ============ Save Bank Details (Always) ============
-            $distributorProfile->update([
-                'encrypted_bank_account' => encrypt($request->encrypted_bank_account),
-                'bank_ifsc'              => $request->bank_ifsc,
+            // Save bank only after successful ownership and uniqueness verification.
+            $distributorProfile->fill([
+                'encrypted_bank_account' => encrypt($account),
+                'bank_ifsc'              => $ifsc,
                 'title'                  => $request->title,
                 'type_of_entity'         => $request->type_of_entity,
                 'bank_holder_name'       => $request->bank_holder_name,
@@ -5774,19 +5690,20 @@ class AuthController extends Controller
                 'bank_name'              => $request->bank_name,
                 'branch_name'            => $request->branch_name,
                 'account_type'           => $request->account_type,
-                'bank_verified'          => 0,
+                'bank_verified'          => 1,
                 'kyc_status' => 'pending',
-            ]);
+            ])->saveOrFail();
 
-            $user->update([
-                'registration_step' => max($user->registration_step ?? 0, 5),
-                'account_last4'     => substr($request->encrypted_bank_account, -4),
-            ]);
+            $fresh->fill([
+                'registration_step' => max($fresh->registration_step ?? 0, 5),
+                'account_last4'     => substr($account, -4),
+            ])->saveOrFail();
+
+            DB::table('idk_kyc_evidence')->where('user_id',$fresh->id)->update(['bank_fingerprint'=>$bankHash,'bank_transaction_id'=>$tx,'bank_verified_at'=>now(),'updated_at'=>now()]);
+            });
 
             self::runLogSafely(fn () => Log::info('[Step5-Bank] Bank details saved', [
                 'user_id'           => $user->id,
-                'ifsc'              => $request->bank_ifsc,
-                'last4'             => substr($request->encrypted_bank_account, -4),
                 'bank_verified'     => $bankVerified,
                 'verification_note' => $verificationNote,
             ]));
@@ -5814,16 +5731,9 @@ class AuthController extends Controller
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
-        } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Distributor step 5 bank error: ' . $e->getMessage(), [
-                'line' => $e->getLine(),
-                'file' => $e->getFile(),
-            ]));
-
-            return response()->json([
-                'status'  => false,
-                'message' => $e->getMessage()
-            ], 500);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn()=>Log::warning('[KYC][BANK_FAILED]',['type'=>get_class($e)]));
+            return $this->portalAuthError('KYC_UNAVAILABLE','Unable to verify bank details.',503);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
             foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
@@ -5874,6 +5784,8 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+
             // Store location consent
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
             if ($distributorProfile) {
@@ -5903,7 +5815,7 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Distributor step 6 location error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
@@ -7212,16 +7124,7 @@ class AuthController extends Controller
             | Verify Aadhaar
             |--------------------------------------------------------------------------
             */
-            if (empty($distributorProfile->encrypted_aadhaar)) {
-                $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'aadhaar_missing',
-                    'http_status' => 422,
-                ]);
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Aadhaar details required.'
-                ], 422);
-            }
+            \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
 
             /*
             |--------------------------------------------------------------------------
@@ -7267,21 +7170,12 @@ class AuthController extends Controller
                 $this->registrationAudit('[REGISTRATION][ROLE_CONFIGURATION_MISSING]', [], 'error');
                 $this->placementProblem('role', 'Distributor role configuration is missing. Contact support.', 503);
             }
-            // Last identity check BEFORE any external registration or existing-BA finalization.
-            $aadhaar = $this->registrationKycValueOrFail('aadhaar', $distributorProfile->encrypted_aadhaar);
-            $pan = $this->registrationKycValueOrFail('pan', $distributorProfile->encrypted_pan);
-            $this->acquireRegistrationKycLock('aadhaar:' . $aadhaar, $kycLocks);
-            $this->acquireRegistrationKycLock('pan:' . $pan, $kycLocks);
-            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int) $user->id);
-            $this->assertUniqueRegistrationKyc('pan', $pan, (int) $user->id);
-            // Resume older drafts that submitted KYC before fingerprint persistence.
-            // Do this before Ignite is called, with the existing identity locks held.
-            $aadhaarHash = $this->registrationKycHashForWrite('aadhaar', $aadhaar, $distributorProfile);
-            $panHash = $this->registrationKycHashForWrite('pan', $pan, $distributorProfile);
-            $distributorProfile->forceFill(['aadhaar_hash' => $aadhaarHash, 'pan_hash' => $panHash]);
-            if ($distributorProfile->isDirty() && !$distributorProfile->save()) {
-                $this->placementProblem('kyc', 'Unable to save identity details. Please try again later.', 503);
-            }
+            // Only server-issued, unique and bank-verified evidence can reach Ignite.
+            app(\App\Services\Identity\DigiLockerClient::class)->ready();
+            \App\Services\Identity\VerifiedKyc::assertComplete($user,$distributorProfile);
+            $pan = $this->registrationKycValueOrFail('pan',$distributorProfile->encrypted_pan);
+            $this->acquireRegistrationKycLock('pan:'.$pan,$kycLocks);
+            $this->assertUniqueRegistrationKyc('pan',$pan,(int)$user->id);
             $verifiedExistingFields = null;
             if (empty($user->distributor_id)) {
                 // A known migrated-member approval must not be converted into a new BA.
@@ -7342,6 +7236,7 @@ class AuthController extends Controller
                         $locked->update($verifiedExistingFields);
                     }
                     $user->refresh();
+                    \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
                     $user->update([
                         'is_registered' => 1,
                         'distributor_status' => 'pending',
@@ -7573,7 +7468,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
@@ -7924,7 +7819,7 @@ class AuthController extends Controller
                     'sponsor' => (int) $user->registration_step >= 2,
                     'aadhaar_verified' => $distributorProfile && $distributorProfile->aadhaar_verified ?? false,
                     'pan_verified' => $distributorProfile && $distributorProfile->pan_verified ?? false,
-                    'bank_details' => $distributorProfile && !empty($distributorProfile->encrypted_bank_account),
+                    'bank_details' => $distributorProfile && (bool)$distributorProfile->bank_verified,
                     'location_consent' => $user->location_consent_given ?? false,
                 ],
                 'is_registered' => $user->is_registered,
@@ -7937,7 +7832,7 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Get distributor progress error: ' . $e->getMessage()));
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -8010,7 +7905,7 @@ class AuthController extends Controller
     //         'step_2_sponsor' => !empty($user->placement_leg),
     //         'step_3_aadhaar' => $distributorProfile && $distributorProfile->aadhaar_verified == 1,
     //         'step_4_pan' => $distributorProfile && $distributorProfile->pan_verified == 1,
-    //         'step_5_bank' => $distributorProfile && !empty($distributorProfile->encrypted_bank_account),
+    //         'step_5_bank' => $distributorProfile && (bool)$distributorProfile->bank_verified,
     //         'step_6_location' => !is_null($user->location_consent_given),
     //         'step_7_submitted' => $user->is_registered == 1,
     //     ];
@@ -8021,9 +7916,9 @@ class AuthController extends Controller
         return [
             'step_1_personal_info' => !empty($user->full_name) && !empty($user->email) && $user->phone_verified == 1 && !empty($user->email_verified_at),
             'step_2_sponsor' => (int) $user->registration_step >= 2,
-            'step_3_aadhaar' => $distributorProfile && !empty($distributorProfile->encrypted_aadhaar),
-            'step_4_pan' => $distributorProfile && !empty($distributorProfile->encrypted_pan),
-            'step_5_bank' => $distributorProfile && !empty($distributorProfile->encrypted_bank_account),
+            'step_3_aadhaar' => $distributorProfile && (bool)$distributorProfile->aadhaar_verified,
+            'step_4_pan' => $distributorProfile && (bool)$distributorProfile->pan_verified,
+            'step_5_bank' => $distributorProfile && (bool)$distributorProfile->bank_verified,
             'step_6_location' => !is_null($user->location_consent_given),
             'step_7_submitted' => $user->is_registered == 1,
         ];
@@ -8064,7 +7959,7 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -8094,7 +7989,7 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -8224,7 +8119,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -9942,7 +9837,7 @@ class AuthController extends Controller
             if ($request->filled('password')) {
                 return $this->portalAuthError('PASSWORD_CHANGE_REQUIRED', 'Use Change Password and verify your current password.', 409);
             }
-            foreach (['encrypted_bank_account', 'bank_ifsc', 'bank_holder_name'] as $field) {
+            foreach (['encrypted_bank_account', 'bank_ifsc', 'bank_holder_name','encrypted_aadhaar','encrypted_pan','aadhaar_verified','pan_verified','bank_verified','kyc_status','distributor_status'] as $field) {
                 if ($request->exists($field)) {
                     return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Bank details require a separate verified support flow.', 409);
                 }
@@ -10074,7 +9969,7 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -10156,7 +10051,7 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => 'Request could not be completed. Please try again or contact support.'
             ], 500);
         }
     }
@@ -10441,6 +10336,11 @@ class AuthController extends Controller
     private function assertPortalIdentity(User $user): void
     {
         if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) { $this->portalReviewRequired($user); }
+        if ($user->account_type==='distributor') {
+            $p=\App\Services\Identity\VerifiedKyc::profile($user);
+            if($user->distributor_status!=='active'||$p->kyc_status!=='verified'||$p->application_status!=='approved') $this->placementProblem('account','Your account requires KYC approval before login.',403);
+            \App\Services\Identity\VerifiedKyc::assertApproved($user,$p);
+        }
         if ($user->account_type === 'customer') {
             if (!empty($user->distributor_id)) { $this->portalReviewRequired($user); }
         } else {

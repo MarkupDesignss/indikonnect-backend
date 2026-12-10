@@ -14,6 +14,7 @@ class User extends Authenticatable
     protected $hidden = [
         'password','remember_token','otp','otp_expires_at','email_otp','email_otp_expires_at',
         'temp_verification_token','temp_token','complete_pan_card','complete_aadhar_card',
+        'idk_kyc_email_key','idk_kyc_phone_key','idk_kyc_ba_key',
     ];
     protected $casts = [
         'email_verified_at'=>'datetime','phone_verified_at'=>'datetime','otp_expires_at'=>'datetime',

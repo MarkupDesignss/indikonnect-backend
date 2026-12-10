@@ -21,7 +21,7 @@ class RequireResolvedPortalIdentity
             'verifyPlacementDistributor','distributorStep2Sponsor','distributorStep3Aadhaar','distributorStep4Pan',
             'distributorStep5Bank','distributorStep6Location','distributorStep7Submit','getStepData','getDistributorProgress',
             'distributorLogin','forgotPassword','verifyResetOtp','resetPassword','refreshToken','logout',
-            'startCustomerIdentityCorrection','identityCorrection','getLocationByPincode'];
+            'initiateDigiLocker','completeDigiLocker','startCustomerIdentityCorrection','identityCorrection','getLocationByPincode'];
         if ($route?->getControllerClass() === AuthController::class && in_array($action,$public,true)) { return $next($request); }
         if ($request->isMethod('OPTIONS')) { return $next($request); }
         try {

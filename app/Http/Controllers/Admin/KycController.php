@@ -53,46 +53,10 @@ class KycController extends Controller
      */
     public function approve($userId, Request $request)
     {
-        $user = User::findOrFail($userId);
-        $profile = DistributorProfile::where('user_id', $user->id)->first();
-
-        if (!$profile) {
-            return response()->json(['success' => false, 'message' => 'Distributor profile not found.'], 404);
-        }
-
-        // Only submitted/under_review can be approved
-        if (!in_array($profile->application_status, ['submitted', 'under_review'])) {
-            return response()->json([
-                'success' => false,
-                'message' => 'This application cannot be approved. Current status: ' . $profile->application_status
-            ], 422);
-        }
-
-        // Update profile
-        $profile->application_status = 'approved';
-        $profile->kyc_status = 'verified';
-        $profile->reviewed_at = now();
-        $profile->reviewed_by = Auth::id();
-        $profile->rejection_reason = null;
-        $profile->save();
-
-        // Activate distributor account
-        $user->distributor_status = 'active';
-        $user->activation_date = now();
-        $user->save();
-
-        // Create admin notification
-        $this->createAdminNotification('KYC Approved', "Application for {$user->full_name} has been approved.", $user->id);
-
-        // Fire notification to user (you can implement later)
-        // event(new DistributorApplicationApproved($user));
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Application approved. Distributor account activated.',
-            'user_id' => $user->id,
-            'new_status' => 'approved'
-        ]);
+        $admin=$request->user();
+        if(!$admin instanceof \App\Models\Admin) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
+        \App\Services\Identity\VerifiedKyc::approve((int)$userId,$admin);
+        return response()->json(['success'=>true,'message'=>'Application approved. Distributor account activated.','user_id'=>(int)$userId,'new_status'=>'approved']);
     }
 
     /**
@@ -101,6 +65,7 @@ class KycController extends Controller
      */
     public function reject($userId, Request $request)
     {
+        if (!$request->user() instanceof \App\Models\Admin || !$request->user()->hasPermission((string)config('digilocker.approval_permission','kyc.approve'))) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
         $request->validate([
             'reason' => 'required|string|max:500'
         ]);
@@ -146,6 +111,7 @@ class KycController extends Controller
      */
     public function returnForCorrection($userId, Request $request)
     {
+        if (!$request->user() instanceof \App\Models\Admin || !$request->user()->hasPermission((string)config('digilocker.approval_permission','kyc.approve'))) return response()->json(['success'=>false,'message'=>'Forbidden'],403);
         $request->validate([
             'reason' => 'required|string|max:500'
         ]);
