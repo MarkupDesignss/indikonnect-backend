@@ -19,28 +19,49 @@ Artisan::command('inspire', function () {
 | Scheduled Tasks
 |--------------------------------------------------------------------------
 |
-| These tasks are driven by a single system cron job calling:
-|   php artisan schedule:run
-|
-| cPanel is limited to once every 5 minutes, so all tasks use
-| everyFiveMinutes() to align with the system trigger.
+| cPanel cron runs every 5 minutes.
 |
 */
 
+// Existing commission processing
 Schedule::command('commission:process --limit=50')
     ->everyFiveMinutes()
     ->withoutOverlapping()
     ->runInBackground()
     ->onOneServer();
 
+// NEW: Ignite commission report synchronization
+Schedule::command('ignite:sync-commission --batches=3')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(30)
+    ->runInBackground()
+    ->appendOutputTo(
+        storage_path('logs/ignite-commission-sync.log')
+    );
+
+// Release expired inventory reservations
 Schedule::command('reservations:release-expired')
     ->everyFiveMinutes()
     ->withoutOverlapping(1)
     ->runInBackground();
-Schedule::command('razorpay:reconcile --limit=100')->everyFiveMinutes()->withoutOverlapping(15);
 
-// Axis Freecharge: enable only after status API connectivity is verified.
-Schedule::command('axispg:reconcile --apply --limit=10')->everyFiveMinutes()->withoutOverlapping(10)->when(fn () => config('services.axispg.reconcile_enabled', false));
+// Razorpay reconciliation
+Schedule::command('razorpay:reconcile --limit=100')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(15);
 
-// HDFC: enable after both merchant configurations are tested.
-Schedule::command('hdfc:reconcile --limit=10')->everyFiveMinutes()->withoutOverlapping(15)->when(fn()=>config('services.hdfc.reconcile_enabled',false));
+// Axis Freecharge reconciliation
+Schedule::command('axispg:reconcile --apply --limit=10')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(10)
+    ->when(fn () =>
+        config('services.axispg.reconcile_enabled', false)
+    );
+
+// HDFC reconciliation
+Schedule::command('hdfc:reconcile --limit=10')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(15)
+    ->when(fn () =>
+        config('services.hdfc.reconcile_enabled', false)
+    );

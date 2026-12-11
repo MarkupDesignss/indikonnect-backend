@@ -67,6 +67,14 @@ final class DigiLockerClient
         return ['ready' => !in_array(false, $checks, true), 'checks' => $checks, 'missing_indexes' => $missing];
     }
 
+    /** Candidate-specific readiness for approval; never changes global readiness. */
+    public function registrationReadinessReport(bool $subjectEqualsSession): array {
+        $report = $this->readinessReport();
+        $report['checks']['stable_subject_reference'] = !$subjectEqualsSession;
+        $report['ready'] = !in_array(false, $report['checks'], true);
+        return $report;
+    }
+
     /** Require a full-column, single-column unique index for each identity field.
      * Index names are diagnostic labels only; composite or prefix indexes do not qualify.
      * Read the primary connection, not a potentially lagging read replica.
@@ -163,9 +171,53 @@ final class DigiLockerClient
             $this->ready();
         }
         try {
-            $client = Http::acceptJson()->asJson()->withHeaders(['Authorization'=>$this->token(),'x-api-key'=>config('services.kyc.api_key'),'x-api-version'=>config('services.kyc.api_version','1.0.0')])->withOptions(['allow_redirects'=>false])->connectTimeout(5)->timeout(20);
-            $r = $method === 'GET' ? $client->get(config('services.kyc.base_url').$path) : $client->post(config('services.kyc.base_url').$path,$body);
+            // Only DigiLocker initiation and status requests need explicit fresh responses.
+            $isInitiation = $method === 'POST' && $path === '/kyc/digilocker/sessions/init';
+            $isStatus = $method === 'GET' &&
+                preg_match('~^/kyc/digilocker/sessions/[a-f0-9-]{36}/status$~iD', $path) === 1;
+            $freshDigiLocker = $isInitiation || $isStatus;
+
+            $headers = [
+                'Authorization' => $this->token(),
+                'x-api-key' => config('services.kyc.api_key'),
+                'x-api-version' => config('services.kyc.api_version', '1.0.0'),
+            ];
+            if ($freshDigiLocker) {
+                $headers['X-Accept-Cache'] = 'false';
+            }
+
+            $client = Http::acceptJson()->asJson()->withHeaders($headers)
+                ->withOptions(['allow_redirects' => false])
+                ->connectTimeout(5)->timeout(20);
+
+            $r = $method === 'GET'
+                ? $client->get(config('services.kyc.base_url').$path)
+                : $client->post(config('services.kyc.base_url').$path, $body);
+
             $j = $r->json();
+            if ($freshDigiLocker) {
+                try {
+                    $cacheHeader = $r->header('X-Cache');
+                    $knownCache = in_array($cacheHeader, [
+                        'Hit from cloudfront', 'Miss from cloudfront', 'Error from cloudfront',
+                        'Hit from Cloudfront', 'Miss from Cloudfront', 'Error from Cloudfront',
+                    ], true) ? $cacheHeader : ($cacheHeader ? 'other' : 'absent');
+                    $data = is_array($j) && is_array($j['data'] ?? null) ? $j['data'] : [];
+                    $docs = $data['documents_consented'] ?? null;
+                    $providerStatus = $data['status'] ?? null;
+                    \Illuminate\Support\Facades\Log::info('[DIGILOCKER][CACHE_DIAGNOSTICS]', [
+                        'operation' => $isInitiation ? 'initiate' : 'status',
+                        'http_status' => $r->status(),
+                        'cache_status' => $knownCache,
+                        'cache_requested' => false,
+                        'provider_status' => in_array($providerStatus, ['created', 'pending', 'succeeded', 'failed', 'expired'], true) ? $providerStatus : null,
+                        'aadhaar_consented' => is_array($docs) ? in_array('aadhaar', $docs, true) : null,
+                        'pan_consented' => is_array($docs) ? in_array('pan', $docs, true) : null,
+                    ]);
+                } catch (\Throwable $ignored) {
+                    // Diagnostics must not interrupt verification.
+                }
+            }
             if (!$r->successful() || !is_array($j) || ($j['code'] ?? null) !== 200 || !is_array($j['data'] ?? null)) self::fail('Provider verification is incomplete or unavailable. Please retry or contact support.');
             return $j;
         } catch (ValidationException $e) { throw $e; } catch (\Throwable $e) { self::fail(); }
@@ -230,50 +282,149 @@ final class DigiLockerClient
     public static function one(DOMXPath $x,string $path): \DOMElement {
         $n=$x->query($path); if(!$n||$n->length!==1||!($n->item(0) instanceof \DOMElement)) self::fail('Required issuer identity details are missing or ambiguous.',422); return $n->item(0);
     }
-    public function verifyPan(string $pan,string $name,string $dob,bool $forReview=false): string {
-        $j=$this->call('POST','/kyc/pan/verify',['@entity'=>'in.co.sandbox.kyc.pan_verification.request','pan'=>$pan,'name_as_per_pan'=>$name,'date_of_birth'=>$dob,'consent'=>'Y','reason'=>'Distributor onboarding'],$forReview);
-        $d=$j['data'];
-        // Report only predicate outcomes. Never log identifiers, names, DOB, tokens or raw provider data.
+    public function verifyPan(
+        string $pan,
+        string $name,
+        string $dob,
+        bool $forReview = false
+    ): string {
+        $j = $this->call('POST', '/kyc/pan/verify', [
+            '@entity' => 'in.co.sandbox.kyc.pan_verification.request',
+            'pan' => $pan,
+            'name_as_per_pan' => $name,
+            'date_of_birth' => $dob,
+            'consent' => 'Y',
+            'reason' => 'Distributor onboarding',
+        ], $forReview);
+
+        $d = $j['data'];
+
         $checks = [
             'entity_match' => ($d['@entity'] ?? null) === 'in.co.sandbox.kyc.pan_verification.response',
             'pan_match' => ($d['pan'] ?? null) === $pan,
-            'individual_category' => ($d['category'] ?? null) === 'individual',
-            'remarks_present' => array_key_exists('remarks', $d),
-            'remarks_clear' => array_key_exists('remarks', $d) && $d['remarks'] === null,
-            'pan_valid' => ($d['status'] ?? null) === 'valid',
+            'category_match' => ($d['category'] ?? null) === 'individual',
+            'status_valid' => ($d['status'] ?? null) === 'valid',
+            'status_code_valid' => ($d['status_code'] ?? null) === 'E',
+            'remarks_clear' => ($d['remarks'] ?? null) === null,
             'name_match' => ($d['name_as_per_pan_match'] ?? null) === true,
             'dob_match' => ($d['date_of_birth_match'] ?? null) === true,
         ];
-        if (in_array(false, $checks, true)) {
-            try {
-                \Illuminate\Support\Facades\Log::warning('[DIGILOCKER][PAN_CHECK_FAILED]', [
-                    'checks' => $checks,
-                    'name_match_type' => get_debug_type($d['name_as_per_pan_match'] ?? null),
-                    'dob_match_type' => get_debug_type($d['date_of_birth_match'] ?? null),
-                ]);
-            } catch (\Throwable $ignored) {
-                // Logging failure must not alter the verification outcome.
-            }
-            // Distinguish a real identity failure from incomplete provider evidence.
-            $identityChecks = $checks;
-            unset($identityChecks['remarks_present'], $identityChecks['remarks_clear']);
-            if (in_array(false, $identityChecks, true)) {
-                self::fail('PAN identity verification did not match.', 422);
-            }
-            if (!$checks['remarks_present']) {
-                // Absence is not equivalent to an explicit clear result without a confirmed contract.
-                self::fail('PAN provider response is incomplete. Please try again or contact support.', 503);
-            }
-            self::fail('PAN verification requires review due to provider remarks.', 422);
+
+        $failedChecks = array_keys(array_filter(
+            $checks,
+            static fn ($ok) => $ok === false
+        ));
+
+        try {
+            \Illuminate\Support\Facades\Log::info(
+                '[DIGILOCKER][PAN_VERIFICATION_DIAGNOSTICS]',
+                $checks + [
+                    'remarks_present' => array_key_exists('remarks', $d),
+                    'failed_checks' => $failedChecks,
+                ]
+            );
+        } catch (\Throwable $ignored) {
+            // Logging must not interrupt verification.
         }
+
+        if ($failedChecks !== []) {
+            self::fail('PAN identity verification did not match.', 422);
+        }
+
         return self::transaction($j);
     }
-    public function verifyBank(string $ifsc,string $account,string $name): string {
-        $j=$this->call('GET','/bank/'.rawurlencode($ifsc).'/accounts/'.rawurlencode($account).'/penniless-verify');
-        $d=$j['data'];
-        if (!in_array($d['@entity']??null,['@in.co.sandbox.bank.account.penny_less_verification_response','in.co.sandbox.bank.account.penny_less_verification_response'],true)||!empty($d['message'])||($d['account_exists']??null)!==true||!is_string($d['name_at_bank']??null)||VerifiedKyc::name($d['name_at_bank'])!==VerifiedKyc::name($name)) self::fail('Bank account ownership could not be verified.',422);
-        return self::transaction($j);
+
+public function verifyBank(
+    string $ifsc,
+    string $account,
+    string $name
+): string {
+
+    try {
+        $j = $this->call(
+            'GET',
+            '/bank/' . rawurlencode($ifsc)
+            . '/accounts/' . rawurlencode($account)
+            . '/penniless-verify'
+        );
+    } catch (\Illuminate\Validation\ValidationException $e) {
+        try {
+            \Illuminate\Support\Facades\Log::warning(
+                '[KYC][BANK_PROVIDER_REJECTED]',
+                ['http_status' => $e->status]
+            );
+        } catch (\Throwable $ignored) {
+        }
+
+        throw $e;
     }
+
+    $d = $j['data'];
+
+    $checks = [
+        'entity_match' => in_array(
+            $d['@entity'] ?? null,
+            [
+                '@in.co.sandbox.bank.account.penny_less_verification_response',
+                'in.co.sandbox.bank.account.penny_less_verification_response'
+            ],
+            true
+        ),
+
+   'message_clear' =>
+    !isset($d['message'])
+    || (
+        is_string($d['message'])
+        && in_array(
+            strtolower(trim($d['message'])),
+            [
+                '',
+                'bank account details verified successfully',
+                'bank account details verified successfully.',
+            ],
+            true
+        )
+    ),
+
+        'account_exists' =>
+            ($d['account_exists'] ?? null) === true,
+
+        'bank_name_present' =>
+            is_string($d['name_at_bank'] ?? null),
+
+        'name_match' =>
+            is_string($d['name_at_bank'] ?? null)
+            && VerifiedKyc::name($d['name_at_bank'])
+                === VerifiedKyc::name($name),
+    ];
+
+    $failedChecks = array_keys(
+        array_filter(
+            $checks,
+            static fn ($ok) => $ok === false
+        )
+    );
+
+    try {
+        \Illuminate\Support\Facades\Log::info(
+            '[KYC][BANK_VERIFICATION_DIAGNOSTICS]',
+            $checks + [
+                'failed_checks' => $failedChecks
+            ]
+        );
+    } catch (\Throwable $ignored) {
+    }
+
+    if ($failedChecks !== []) {
+        self::fail(
+            'Bank account ownership could not be verified.',
+            422
+        );
+    }
+
+    return self::transaction($j);
+}
+    
     private static function transaction(array $j): string {
         $id=$j['transaction_id']??null; if(!is_string($id)||!preg_match('/^[A-Za-z0-9_-]{1,100}$/D',$id)) self::fail(); return $id;
     }

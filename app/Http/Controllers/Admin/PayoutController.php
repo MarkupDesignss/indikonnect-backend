@@ -287,146 +287,58 @@ class PayoutController extends Controller
         ]);
     }
 
+
     // public function paymentManagement(Request $request)
     // {
     //     try {
-    //         // =========================================================
-    //         // 1. SEARCH & FILTER INPUTS
-    //         // =========================================================
-    //         $search = trim((string) $request->query('search', ''));
-    //         $statusFilter = trim((string) $request->query('status', ''));
 
-    //         // =========================================================
-    //         // 2. BASE QUERY (For Listing & Stats)
-    //         // =========================================================
-    //         $query = Order::query()
+    //         $payments = Order::query()
     //             ->with([
     //                 'user:id,full_name,email,phone,account_type'
     //             ])
-    //             ->whereNotNull('gateway_transaction_id');
-
-    //         // ── Apply Status Filter ──
-    //         if ($statusFilter !== '' && strtolower($statusFilter) !== 'all') {
-    //             // Handling specific UI statuses. Adjust string if your DB uses different casing.
-    //             $query->where('status', $statusFilter);
-    //         }
-
-    //         // ── Apply Search Filter ──
-    //         if ($search !== '') {
-    //             $query->where(function ($q) use ($search) {
-    //                 $q->where('order_reference', 'LIKE', "%{$search}%")
-    //                     ->orWhere('gateway_transaction_id', 'LIKE', "%{$search}%")
-    //                     ->orWhereHas('user', function ($u) use ($search) {
-    //                         $u->where('full_name', 'LIKE', "%{$search}%")
-    //                             ->orWhere('email', 'LIKE', "%{$search}%")
-    //                             ->orWhere('phone', 'LIKE', "%{$search}%");
-    //                     });
-    //             });
-    //         }
-
-    //         // =========================================================
-    //         // 3. CALCULATE STATS (Before Pagination/Get)
-    //         // =========================================================
-    //         // Clone the query so filters apply to stats without affecting the main query
-    //         $statsQuery = clone $query;
-
-    //         $stats = [
-    //             'total_payments'     => (clone $statsQuery)->count(),
-    //             'confirmed_payments' => (clone $statsQuery)->where('status', 'confirmed')->count(),
-    //             'delivered_payments'   => (clone $statsQuery)->where('status', 'delivered')->count(),
-    //             'total_amount'       => (float) (clone $statsQuery)->sum('amount_paid'),
-    //         ];
-
-    //         // =========================================================
-    //         // 4. FETCH DATA
-    //         // =========================================================
-    //         // NOTE: Added pagination concept here. If you want all records at once,
-    //         // you can replace `paginate($perPage)` with `get()` and remove the pagination block in response.
-    //         $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
-
-    //         $payments = $query->select([
-    //             'id',
-    //             'user_id',
-    //             'order_reference',
-    //             'gateway_transaction_id',
-    //             'amount_paid',
-    //             'status',
-    //             'payment_gateway',
-    //             'created_at',
-    //         ])
+    //             ->select([
+    //                 'id',
+    //                 'user_id',
+    //                 'order_reference',
+    //                 'gateway_transaction_id',
+    //                 'amount_paid',
+    //                 'status',
+    //                 'payment_gateway',
+    //                 'created_at',
+    //             ])
+    //             ->whereNotNull('gateway_transaction_id')
     //             ->orderByDesc('created_at')
-    //             ->paginate($perPage);
+    //             ->get()
+    //             ->map(function ($payment) {
+    //                 return [
+    //                     'order_reference'       => $payment->order_reference,
+    //                     'gateway_transaction_id' => $payment->gateway_transaction_id,
+    //                     'amount_paid'           => $payment->amount_paid,
+    //                     'status'                => $payment->status,
+    //                     'payment_gateway'       => $payment->payment_gateway,
+    //                     'created_at'            => $payment->created_at,
 
-    //         // =========================================================
-    //         // 5. FORMAT DATA
-    //         // =========================================================
-    //         $formattedData = $payments->getCollection()->map(function ($payment) {
-    //             return [
-    //                 'order_reference'        => $payment->order_reference,
-    //                 'gateway_transaction_id' => $payment->gateway_transaction_id,
-    //                 'amount_paid'            => (float) $payment->amount_paid,
-    //                 'status'                 => $payment->status,
-    //                 'payment_gateway'        => $payment->payment_gateway,
-    //                 'created_at'             => $payment->created_at,
+    //                     'full_name'             => $payment->user?->full_name,
+    //                     'email'                 => $payment->user?->email,
+    //                     'phone'                 => $payment->user?->phone,
+    //                     'account_type'                 => $payment->user?->account_type,
+    //                 ];
+    //             });
 
-    //                 'full_name'              => $payment->user?->full_name,
-    //                 'email'                  => $payment->user?->email,
-    //                 'phone'                  => $payment->user?->phone,
-    //                 'account_type'           => $payment->user?->account_type,
-    //             ];
-    //         });
-
-    //         // =========================================================
-    //         // 6. RESPONSE
-    //         // =========================================================
     //         return response()->json([
     //             'success' => true,
     //             'message' => 'Payment records fetched successfully.',
-
-    //             // Top Cards Data
-    //             'stats' => [
-    //                 'total_payments' => [
-    //                     'label' => 'Total Payments',
-    //                     'value' => $stats['total_payments'],
-    //                     'sub'   => 'All loaded payment records'
-    //                 ],
-    //                 'confirmed_payments' => [
-    //                     'label' => 'Confirmed Payments',
-    //                     'value' => $stats['confirmed_payments'],
-    //                     'sub'   => 'Successfully confirmed'
-    //                 ],
-    //                 'pending_payments' => [
-    //                     'label' => 'Pending Payments',
-    //                     'value' => $stats['pending_payments'],
-    //                     'sub'   => 'Currently pending'
-    //                 ],
-    //                 'total_amount' => [
-    //                     'label' => 'Total Amount',
-    //                     'value' => $stats['total_amount'],
-    //                     'sub'   => 'Across loaded payment records'
-    //                 ]
-    //             ],
-
-    //             'data' => $formattedData,
-
-    //             'pagination' => [
-    //                 'current_page' => $payments->currentPage(),
-    //                 'per_page'     => $payments->perPage(),
-    //                 'total'        => $payments->total(),
-    //                 'last_page'    => $payments->lastPage(),
-    //                 'from'         => $payments->firstItem(),
-    //                 'to'           => $payments->lastItem(),
-    //             ]
+    //             'data' => $payments,
     //         ], 200);
     //     } catch (\Exception $e) {
+
     //         return response()->json([
     //             'success' => false,
     //             'message' => 'Failed to fetch payment records.',
-    //             'error'   => $e->getMessage(),
+    //             'error' => $e->getMessage(),
     //         ], 500);
     //     }
     // }
-
     public function paymentManagement(Request $request)
     {
         try {
@@ -535,9 +447,9 @@ class PayoutController extends Controller
                         'value' => $stats['confirmed_payments'],
                         'sub'   => 'Successfully confirmed'
                     ],
-                    'delivered_payments' => [
-                        'label' => 'Completed Payments',
-                        'value' => $stats['delivered_payments'],
+                    'pending_payments' => [
+                        'label' => 'Pending Payments',
+                        'value' => $stats['pending_payments'],
                         'sub'   => 'Currently pending'
                     ],
                     'total_amount' => [
