@@ -33,770 +33,553 @@ class FinanceCommissionExportController extends Controller
      * TIP: Use week=0 to see the full Ignite Sales Calendar for debugging
      */
 
-    // public function download(Request $request)
-    // {
-    //     $request->validate([
-    //         'ba_id' => 'nullable|string|max:100',
-    //         'week'      => 'nullable|integer|min:0|max:53',
-    //         'year'      => 'nullable|integer|min:2020|max:2100',
-    //         'from_date' => 'nullable|date_format:Y-m-d|required_with:to_date',
-    //         'to_date'   => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
-    //         'page' => 'nullable|integer|min:1|max:1000000',
-    //         'per_page' => 'nullable|integer|min:1|max:100',
-    //     ]);
+    // The download endpoint paginates commission earners, not the input BA list.
+    // Only aggregate amounts/statuses are cached; profile and bank data are read at response time.
+    private const COMMISSION_INDEX_TTL = 604800; // 7 days; refresh explicitly when needed
+    private const COMMISSION_MISSING = 'Ignite pointTxs failed (HTTP 400, code 3001).';
 
-    //     $hasWeek  = $request->filled('week') && $request->filled('year');
-    //     $hasRange = $request->filled('from_date') && $request->filled('to_date');
-
-    //     if (!$hasWeek && !$hasRange) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Provide week+year and/or from_date+to_date.',
-    //         ], 422);
-    //     }
-
-    //     $week = $hasWeek ? (int) $request->week : null;
-    //     $year = $hasWeek ? (int) $request->year : null;
-
-    //     // ---------- DEBUG MODE (week=0) ----------
-    //     if ($hasWeek && $week === 0) {
-    //         $response = $this->ignite->salesCalendar($year);
-    //         $calendar = $response['data'] ?? [];
-
-    //         foreach ($calendar['months'] as &$month) {
-    //             foreach ($month['weeks'] as &$w) {
-    //                 $startRaw = $w['start_at'] ?? null;
-    //                 $endRaw   = $w['end_at'] ?? null;
-
-    //                 if ($startRaw) {
-    //                     $startIst = Carbon::parse($startRaw, 'Asia/Hong_Kong')
-    //                         ->setTimezone('Asia/Kolkata');
-    //                     $w['start_at']   = $startIst->format('Y-m-d H:i:s');
-    //                     $w['start_date'] = $startIst->format('Y-m-d');
-    //                 }
-
-    //                 if ($endRaw) {
-    //                     $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
-    //                         ->setTimezone('Asia/Kolkata')
-    //                         ->subSecond()->endOfSecond();
-    //                     $w['end_at']   = $endIst->format('Y-m-d H:i:s');
-    //                     $w['end_date'] = $endIst->format('Y-m-d');
-    //                 }
-    //             }
-    //             unset($w);
-
-    //             if (!empty($month['weeks'])) {
-    //                 $firstWeek = reset($month['weeks']);
-    //                 $lastWeek  = end($month['weeks']);
-    //                 $month['start_date'] = $firstWeek['start_date'] ?? null;
-    //                 $month['end_date']   = $lastWeek['end_date'] ?? null;
-    //             }
-    //         }
-    //         unset($month);
-
-    //         return response()->json([
-    //             'success'  => true,
-    //             'message'  => 'Full Ignite Sales Calendar (IST) for ' . $year,
-    //             'calendar' => $calendar,
-    //         ]);
-    //     }
-
-    //     // ---------- Build period(s) ----------
-    //     $periods = [];
-
-    //     if ($hasWeek) {
-    //         [$wStart, $wEnd] = $this->getWeekRange($week, $year);
-    //         $periods[] = [
-    //             'type'  => 'week',
-    //             'label' => "W{$week}-{$year}",
-    //             'start' => $wStart,
-    //             'end'   => $wEnd,
-    //         ];
-    //     }
-
-    //     if ($hasRange) {
-    //         $rStart = Carbon::parse($request->from_date, 'Asia/Kolkata')->startOfDay();
-    //         $rEnd   = Carbon::parse($request->to_date,   'Asia/Kolkata')->endOfDay();
-
-    //         if ($rStart->diffInDays($rEnd) > 366) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'Date range cannot exceed 366 days.',
-    //             ], 422);
-    //         }
-
-    //         $periods[] = [
-    //             'type'  => 'custom_range',
-    //             'label' => $rStart->toDateString() . ' to ' . $rEnd->toDateString(),
-    //             'start' => $rStart,
-    //             'end'   => $rEnd,
-    //         ];
-    //     }
-
-    //     // Union window
-    //     $unionStart = collect($periods)->min(fn($p) => $p['start']);
-    //     $unionEnd   = collect($periods)->max(fn($p) => $p['end']);
-
-    //     Log::info("Commission export started", [
-    //         'periods'     => array_map(fn($p) => [
-    //             'type'  => $p['type'],
-    //             'label' => $p['label'],
-    //             'start' => $p['start']->toDateTimeString(),
-    //             'end'   => $p['end']->toDateTimeString(),
-    //         ], $periods),
-    //         'union_start' => $unionStart->toDateTimeString(),
-    //         'union_end'   => $unionEnd->toDateTimeString(),
-    //     ]);
-
-    //     $usdRate = (float) Cache::remember('usd_to_inr_rate', 3600, function () {
-    //         return \App\Models\Setting::where('group', 'exchange_rate')
-    //             ->where('key', 'usd_to_inr')->value('value') ?: 0;
-    //     });
-
-    //     if ($usdRate <= 0) {
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Exchange rate not configured. Contact admin.',
-    //         ], 500);
-    //     }
-
-    //     $query = User::query()
-    //         ->with(['distributorProfile'])
-    //         ->where('account_type', 'distributor')
-    //         ->whereNotNull('distributor_id')
-    //         ->where('distributor_id', '!=', '')
-    //         ->select('id', 'full_name', 'email', 'distributor_id', 'complete_pan_card')
-    //         ->orderBy('id');
-
-    //     if ($request->filled('ba_id')) {
-    //         $query->where('distributor_id', $request->input('ba_id'));
-    //     }
-
-    //     $page = $query->paginate((int) ($request->input('per_page') ?? 25), ['*'], 'page', (int) ($request->input('page') ?? 1));
-    //     $distributors = $page->getCollection();
-
-    //     // Fetch live Ignite transactions in parallel, before calculating the report.
-    //     $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $unionStart, $unionEnd);
-    //     if ($live['failed']) {
-    //         return $this->incompleteLiveReport($live['failed']);
-    //     }
-
-    //     $rows   = [];
-    //     $failed = [];
-
-    //     foreach ($distributors as $dist) {
-    //         try {
-    //             $history = array_map(
-    //                 fn(array $row) => $this->normalizeRow($row, $usdRate),
-    //                 $live['histories'][$dist->distributor_id] ?? []
-    //             );
-
-    //             // Per-period gross
-    //             $perPeriodGross = [];
-    //             foreach ($periods as $idx => $p) {
-    //                 $gross = 0;
-    //                 foreach ($history as $tx) {
-    //                     if (($tx['point_type'] ?? '') !== 'cash_bal') continue;
-
-    //                     $desc   = $tx['description'] ?? '';
-    //                     $amount = (float) $tx['amount_inr'];
-
-    //                     if ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_')) {
-    //                         continue;
-    //                     }
-    //                     if ($amount <= 0) continue;
-
-    //                     $txAt = Carbon::parse($tx['created_ist'], 'Asia/Kolkata');
-    //                     if ($txAt->gte($p['start']) && $txAt->lte($p['end'])) {
-    //                         $gross += $amount;
-    //                     }
-    //                 }
-    //                 $perPeriodGross[$idx] = round($gross, 2);
-    //             }
-
-    //             // Combined gross
-    //             $combinedGross = 0;
-    //             $seen = [];
-    //             foreach ($history as $tx) {
-    //                 if (($tx['point_type'] ?? '') !== 'cash_bal') continue;
-
-    //                 $desc   = $tx['description'] ?? '';
-    //                 $amount = (float) $tx['amount_inr'];
-
-    //                 if ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_')) continue;
-    //                 if ($amount <= 0) continue;
-
-    //                 $txAt = Carbon::parse($tx['created_ist'], 'Asia/Kolkata');
-    //                 $inAny = false;
-    //                 foreach ($periods as $p) {
-    //                     if ($txAt->gte($p['start']) && $txAt->lte($p['end'])) {
-    //                         $inAny = true;
-    //                         break;
-    //                     }
-    //                 }
-    //                 if (!$inAny) continue;
-    //                 if (isset($seen[$tx['id']])) continue;
-    //                 $seen[$tx['id']] = true;
-
-    //                 $combinedGross += $amount;
-    //             }
-    //             $combinedGross = round($combinedGross, 2);
-
-    //             if ($combinedGross <= 0) {
-    //                 continue;
-    //             }
-
-    //             // ---------- TDS ----------
-    //             $profile     = $dist->distributorProfile;
-    //             $gstIn       = $profile?->gst_in;
-    //             $panVerified = (bool) ($profile?->pan_verified ?? false);
-
-    //             $hasPanCard = !empty(trim((string) $dist->complete_pan_card))
-    //                 && $dist->complete_pan_card !== '-';
-
-    //             $tdsRate    = $hasPanCard ? 0.02 : 0.20;
-    //             $tdsSection = $hasPanCard ? '194-O' : '194J';
-
-    //             $tdsAmount     = round($combinedGross * $tdsRate, 2);
-    //             $netCommission = round($combinedGross - $tdsAmount, 2);
-
-    //             $breakdown = [];
-    //             foreach ($periods as $idx => $p) {
-    //                 $g = $perPeriodGross[$idx] ?? 0;
-    //                 $breakdown[] = [
-    //                     'type'          => $p['type'],
-    //                     'label'         => $p['label'],
-    //                     'start'         => $p['start']->format('Y-m-d H:i:s'),
-    //                     'end'           => $p['end']->format('Y-m-d H:i:s'),
-    //                     'gross_commission' => $g,
-    //                     'tds_amount'    => round($g * $tdsRate, 2),
-    //                     'net_commission' => round($g - round($g * $tdsRate, 2), 2),
-    //                 ];
-    //             }
-
-    //             $rows[] = [
-    //                 //'ba_id'            => $dist->distributor_id,
-    //                 'ba_id' => $this->stripBaIdSuffix($dist->distributor_id),
-    //                 'distributor_name' => $dist->full_name,
-    //                 'email'            => $dist->email,
-
-    //                 'period_type' => count($periods) > 1 ? 'combined' : $periods[0]['type'],
-    //                 'breakdown'   => $breakdown,
-
-    //                 'gross_commission' => $combinedGross,
-    //                 'tds_section'      => $tdsSection,
-    //                 'tds_rate_percent' => round($tdsRate * 100, 2),
-    //                 'tds_amount'       => $tdsAmount,
-    //                 'net_commission'   => $netCommission,
-
-    //                 'gst_in'       => $gstIn ?: '-',
-    //                 'pan_verified' => $panVerified,
-
-    //                 'bank_holder_name'    => $profile->bank_holder_name ?? '-',
-    //                 'bank_ifsc'           => $profile->bank_ifsc ?? '-',
-    //                 'pan_number'          => $dist->complete_pan_card ?? '-',
-    //                 'bank_account_number' => $profile?->complete_bank_account ?? '-',
-    //             ];
-    //         } catch (\Throwable $e) {
-    //             $failed[] = [
-    //                 'distributor_id' => $dist->distributor_id,
-    //                 'error'          => $e->getMessage(),
-    //             ];
-    //             Log::warning('Commission export failed', [
-    //                 'distributor_id' => $dist->distributor_id,
-    //                 'error'          => $e->getMessage(),
-    //             ]);
-    //         }
-    //     }
-
-    //     if ($failed) {
-    //         return $this->incompleteLiveReport(array_map(fn($row) => [
-    //             'distributor_id' => $row['distributor_id'],
-    //             'error' => 'Commission calculation failed.',
-    //         ], $failed));
-    //     }
-
-    //     // ---------- purchase_not (placeholder entry, period meta only) ----------
-    //     $purchaseNot = [[
-    //         'ba_id'            => null,
-    //         'distributor_name' => null,
-    //         'email'            => null,
-    //         'period_type'      => count($periods) > 1 ? 'combined' : $periods[0]['type'],
-    //         'breakdown'        => array_map(fn($p) => [
-    //             'type'             => $p['type'],
-    //             'label'            => $p['label'],
-    //             'start'            => $p['start']->format('Y-m-d H:i:s'),
-    //             'end'              => $p['end']->format('Y-m-d H:i:s'),
-    //             'gross_commission' => null,
-    //             'tds_amount'       => null,
-    //             'net_commission'   => null,
-    //         ], $periods),
-    //         'gross_commission'    => null,
-    //         'tds_section'         => null,
-    //         'tds_rate_percent'    => null,
-    //         'tds_amount'          => null,
-    //         'net_commission'      => null,
-    //         'gst_in'              => null,
-    //         'pan_verified'        => null,
-    //         'bank_holder_name'    => null,
-    //         'bank_ifsc'           => null,
-    //         'pan_number'          => null,
-    //         'bank_account_number' => null,
-    //     ]];
-
-    //     Log::info('Commission export completed', ['total_distributors' => $distributors->count(), 'total_eligible' => count($rows)]);
-
-    //     return response()->json([
-    //         'success'  => true,
-    //         'message'  => empty($rows)
-    //             ? 'No commission data available for the specified period.'
-    //             : 'Commission data fetched successfully.',
-    //         'currency' => [
-    //             'base'          => 'USD',
-    //             'display'       => 'INR',
-    //             'exchange_rate' => $usdRate,
-    //         ],
-    //         'period_type' => count($periods) > 1 ? 'combined' : $periods[0]['type'],
-    //         'filters' => [
-    //             'week'      => $week,
-    //             'year'      => $year,
-    //             'from_date' => $hasRange ? $request->from_date : null,
-    //             'to_date'   => $hasRange ? $request->to_date   : null,
-    //         ],
-    //         'periods' => array_map(fn($p) => [
-    //             'type'  => $p['type'],
-    //             'label' => $p['label'],
-    //             'start' => $p['start']->format('Y-m-d H:i:s'),
-    //             'end'   => $p['end']->format('Y-m-d H:i:s'),
-    //         ], $periods),
-    //         'week_range' => [
-    //             'start' => $unionStart->format('Y-m-d H:i:s'),
-    //             'end'   => $unionEnd->format('Y-m-d H:i:s'),
-    //         ],
-    //         'pagination' => $this->reportPagination($page),
-    //         'summary' => [
-    //             'scope' => 'page',
-    //             'total_distributors' => $distributors->count(),
-    //             'total_eligible'     => count($rows),
-    //             'failed_count'       => count($failed),
-    //             'total_gross'        => round(array_sum(array_column($rows, 'gross_commission')), 2),
-    //             'total_tds'          => round(array_sum(array_column($rows, 'tds_amount')), 2),
-    //             'total_net'          => round(array_sum(array_column($rows, 'net_commission')), 2),
-    //         ],
-    //         'data'         => $rows,
-    //         'purchase_not' => $purchaseNot,
-    //         'failed'       => $failed,
-    //     ]);
-    // }
-
-        public function download(Request $request)
+    private function commissionRules(): array
     {
-        $request->validate([
+        return [
             'ba_id' => 'nullable|string|max:100',
-            'week'      => 'nullable|integer|min:0|max:53',
-            'year'      => 'nullable|integer|min:2020|max:2100',
+            'week' => 'nullable|integer|min:0|max:53|required_with:year',
+            'year' => 'nullable|integer|min:2020|max:2100|required_with:week',
             'from_date' => 'nullable|date_format:Y-m-d|required_with:to_date',
-            'to_date'   => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
+            'to_date' => 'nullable|date_format:Y-m-d|required_with:from_date|after_or_equal:from_date',
             'page' => 'nullable|integer|min:1|max:1000000',
             'per_page' => 'nullable|integer|min:1|max:100',
+            'purchase_not_page' => 'nullable|integer|min:1|max:1000000',
+            'purchase_not_per_page' => 'nullable|integer|min:1|max:100',
             'require_complete' => 'nullable|boolean',
-        ]);
+            'refresh' => 'nullable|boolean',
+            'snapshot_id' => 'nullable|uuid',
+        ];
+    }
 
-        $hasWeek  = $request->filled('week') && $request->filled('year');
-        $hasRange = $request->filled('from_date') && $request->filled('to_date');
-
-        if (!$hasWeek && !$hasRange) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Provide week+year and/or from_date+to_date.',
-            ], 422);
-        }
-
-        $week = $hasWeek ? (int) $request->week : null;
-        $year = $hasWeek ? (int) $request->year : null;
-
-        // ---------- DEBUG MODE (week=0) ----------
-        if ($hasWeek && $week === 0) {
-            $response = $this->ignite->salesCalendar($year);
-            $calendar = $response['data'] ?? [];
-
-            foreach ($calendar['months'] as &$month) {
-                foreach ($month['weeks'] as &$w) {
-                    $startRaw = $w['start_at'] ?? null;
-                    $endRaw   = $w['end_at'] ?? null;
-
-                    if ($startRaw) {
-                        $startIst = Carbon::parse($startRaw, 'Asia/Hong_Kong')
-                            ->setTimezone('Asia/Kolkata');
-                        $w['start_at']   = $startIst->format('Y-m-d H:i:s');
-                        $w['start_date'] = $startIst->format('Y-m-d');
+    public function download(Request $request)
+    {
+        $request->validate($this->commissionRules());
+        try {
+            if ($request->filled('week') && (int) $request->week === 0) {
+                if ($request->filled('from_date')) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['week' => 'week=0 is for calendar diagnostics only.']);
+                }
+                $calendar = $this->commissionCalendar((int) $request->year);
+                foreach ($calendar['months'] as &$month) {
+                    foreach ($month['weeks'] as &$w) {
+                        if (!empty($w['start_at'])) {
+                            $d = Carbon::parse($w['start_at'], 'Asia/Hong_Kong')->setTimezone('Asia/Kolkata');
+                            $w['start_at'] = $d->toDateTimeString();
+                            $w['start_date'] = $d->toDateString();
+                        }
+                        if (!empty($w['end_at'])) {
+                            $d = Carbon::parse($w['end_at'], 'Asia/Hong_Kong')->setTimezone('Asia/Kolkata')->subMicrosecond();
+                            $w['end_at'] = $d->toDateTimeString();
+                            $w['end_date'] = $d->toDateString();
+                        }
                     }
-
-                    if ($endRaw) {
-                        $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
-                            ->setTimezone('Asia/Kolkata')
-                            ->subSecond()->endOfSecond();
-                        $w['end_at']   = $endIst->format('Y-m-d H:i:s');
-                        $w['end_date'] = $endIst->format('Y-m-d');
+                    unset($w);
+                    if (!empty($month['weeks'])) {
+                        $first = reset($month['weeks']);
+                        $last = end($month['weeks']);
+                        $month['start_date'] = $first['start_date'] ?? null;
+                        $month['end_date'] = $last['end_date'] ?? null;
                     }
                 }
-                unset($w);
-
-                if (!empty($month['weeks'])) {
-                    $firstWeek = reset($month['weeks']);
-                    $lastWeek  = end($month['weeks']);
-                    $month['start_date'] = $firstWeek['start_date'] ?? null;
-                    $month['end_date']   = $lastWeek['end_date'] ?? null;
-                }
+                unset($month);
+                return response()->json(['success' => true, 'message' => 'Full Ignite Sales Calendar (IST)', 'calendar' => $calendar]);
             }
-            unset($month);
 
-            return response()->json([
-                'success'  => true,
-                'message'  => 'Full Ignite Sales Calendar (IST) for ' . $year,
-                'calendar' => $calendar,
-            ]);
-        }
-
-        // ---------- Build period(s) ----------
-        $periods = [];
-
-        if ($hasWeek) {
-            [$wStart, $wEnd] = $this->getWeekRange($week, $year);
-            $periods[] = [
-                'type'  => 'week',
-                'label' => "W{$week}-{$year}",
-                'start' => $wStart,
-                'end'   => $wEnd,
-            ];
-        }
-
-        if ($hasRange) {
-            $rStart = Carbon::parse($request->from_date, 'Asia/Kolkata')->startOfDay();
-            $rEnd   = Carbon::parse($request->to_date,   'Asia/Kolkata')->endOfDay();
-
-            if ($rStart->diffInDays($rEnd) > 366) {
+            $ctx = $this->commissionContext($request);
+            if ($request->filled('snapshot_id') && $request->boolean('refresh')) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['refresh' => 'Refresh cannot be combined with snapshot_id.']);
+            }
+            if ($request->boolean('require_complete') && $ctx['end']->gte(now('Asia/Kolkata'))) {
                 return response()->json([
-                    'success' => false,
-                    'message' => 'Date range cannot exceed 366 days.',
-                ], 422);
+                    'success' => false, 'report_complete' => false, 'payout_ready' => false,
+                    'report_status' => $ctx['start']->gt(now('Asia/Kolkata')) ? 'future_period' : 'period_open',
+                    'message' => 'The requested period has not ended. Final report is not available.',
+                    'data' => [], 'purchase_not' => [], 'failed' => [],
+                ], 409);
             }
-
-            $periods[] = [
-                'type'  => 'custom_range',
-                'label' => $rStart->toDateString() . ' to ' . $rEnd->toDateString(),
-                'start' => $rStart,
-                'end'   => $rEnd,
-            ];
-        }
-
-        // Union window
-        $unionStart = collect($periods)->min(fn($p) => $p['start']);
-        $unionEnd   = collect($periods)->max(fn($p) => $p['end']);
-
-        Log::info("Commission export started", [
-            'periods'     => array_map(fn($p) => [
-                'type'  => $p['type'],
-                'label' => $p['label'],
-                'start' => $p['start']->toDateTimeString(),
-                'end'   => $p['end']->toDateTimeString(),
-            ], $periods),
-            'union_start' => $unionStart->toDateTimeString(),
-            'union_end'   => $unionEnd->toDateTimeString(),
-        ]);
-
-        $usdRate = (float) Cache::remember('usd_to_inr_rate', 3600, function () {
-            return \App\Models\Setting::where('group', 'exchange_rate')
-                ->where('key', 'usd_to_inr')->value('value') ?: 0;
-        });
-
-        if ($usdRate <= 0) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Exchange rate not configured. Contact admin.',
-            ], 500);
-        }
-
-        $query = User::query()
-            ->with(['distributorProfile'])
-            ->where('account_type', 'distributor')
-            ->whereNotNull('distributor_id')
-            ->where('distributor_id', '!=', '')
-            ->select('id', 'full_name', 'email', 'distributor_id', 'complete_pan_card')
-            ->orderBy('id');
-
-        if ($request->filled('ba_id')) {
-            $query->where('distributor_id', $request->input('ba_id'));
-        }
-
-        $page = $query->paginate((int) ($request->input('per_page') ?? 25), ['*'], 'page', (int) ($request->input('page') ?? 1));
-        $distributors = $page->getCollection();
-
-        // Fetch live Ignite transactions in parallel, before calculating the report.
-        $live = $this->fetchLivePointTxs($distributors->pluck('distributor_id')->all(), $unionStart, $unionEnd);
-        // Only MEMBER_NOT_FOUND (HTTP 400 / code 3001) can be skipped
-        // in a partial report. All other Ignite errors remain blocking.
-        // Match the controlled error emitted by fetchLivePointTxs().
-        $missingMembers = [];
-        $blockingFailures = [];
-        $missingBaIds = [];
-
-        foreach ($live['failed'] as $failure) {
-            if (($failure['error'] ?? '') === 'Ignite pointTxs failed (HTTP 400, code 3001).') {
-                $missingMembers[] = $failure;
-                $missingBaIds[(string) $failure['distributor_id']] = true;
+            $store = Cache::store('file');
+            if ($request->filled('snapshot_id')) {
+                $state = $store->get($ctx['key'] . ':snapshot:' . $request->input('snapshot_id'));
+                if (!is_array($state)) {
+                    return response()->json(['success' => false, 'report_complete' => false, 'message' => 'Snapshot expired or does not match these filters. Reload page 1.'], 409);
+                }
+            } elseif ($ctx['start']->gt(now('Asia/Kolkata'))) {
+                return response()->json($this->commissionPending($ctx, null, 'future_period', 'The requested period has not started.'));
+            } elseif ($ctx['filters']['week'] !== null && $ctx['ba'] === null && !$ctx['filters']['from_date']) {
+                // Bulk weekly requests are read-only. The scheduled command prepares them.
+                if ($request->boolean('refresh')) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['refresh' => 'Refresh bulk weekly reports using the backend ignite:sync-commission command.']);
+                }
+                $state = $store->get($ctx['key']);
+                if (($state['status'] ?? null) !== 'complete') {
+                    $publishedId = $store->get($ctx['key'] . ':published');
+                    $published = is_string($publishedId) ? $store->get($ctx['key'] . ':snapshot:' . $publishedId) : null;
+                    if (($published['status'] ?? null) === 'complete') {
+                        $published['refresh_progress'] = [
+                            'scanned' => count($state['records'] ?? []),
+                            'total_distributors' => $state['total'] ?? null,
+                            'phase' => $state['phase'] ?? null,
+                        ];
+                        $state = $published;
+                    }
+                }
             } else {
-                $blockingFailures[] = $failure;
+                // Preserve existing on-demand BA and custom-range diagnostics.
+                $state = $this->advanceCommissionIndex($ctx, $request->boolean('refresh'));
             }
-        }
-
-        if ($blockingFailures || ($request->boolean('require_complete') && $missingMembers)) {
-            return $this->incompleteLiveReport($live['failed']);
-        }
-
-        if ($missingMembers) {
-            Log::warning('Commission export partial: Ignite members not found', [
-                'week' => $week,
-                'year' => $year,
-                'page' => $page->currentPage(),
-                'ba_ids' => array_keys($missingBaIds),
-                'skipped_count' => count($missingMembers),
-            ]);
-        }
-
-        $rows   = [];
-        $failed = [];
-
-        foreach ($distributors as $dist) {
-            // Do not calculate or assume zero commission for unresolved BA IDs.
-            if (isset($missingBaIds[(string) $dist->distributor_id])) {
-                continue;
+            if (!$state || $state['status'] !== 'complete') {
+                return response()->json($this->commissionPending($ctx, $state, 'building', 'Commission index is not ready. The backend scheduler or CLI must prepare the weekly report.'), 202, ['Retry-After' => '30']);
             }
+            return $this->commissionIndexResponse($ctx, $state, $request);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            Log::warning('Commission index unavailable', ['exception' => get_class($e)]);
+            return response()->json([
+                'success' => false, 'report_complete' => false, 'payout_ready' => false,
+                'report_status' => 'unavailable', 'message' => 'Commission report temporarily unavailable. Retry or check application logs.',
+                'data' => [], 'purchase_not' => [], 'failed' => [],
+            ], 503);
+        }
+    }
 
-            try {
-                if (!array_key_exists($dist->distributor_id, $live['histories'])) {
-                    throw new \RuntimeException('Ignite transaction history missing.');
+    /** CLI only. Same filters/cache as download; no new route, queue or database migration. */
+    public function warmCommissionReport(array $filters, int $maxBatches = 20, bool $refresh = false): array
+    {
+        if (!app()->runningInConsole()) {
+            throw new \RuntimeException('Console only.');
+        }
+        validator($filters, $this->commissionRules())->validate();
+        $ctx = $this->commissionContext(Request::create('/', 'GET', $filters));
+        if ($ctx['start']->gt(now('Asia/Kolkata'))) {
+            return ['report_status' => 'future_period'];
+        }
+        $state = null;
+        for ($i = 0; $i < max(1, min(1000, $maxBatches)); $i++) {
+            $state = $this->advanceCommissionIndex($ctx, $refresh && $i === 0);
+            if (!$state || $state['status'] === 'complete') break;
+        }
+        return $this->commissionPending($ctx, $state, $state['status'] ?? 'building', 'Index warm-up progress.');
+    }
+
+    /** Determine the two most recently started Ignite sales weeks using actual HK boundaries. */
+    public function scheduledCommissionWeeks(): array
+    {
+        if (!app()->runningInConsole()) throw new \RuntimeException('Console only.');
+        $now = now('Asia/Hong_Kong');
+        $eligible = [];
+        foreach ([$now->year, $now->year - 1] as $year) {
+            foreach ($this->commissionCalendar($year)['months'] as $month) {
+                foreach ($month['weeks'] ?? [] as $week) {
+                    if (empty($week['start_at']) || empty($week['end_at']) || empty($week['week_no'])) continue;
+                    $start = Carbon::parse($week['start_at'], 'Asia/Hong_Kong');
+                    $end = Carbon::parse($week['end_at'], 'Asia/Hong_Kong');
+                    if ($start->lte($now) && $end->gt($start)) {
+                        $y = (int) ($week['year'] ?? $year);
+                        $w = (int) $week['week_no'];
+                        $eligible[$y . ':' . $w] = ['year' => $y, 'week' => $w, 'start' => $start];
+                    }
                 }
-                $history = array_map(
-                    fn(array $row) => $this->normalizeRow($row, $usdRate),
-                    $live['histories'][$dist->distributor_id]
-                );
+            }
+            if (count($eligible) >= 2) break;
+        }
+        if (!$eligible) throw new \RuntimeException('No started sales weeks in Ignite calendar.');
+        usort($eligible, fn($a, $b) => $b['start'] <=> $a['start']);
+        return array_map(fn($w) => ['year' => $w['year'], 'week' => $w['week']], array_slice($eligible, 0, 2));
+    }
 
-                // Per-period gross
-                $perPeriodGross = [];
-                foreach ($periods as $idx => $p) {
-                    $gross = 0;
-                    foreach ($history as $tx) {
-                        if (($tx['point_type'] ?? '') !== 'cash_bal') continue;
+    /** Resume an in-progress index; refresh completed snapshots only when necessary. */
+    public function syncWeeklyCommission(int $year, int $week, int $batches = 3, bool $force = false): array
+    {
+        if (!app()->runningInConsole()) throw new \RuntimeException('Console only.');
+        $filters = ['year' => $year, 'week' => $week];
+        validator($filters, $this->commissionRules())->validate();
+        $ctx = $this->commissionContext(Request::create('/', 'GET', $filters));
+        $state = Cache::store('file')->get($ctx['key']);
+        $refresh = false;
+        if (($state['status'] ?? null) === 'complete') {
+            $now = now('Asia/Kolkata');
+            $started = Carbon::parse($state['started_at'], 'Asia/Kolkata');
+            $finished = Carbon::parse($state['completed_at'] ?? $state['started_at'], 'Asia/Kolkata');
+            $closed = $ctx['end']->lt($now);
+            $errors = count(array_filter($state['records'] ?? [], fn($r) => !in_array($r['status'], ['available', 'no_commission'], true)));
+            $refresh = $force
+                || (!$closed && $finished->lte($now->copy()->subHour()))
+                || ($closed && $started->lte($ctx['end']))
+                || ($closed && $ctx['settlement'] === 'exports_published' && ($state['settlement_at_start'] ?? null) !== 'exports_published')
+                || ($closed && $errors > 0 && $finished->lte($now->copy()->subDay()));
+        }
+        return $this->warmCommissionReport($filters, $batches, $refresh);
+    }
 
-                        $desc   = $tx['description'] ?? '';
-                        $amount = (float) $tx['amount_inr'];
+    private function commissionCalendar(int $year): array
+    {
+        // Avoid using the 6h/24h cache for current settlement flags.
+        $r = Cache::remember('finance_commission_calendar_v3:' . $year . ':' . hash('sha256', (string) config('services.ignite.base_url') . '|' . (string) config('services.ignite.api_key')), 30, function () use ($year) {
+            return $this->ignite->salesCalendar($year);
+        });
+        if (($r['code'] ?? null) !== ResultCode::OK->value || !is_array($r['data']['months'] ?? null)) {
+            throw new \RuntimeException('Ignite calendar unavailable.');
+        }
+        return $r['data'];
+    }
 
-                        if ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_')) {
-                            continue;
-                        }
-                        if ($amount <= 0) continue;
+    private function commissionContext(Request $request): array
+    {
+        $periods = [];
+        $week = $request->filled('week') ? (int) $request->week : null;
+        $year = $request->filled('year') ? (int) $request->year : null;
+        $now = now('Asia/Kolkata');
+        $settlement = 'not_applicable';
+        $calendarSettled = null;
+        if ($week !== null && $year !== null) {
+            $w = collect($this->commissionCalendar($year)['months'])->flatMap(fn($m) => $m['weeks'] ?? [])->firstWhere('week_no', $week);
+            if ($week === 0 || !$w) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['week' => 'Requested week not found in Ignite sales calendar.']);
+            }
+            if (empty($w['start_at']) || empty($w['end_at'])) throw new \RuntimeException('Missing exact Ignite week boundaries.');
+            $start = Carbon::parse($w['start_at'], 'Asia/Hong_Kong')->setTimezone('Asia/Kolkata');
+            $end = Carbon::parse($w['end_at'], 'Asia/Hong_Kong')->setTimezone('Asia/Kolkata')->subMicrosecond();
+            if ($end->lt($start)) throw new \RuntimeException('Invalid Ignite calendar boundaries.');
+            $calendarSettled = ($w['is_settled'] ?? false) === true;
+            $settlement = $start->gt($now) ? 'future' : ($end->gte($now) ? 'open' : 'awaiting_settlement');
+            if ($end->lt($now) && $calendarSettled) {
+                // The calendar may report settled prematurely; confirm published weekly export metadata.
+                // Missing/unavailable exports never block the earned-commission data itself.
+                $settlement = $this->commissionExportsPublished($year, $week) ? 'exports_published' : 'awaiting_exports';
+            }
+            $periods[] = ['type' => 'week', 'label' => "W{$week}-{$year}", 'start' => $start, 'end' => $end];
+        }
+        if ($request->filled('from_date') && $request->filled('to_date')) {
+            $start = Carbon::parse($request->from_date, 'Asia/Kolkata')->startOfDay();
+            $end = Carbon::parse($request->to_date, 'Asia/Kolkata')->endOfDay();
+            if ($start->diffInDays($end) > 366) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['to_date' => 'Date range cannot exceed 366 days.']);
+            }
+            $periods[] = ['type' => 'custom_range', 'label' => $start->toDateString() . ' to ' . $end->toDateString(), 'start' => $start, 'end' => $end];
+        }
+        if (!$periods) throw \Illuminate\Validation\ValidationException::withMessages(['week' => 'Provide week+year and/or from_date+to_date.']);
+        $ba = $request->filled('ba_id') ? strtoupper(trim((string) $request->ba_id)) : null;
+        $start = collect($periods)->min(fn($p) => $p['start']);
+        $end = collect($periods)->max(fn($p) => $p['end']);
+        $publicPeriods = array_map(fn($p) => ['type' => $p['type'], 'label' => $p['label'], 'start' => $p['start']->toDateTimeString(), 'end' => $p['end']->toDateTimeString()], $periods);
+        $filters = ['week' => $week, 'year' => $year, 'from_date' => $request->input('from_date'), 'to_date' => $request->input('to_date'), 'ba_id' => $ba];
+        $key = 'finance_commission_v3:' . hash('sha256', json_encode([$filters, $publicPeriods, config('services.ignite.base_url'), hash('sha256', (string) config('services.ignite.api_key'))]));
+        return compact('periods', 'publicPeriods', 'filters', 'ba', 'start', 'end', 'key', 'settlement', 'calendarSettled');
+    }
 
-                        $txAt = Carbon::parse($tx['created_ist'], 'Asia/Kolkata');
-                        if ($txAt->gte($p['start']) && $txAt->lte($p['end'])) {
-                            $gross += $amount;
+    private function commissionExportsPublished(int $year, int $week): bool
+    {
+        try {
+            $key = 'finance_commission_exports_v3:' . hash('sha256', (string) config('services.ignite.base_url') . '|' . (string) config('services.ignite.api_key'));
+            $r = Cache::remember($key, 30, fn() => $this->ignite->exportList());
+            if (($r['code'] ?? null) !== ResultCode::OK->value || !is_array($r['data']['files'] ?? null)) return false;
+            $names = array_column($r['data']['files'], 'name');
+            $prefix = sprintf('%04d_W%02d', $year, $week);
+            return in_array($prefix . '_ledger.csv', $names, true) && in_array($prefix . '_wd.csv', $names, true);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    private function commissionCohort(array $ctx)
+    {
+        return User::query()->where('account_type', 'distributor')->whereNotNull('distributor_id')->where('distributor_id', '!=', '')
+            ->when($ctx['ba'] !== null, fn($q) => $q->where('distributor_id', $ctx['ba']));
+    }
+
+    private function commissionRate(): float
+    {
+        $rate = (float) Cache::remember('usd_to_inr_rate', 3600, fn() => \App\Models\Setting::where('group', 'exchange_rate')->where('key', 'usd_to_inr')->value('value') ?: 0);
+        if (!is_finite($rate) || $rate <= 0) throw new \RuntimeException('Exchange rate not configured.');
+        return $rate;
+    }
+
+    private function advanceCommissionIndex(array $ctx, bool $refresh): ?array
+    {
+        $store = Cache::store('file');
+        $key = $ctx['key'];
+        $lock = $store->lock($key . ':lock', 180);
+        if (!$lock->get()) return $store->get($key);
+        try {
+            $state = $store->get($key);
+            if ($state && $state['status'] === 'complete' && !$refresh) return $state;
+            if (!$state || ($state['status'] === 'complete' && $refresh)) {
+                if (($state['status'] ?? null) === 'complete') {
+                    // Keep the last completed snapshot readable during a refresh.
+                    if (!$store->put($key . ':snapshot:' . $state['snapshot_id'], $state, self::COMMISSION_INDEX_TTL)
+                        || !$store->put($key . ':published', $state['snapshot_id'], self::COMMISSION_INDEX_TTL)) {
+                        throw new \RuntimeException('Cannot preserve previous commission snapshot.');
+                    }
+                }
+                $maxId = (int) $this->commissionCohort($ctx)->max('id');
+                $state = [
+                    'snapshot_id' => (string) \Illuminate\Support\Str::uuid(), 'status' => 'building',
+                    'started_at' => now('Asia/Kolkata')->format('Y-m-d H:i:s.u'), 'completed_at' => null,
+                    'rate' => $this->commissionRate(), 'settlement_at_start' => $ctx['settlement'], 'cursor' => 0, 'max_id' => $maxId,
+                    'total' => $this->commissionCohort($ctx)->where('id', '<=', $maxId)->count(),
+                    'records' => [], 'phase' => 'scan', 'retry_cursor' => 0,
+                ];
+                if (!$store->put($key, $state, self::COMMISSION_INDEX_TTL)) throw new \RuntimeException('Cannot persist commission index.');
+            }
+            $batchSize = max(1, min(100, (int) config('services.ignite.commission_index_batch', 25)));
+            $cutoff = Carbon::parse($state['started_at'], 'Asia/Kolkata');
+            $readEnd = $ctx['end']->lt($cutoff) ? $ctx['end'] : $cutoff;
+            $retry = $state['phase'] === 'retry';
+            if ($retry) {
+                $ids = [];
+                foreach ($state['records'] as $id => $record) {
+                    if ((int) $id > $state['retry_cursor'] && $record['status'] === 'ignite_error') $ids[] = (int) $id;
+                }
+                sort($ids, SORT_NUMERIC);
+                $ids = array_slice($ids, 0, $batchSize);
+                $users = $this->commissionCohort($ctx)->whereIn('id', $ids)->orderBy('id')->get(['id', 'distributor_id', 'complete_pan_card']);
+                foreach (array_diff($ids, $users->pluck('id')->map(fn($id) => (int) $id)->all()) as $id) {
+                    $state['records'][$id]['status'] = 'identity_changed';
+                    $state['records'][$id]['error'] = 'Local member no longer matches report cohort.';
+                }
+            } else {
+                $users = $this->commissionCohort($ctx)->where('id', '>', $state['cursor'])->where('id', '<=', $state['max_id'])->orderBy('id')->limit($batchSize)->get(['id', 'distributor_id', 'complete_pan_card']);
+            }
+            if ($users->isNotEmpty()) {
+                $live = $this->fetchLivePointTxs($users->pluck('distributor_id')->all(), $ctx['start'], $readEnd, 20);
+                $errors = array_column($live['failed'], 'error', 'distributor_id');
+                // Avoid scanning the entire cohort during a widespread upstream outage.
+                $authError = array_filter($errors, fn($e) => preg_match('/HTTP (401|403),/', $e));
+                $outage = array_filter($errors, fn($e) => preg_match('/HTTP (429|5[0-9]{2}),/', $e) || $e === 'Ignite request or transaction parsing failed.' || $e === 'Ignite batch time budget exceeded.');
+                if ($authError || (!$retry && !$live['histories'] && count($errors) >= 3 && count($outage) === count($errors))) {
+                    Log::warning('Commission batch blocked by upstream failures', ['failed_count' => count($errors)]);
+                    throw new \RuntimeException('Ignite unavailable for entire batch; resume later.');
+                }
+                foreach ($users as $u) {
+                    $id = (int) $u->id;
+                    $ba = (string) $u->distributor_id;
+                    $record = ['ba_id' => $ba, 'status' => 'ignite_error', 'gross' => null, 'period_gross' => [], 'tx_count' => 0, 'error' => null];
+                    if ($retry && ($state['records'][$id]['ba_id'] ?? null) !== $ba) {
+                        $record['status'] = 'identity_changed';
+                        $record['error'] = 'Local BA changed during scan.';
+                    } elseif (array_key_exists($ba, $errors)) {
+                        $record['error'] = $errors[$ba];
+                        $record['status'] = $errors[$ba] === self::COMMISSION_MISSING ? 'ignite_member_not_found' : 'ignite_error';
+                    } elseif (!array_key_exists($ba, $live['histories'])) {
+                        $record['error'] = 'Ignite transaction history missing.';
+                    } else {
+                        try {
+                            $calc = $this->earnedCommission($live['histories'][$ba], $ctx['periods'], (float) $state['rate']);
+                            $record = array_merge($record, $calc);
+                            $record['status'] = $calc['gross'] > 0 ? 'available' : 'no_commission';
+                            // Freeze tax calculation inputs for stable pagination; never cache raw PAN/bank data.
+                            $hasPan = trim((string) $u->complete_pan_card) !== '' && trim((string) $u->complete_pan_card) !== '-';
+                            $record['tds_rate'] = $hasPan ? 0.02 : 0.20;
+                            $record['tds_section'] = $hasPan ? '194-O' : '194J';
+                        } catch (\Throwable $e) {
+                            $record['error'] = 'Invalid commission transaction data.';
                         }
                     }
-                    $perPeriodGross[$idx] = round($gross, 2);
+                    $state['records'][$id] = $record;
                 }
-
-                // Combined gross
-                $combinedGross = 0;
-                $seen = [];
-                foreach ($history as $tx) {
-                    if (($tx['point_type'] ?? '') !== 'cash_bal') continue;
-
-                    $desc   = $tx['description'] ?? '';
-                    $amount = (float) $tx['amount_inr'];
-
-                    if ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_')) continue;
-                    if ($amount <= 0) continue;
-
-                    $txAt = Carbon::parse($tx['created_ist'], 'Asia/Kolkata');
-                    $inAny = false;
-                    foreach ($periods as $p) {
-                        if ($txAt->gte($p['start']) && $txAt->lte($p['end'])) {
-                            $inAny = true;
-                            break;
-                        }
-                    }
-                    if (!$inAny) continue;
-                    if (isset($seen[$tx['id']])) continue;
-                    $seen[$tx['id']] = true;
-
-                    $combinedGross += $amount;
-                }
-                $combinedGross = round($combinedGross, 2);
-
-                if ($combinedGross <= 0) {
-                    continue;
-                }
-
-                // ---------- TDS ----------
-                $profile     = $dist->distributorProfile;
-                $gstIn       = $profile?->gst_in;
-                $panVerified = (bool) ($profile?->pan_verified ?? false);
-
-                $hasPanCard = !empty(trim((string) $dist->complete_pan_card))
-                    && $dist->complete_pan_card !== '-';
-
-                $tdsRate    = $hasPanCard ? 0.02 : 0.20;
-                $tdsSection = $hasPanCard ? '194-O' : '194J';
-
-                $tdsAmount     = round($combinedGross * $tdsRate, 2);
-                $netCommission = round($combinedGross - $tdsAmount, 2);
-
-                $breakdown = [];
-                foreach ($periods as $idx => $p) {
-                    $g = $perPeriodGross[$idx] ?? 0;
-                    $breakdown[] = [
-                        'type'          => $p['type'],
-                        'label'         => $p['label'],
-                        'start'         => $p['start']->format('Y-m-d H:i:s'),
-                        'end'           => $p['end']->format('Y-m-d H:i:s'),
-                        'gross_commission' => $g,
-                        'tds_amount'    => round($g * $tdsRate, 2),
-                        'net_commission' => round($g - round($g * $tdsRate, 2), 2),
-                    ];
-                }
-
-                $rows[] = [
-                    //'ba_id'            => $dist->distributor_id,
-                    'ba_id' => $this->stripBaIdSuffix($dist->distributor_id),
-                    'distributor_name' => $dist->full_name,
-                    'email'            => $dist->email,
-
-                    'period_type' => count($periods) > 1 ? 'combined' : $periods[0]['type'],
-                    'breakdown'   => $breakdown,
-
-                    'gross_commission' => $combinedGross,
-                    'tds_section'      => $tdsSection,
-                    'tds_rate_percent' => round($tdsRate * 100, 2),
-                    'tds_amount'       => $tdsAmount,
-                    'net_commission'   => $netCommission,
-
-                    'gst_in'       => $gstIn ?: '-',
-                    'pan_verified' => $panVerified,
-
-                    'bank_holder_name'    => $profile->bank_holder_name ?? '-',
-                    'bank_ifsc'           => $profile->bank_ifsc ?? '-',
-                    'pan_number'          => $dist->complete_pan_card ?? '-',
-                    'bank_account_number' => $profile?->complete_bank_account ?? '-',
-                ];
-            } catch (\Throwable $e) {
-                $failed[] = [
-                    'distributor_id' => $dist->distributor_id,
-                    'error'          => $e->getMessage(),
-                ];
-                Log::warning('Commission export failed', [
-                    'distributor_id' => $dist->distributor_id,
-                    'error'          => $e->getMessage(),
-                ]);
             }
+            if ($retry) {
+                if ($ids) $state['retry_cursor'] = max($ids);
+                if (count($ids) < $batchSize) $state['status'] = 'complete';
+            } else {
+                if ($users->isNotEmpty()) $state['cursor'] = (int) $users->last()->id;
+                if ($users->count() < $batchSize || $state['cursor'] >= $state['max_id']) {
+                    $state['phase'] = 'retry';
+                    if (!count(array_filter($state['records'], fn($r) => $r['status'] === 'ignite_error'))) $state['status'] = 'complete';
+                }
+            }
+            if ($state['status'] === 'complete') {
+                ksort($state['records'], SORT_NUMERIC);
+                $state['completed_at'] = now('Asia/Kolkata')->toDateTimeString();
+                if (!$store->put($key . ':snapshot:' . $state['snapshot_id'], $state, self::COMMISSION_INDEX_TTL)) throw new \RuntimeException('Cannot persist completed snapshot.');
+                if (!$store->put($key . ':published', $state['snapshot_id'], self::COMMISSION_INDEX_TTL)) throw new \RuntimeException('Cannot publish completed snapshot.');
+            }
+            if (!$store->put($key, $state, self::COMMISSION_INDEX_TTL)) throw new \RuntimeException('Cannot persist commission index.');
+            return $state;
+        } finally {
+            $lock->release();
         }
+    }
 
-        if ($failed) {
-            return $this->incompleteLiveReport(array_merge($missingMembers, array_map(fn($row) => [
-                'distributor_id' => $row['distributor_id'],
-                'error' => 'Commission calculation failed.',
-            ], $failed)));
+    /** Gross positive earned cash only. Transaction IDs de-duplicate overlapping periods. */
+    private function earnedCommission(array $rows, array $periods, float $rate): array
+    {
+        $gross = 0.0;
+        $per = array_fill(0, count($periods), 0.0);
+        $seen = [];
+        foreach ($rows as $tx) {
+            if (($tx['point_type'] ?? null) !== 'cash_bal' || ($tx['tx_type'] ?? null) !== 'comm') continue;
+            if (!is_numeric($tx['amount'] ?? null)) throw new \RuntimeException('Invalid amount.');
+            $amount = (float) $tx['amount'];
+            if (!is_finite($amount)) throw new \RuntimeException('Invalid amount.');
+            if ($amount <= 0 || str_starts_with((string) ($tx['description'] ?? ''), 'wd_')) continue;
+            $id = (string) $tx['id'];
+            if (isset($seen[$id])) continue;
+            $dt = Carbon::parse($tx['created_at'], 'Asia/Hong_Kong')->setTimezone('Asia/Kolkata');
+            $inr = round($amount * $rate, 2);
+            $matched = false;
+            foreach ($periods as $i => $p) {
+                if ($dt->gte($p['start']) && $dt->lte($p['end'])) {
+                    $per[$i] += $inr;
+                    $matched = true;
+                }
+            }
+            if ($matched) { $gross += $inr; $seen[$id] = true; }
         }
+        return ['gross' => round($gross, 2), 'period_gross' => array_map(fn($v) => round($v, 2), $per), 'tx_count' => count($seen)];
+    }
 
-        // ---------- purchase_not (placeholder entry, period meta only) ----------
-        $purchaseNot = [[
-            'ba_id'            => null,
-            'distributor_name' => null,
-            'email'            => null,
-            'period_type'      => count($periods) > 1 ? 'combined' : $periods[0]['type'],
-            'breakdown'        => array_map(fn($p) => [
-                'type'             => $p['type'],
-                'label'            => $p['label'],
-                'start'            => $p['start']->format('Y-m-d H:i:s'),
-                'end'              => $p['end']->format('Y-m-d H:i:s'),
-                'gross_commission' => null,
-                'tds_amount'       => null,
-                'net_commission'   => null,
-            ], $periods),
-            'gross_commission'    => null,
-            'tds_section'         => null,
-            'tds_rate_percent'    => null,
-            'tds_amount'          => null,
-            'net_commission'      => null,
-            'gst_in'              => null,
-            'pan_verified'        => null,
-            'bank_holder_name'    => null,
-            'bank_ifsc'           => null,
-            'pan_number'          => null,
-            'bank_account_number' => null,
-        ]];
+    private function commissionMeta(array $ctx, ?array $state): array
+    {
+        return [
+            'currency' => ['base' => 'USD', 'display' => 'INR', 'exchange_rate' => $state['rate'] ?? null],
+            'period_type' => count($ctx['periods']) > 1 ? 'combined' : $ctx['periods'][0]['type'],
+            'filters' => $ctx['filters'], 'periods' => $ctx['publicPeriods'],
+            'week_range' => ['start' => $ctx['start']->toDateTimeString(), 'end' => $ctx['end']->toDateTimeString()],
+            'snapshot_id' => $state['snapshot_id'] ?? null, 'as_of' => $state['started_at'] ?? null,
+            'snapshot_completed_at' => $state['completed_at'] ?? null,
+            'refresh_in_progress' => isset($state['refresh_progress']), 'refresh_progress' => $state['refresh_progress'] ?? null,
+            'settlement_status' => $ctx['settlement'], 'ignite_calendar_is_settled' => $ctx['calendarSettled'], 'snapshot_settlement_status' => $state['settlement_at_start'] ?? null, 'payout_ready' => false,
+            'calculation_basis' => 'gross_positive_cash_commission_by_transaction_date',
+        ];
+    }
 
-        $reportComplete = empty($missingMembers);
-        $processedCount = $distributors->count() - $distributors->filter(
-            fn($dist) => isset($missingBaIds[(string) $dist->distributor_id])
-        )->count();
-
-        Log::info('Commission export completed', [
-            'total_distributors' => $distributors->count(),
-            'processed_distributors' => $processedCount,
-            'total_eligible' => count($rows),
-            'skipped_count' => count($missingMembers),
-            'report_complete' => $reportComplete,
-        ]);
-
-        return response()->json([
-            'success' => true,
-            // Completeness applies to this page only, not the full export.
-            'report_complete' => $reportComplete,
-            'message' => !$reportComplete
-                ? 'Partial commission report. Some BA IDs were not found in Ignite. Do not use for final payout.'
-                : (empty($rows)
-                    ? 'No commission data available for the specified period.'
-                    : 'Commission data fetched successfully.'),
-            'currency' => [
-                'base'          => 'USD',
-                'display'       => 'INR',
-                'exchange_rate' => $usdRate,
-            ],
-            'period_type' => count($periods) > 1 ? 'combined' : $periods[0]['type'],
-            'filters' => [
-                'week'      => $week,
-                'year'      => $year,
-                'from_date' => $hasRange ? $request->from_date : null,
-                'to_date'   => $hasRange ? $request->to_date   : null,
-            ],
-            'periods' => array_map(fn($p) => [
-                'type'  => $p['type'],
-                'label' => $p['label'],
-                'start' => $p['start']->format('Y-m-d H:i:s'),
-                'end'   => $p['end']->format('Y-m-d H:i:s'),
-            ], $periods),
-            'week_range' => [
-                'start' => $unionStart->format('Y-m-d H:i:s'),
-                'end'   => $unionEnd->format('Y-m-d H:i:s'),
-            ],
-            'pagination' => $this->reportPagination($page),
-            'summary' => [
-                'scope' => 'page',
-                'total_distributors' => $distributors->count(),
-                'total_eligible'     => count($rows),
-                'processed_distributors' => $processedCount,
-                'skipped_count'      => count($missingMembers),
-                'failed_count'       => count($missingMembers),
-                'total_gross'        => round(array_sum(array_column($rows, 'gross_commission')), 2),
-                'total_tds'          => round(array_sum(array_column($rows, 'tds_amount')), 2),
-                'total_net'          => round(array_sum(array_column($rows, 'net_commission')), 2),
-            ],
-            'data'         => $rows,
-            'purchase_not' => $purchaseNot,
-            'failed'       => $missingMembers,
+    private function commissionPending(array $ctx, ?array $state, string $status, string $message): array
+    {
+        $records = $state['records'] ?? [];
+        return array_merge($this->commissionMeta($ctx, $state), [
+            'success' => true, 'report_complete' => false, 'scan_complete' => ($state['status'] ?? null) === 'complete',
+            'report_status' => $status, 'message' => $message,
+            'progress' => ['total_distributors' => $state['total'] ?? null, 'scanned' => count($records), 'commission_members_found' => count(array_filter($records, fn($r) => $r['status'] === 'available')), 'phase' => $state['phase'] ?? null],
+            'pagination' => null, 'summary' => ['scope' => 'scan', 'total_eligible' => null], 'data' => [], 'purchase_not' => [], 'failed' => [],
         ]);
     }
 
+    private function commissionSlice(array $records, int $page, int $perPage, string $scope): array
+    {
+        $total = count($records);
+        $last = max(1, (int) ceil($total / $perPage));
+        return [array_slice($records, ($page - 1) * $perPage, $perPage, true), [
+            'current_page' => $page, 'per_page' => $perPage, 'total_distributors' => $total,
+            'last_page' => $last, 'has_more' => $page < $last, 'next_page' => $page < $last ? $page + 1 : null,
+            'summary_scope' => 'page', 'pagination_scope' => $scope,
+        ]];
+    }
+
+    private function commissionIndexResponse(array $ctx, array $state, Request $request)
+    {
+        $records = $state['records'];
+        $current = $this->commissionCohort($ctx)->where('id', '<=', $state['max_id'])->pluck('distributor_id', 'id')->all();
+        $newDistributors = $this->commissionCohort($ctx)->where('id', '>', $state['max_id'])->count();
+        $snapshotBaIds = array_column($records, 'ba_id');
+        $cohortMatches = count($records) === $state['total'] && count($current) === $state['total'] && count(array_unique(array_map('strtoupper', $snapshotBaIds))) === count($snapshotBaIds);
+        if ($cohortMatches) {
+            foreach ($records as $id => $r) {
+                if (!isset($current[$id]) || (string) $current[$id] !== $r['ba_id']) { $cohortMatches = false; break; }
+            }
+        }
+        if (!$cohortMatches) {
+            return response()->json(array_merge($this->commissionMeta($ctx, $state), [
+                'success' => false, 'report_complete' => false, 'scan_complete' => true, 'report_status' => 'identity_reconciliation_required',
+                'message' => 'Local distributor cohort changed during/after the scan, or contains duplicate BA IDs. Reconcile identities and refresh the report.',
+                'data' => [], 'purchase_not' => [], 'failed' => [],
+            ]), 409);
+        }
+        $earners = array_filter($records, fn($r) => $r['status'] === 'available');
+        $other = array_filter($records, fn($r) => $r['status'] !== 'available');
+        $failed = array_filter($other, fn($r) => $r['status'] !== 'no_commission');
+        $pageNo = (int) ($request->input('page') ?? 1);
+        $size = (int) ($request->input('per_page') ?? 25);
+        [$page, $pagination] = $this->commissionSlice($earners, $pageNo, $size, 'commission_earners');
+        $pagination['total_eligible'] = count($earners);
+        $pagination['total_source_distributors'] = $state['total'];
+        [$otherPage, $otherPagination] = $this->commissionSlice($other, (int) ($request->input('purchase_not_page') ?? $pageNo), (int) ($request->input('purchase_not_per_page') ?? $size), 'non_earners_and_unresolved');
+        $users = User::query()->with('distributorProfile')->whereIn('id', array_merge(array_keys($page), array_keys($otherPage)))->get(['id', 'full_name', 'email', 'distributor_id', 'account_type', 'complete_pan_card'])->keyBy('id');
+        $data = []; $purchaseNot = []; $pageFailed = [];
+        foreach ([$page, $otherPage] as $group) {
+            foreach ($group as $id => $r) {
+                $user = $users->get($id);
+                if (!$user || $user->account_type !== 'distributor' || (string) $user->distributor_id !== $r['ba_id']) {
+                    $r['status'] = 'identity_changed'; $r['gross'] = null; $r['error'] = 'Local identity changed; refresh report.'; $user = null;
+                }
+                $row = $this->commissionRenderRow($ctx, $r, $user);
+                if ($r['status'] === 'available') $data[] = $row;
+                else $purchaseNot[] = $row;
+                if (!in_array($r['status'], ['available', 'no_commission'], true)) $pageFailed[$id] = ['distributor_id' => $r['ba_id'], 'error' => $r['error']];
+            }
+        }
+        $now = now('Asia/Kolkata');
+        $asOf = Carbon::parse($state['started_at'], 'Asia/Kolkata');
+        $periodEnded = $ctx['end']->lt($now);
+        $snapshotAfterEnd = $ctx['end']->lt($asOf);
+        $settled = in_array($ctx['settlement'], ['exports_published', 'not_applicable'], true);
+        $settledAtStart = in_array($state['settlement_at_start'] ?? null, ['exports_published', 'not_applicable'], true);
+        $identityChanges = count(array_diff_key($pageFailed, $failed));
+        $coverage = !$failed && !$identityChanges && $cohortMatches;
+        $complete = $coverage && $periodEnded && $snapshotAfterEnd && $settled && $settledAtStart && $newDistributors === 0 && !isset($state['refresh_progress']);
+        $status = !$coverage ? 'partial' : (!$periodEnded ? 'period_open' : (!$settled ? 'awaiting_settlement' : ((!$snapshotAfterEnd || !$settledAtStart || $newDistributors > 0) ? 'refresh_required' : 'complete')));
+        if (isset($state['refresh_progress']) && $status === 'complete') $status = 'refresh_required';
+        $message = match ($status) {
+            'partial' => 'Partial commission report. Some members or local identities could not be resolved.',
+            'period_open' => 'Provisional earned commission. The requested period is still open.',
+            'refresh_required' => 'Refresh the index: settlement or distributor cohort changed after the snapshot started.',
+            'awaiting_settlement' => 'The period ended but Ignite has not confirmed settlement.',
+            default => $earners ? 'Commission data fetched successfully.' : 'No earned commission for this period.',
+        };
+        $allGross = 0.0; $allTds = 0.0;
+        foreach ($earners as $r) { $allGross += $r['gross']; $allTds += round($r['gross'] * $r['tds_rate'], 2); }
+        $response = array_merge($this->commissionMeta($ctx, $state), [
+            'success' => !$request->boolean('require_complete') || $complete,
+            'report_complete' => $complete, 'scan_complete' => true, 'coverage_complete' => $coverage,
+            'report_status' => $status, 'message' => $message, 'snapshot_stale' => isset($state['refresh_progress']) || ($periodEnded && (!$snapshotAfterEnd || ($settled && !$settledAtStart) || $newDistributors > 0)) || (!$periodEnded && $asOf->lt($now->copy()->subMinutes(15))),
+            'pagination' => $pagination, 'purchase_not_pagination' => $otherPagination,
+            'summary' => [
+                'scope' => 'page', 'total_distributors' => count($page), 'total_eligible' => count($data),
+                'processed_distributors' => count($data), 'skipped_count' => count($pageFailed), 'failed_count' => count($pageFailed),
+                'total_gross' => round(array_sum(array_column($data, 'gross_commission')), 2),
+                'total_tds' => round(array_sum(array_column($data, 'tds_amount')), 2), 'total_net' => round(array_sum(array_column($data, 'net_commission')), 2),
+            ],
+            'report_summary' => [
+                'scope' => 'snapshot', 'total_distributors' => $state['total'], 'scanned_distributors' => count($records), 'new_distributors_since_snapshot' => $newDistributors,
+                'total_eligible' => count($earners), 'no_commission_count' => count($other) - count($failed),
+                'failed_count' => count($failed) + $identityChanges, 'total_gross' => round($allGross, 2), 'total_tds' => round($allTds, 2), 'total_net' => round($allGross - $allTds, 2),
+            ],
+            'data' => $data, 'purchase_not' => $purchaseNot, 'failed' => array_values($pageFailed),
+        ]);
+        return response()->json($response, $request->boolean('require_complete') && !$complete ? ($coverage ? 409 : 503) : 200);
+    }
+
+    private function commissionRenderRow(array $ctx, array $r, $user): array
+    {
+        $profile = $user?->distributorProfile;
+        $known = in_array($r['status'], ['available', 'no_commission'], true);
+        $gross = $known ? (float) $r['gross'] : null;
+        $rate = $r['status'] === 'available' ? (float) $r['tds_rate'] : null;
+        $tds = $known ? round($gross * ($rate ?? 0), 2) : null;
+        $breakdown = [];
+        foreach ($ctx['publicPeriods'] as $i => $p) {
+            $g = $known ? (float) ($r['period_gross'][$i] ?? 0) : null;
+            $t = $known ? round($g * ($rate ?? 0), 2) : null;
+            $breakdown[] = array_merge($p, ['gross_commission' => $g, 'tds_amount' => $t, 'net_commission' => $known ? round($g - $t, 2) : null]);
+        }
+        return [
+            'ba_id' => $this->stripBaIdSuffix($r['ba_id']), 'distributor_name' => $user?->full_name, 'email' => $user?->email,
+            'week' => $ctx['filters']['week'], 'year' => $ctx['filters']['year'], 'commission_status' => $r['status'],
+            'period_type' => count($ctx['periods']) > 1 ? 'combined' : $ctx['periods'][0]['type'], 'breakdown' => $breakdown,
+            'gross_commission' => $gross, 'tds_section' => $rate !== null ? $r['tds_section'] : null,
+            'tds_rate_percent' => $rate !== null ? round($rate * 100, 2) : null, 'tds_amount' => $tds, 'net_commission' => $known ? round($gross - $tds, 2) : null,
+            'gst_in' => $profile?->gst_in ?: '-', 'pan_verified' => (bool) ($profile?->pan_verified ?? false),
+            'bank_holder_name' => $profile?->bank_holder_name ?? '-', 'bank_ifsc' => $profile?->bank_ifsc ?? '-',
+            'pan_number' => $user?->complete_pan_card ?? '-', 'bank_account_number' => $profile?->complete_bank_account ?? '-',
+            'transaction_count' => $known ? $r['tx_count'] : null,
+        ];
+    }
 
     // ============================================================
     // REPORT #2: Weekly Commission Report (with per-distributor TDS)
@@ -1186,12 +969,12 @@ class FinanceCommissionExportController extends Controller
                     if ($endRaw) {
                         $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
                             ->setTimezone('Asia/Kolkata')
-                            ->subSecond()->endOfSecond();
+                            ->subMicrosecond();
                     } else {
                         $endIst = Carbon::parse(($w['end_date'] ?? '') . ' 00:00:00', 'Asia/Hong_Kong')
                             ->addDay()
                             ->setTimezone('Asia/Kolkata')
-                            ->subSecond()->endOfSecond();
+                            ->subMicrosecond();
                     }
 
                     return [$startIst, $endIst];
@@ -1236,12 +1019,12 @@ class FinanceCommissionExportController extends Controller
                 if ($endRaw) {
                     $endIst = Carbon::parse($endRaw, 'Asia/Hong_Kong')
                         ->setTimezone('Asia/Kolkata')
-                        ->subSecond()->endOfSecond();
+                        ->subMicrosecond();
                 } elseif (!empty($w['end_date'])) {
                     $endIst = Carbon::parse($w['end_date'] . ' 00:00:00', 'Asia/Hong_Kong')
                         ->addDay()
                         ->setTimezone('Asia/Kolkata')
-                        ->subSecond()->endOfSecond();
+                        ->subMicrosecond();
                 } else {
                     continue;
                 }
@@ -1269,9 +1052,10 @@ class FinanceCommissionExportController extends Controller
      * One outstanding page per BA; bounded concurrency across BAs.
      * No local ledger, report cache, or background jobs.
      */
-    private function fetchLivePointTxs(array $baIds, Carbon $start, Carbon $end): array
+    private function fetchLivePointTxs(array $baIds, Carbon $start, Carbon $end, ?int $budgetSeconds = null): array
     {
         $started = microtime(true);
+        $deadline = $budgetSeconds === null ? null : $started + $budgetSeconds;
         $baIds = array_values(array_unique(array_map('strval', $baIds)));
         if (!$baIds) {
             return ['histories' => [], 'failed' => []];
@@ -1315,11 +1099,18 @@ class FinanceCommissionExportController extends Controller
             $client,
             $baseUrl,
             $start,
-            $end
+            $end,
+            $deadline
         ): PromiseInterface {
+            $remaining = $deadline === null ? 30.0 : $deadline - microtime(true);
+            if ($remaining <= 0) {
+                return \GuzzleHttp\Promise\Create::rejectionFor(new \RuntimeException('Ignite batch time budget exceeded.'));
+            }
             $calls++;
             return $client->getAsync($baseUrl . '/members/getPointTxs', [
                 'query' => ['ba_id' => $baId, 'after_id' => $afterId, 'limit' => 500],
+                'timeout' => min(30.0, $remaining),
+                'connect_timeout' => min(5.0, $remaining),
             ])->then(function (ResponseInterface $response) use (
                 &$fetchPage,
                 $baId,
@@ -1347,7 +1138,7 @@ class FinanceCommissionExportController extends Controller
                 $cursor = $afterId;
                 foreach ($batch as $row) {
                     $id = (int) ($row['id'] ?? 0);
-                    if ($id <= $cursor || empty($row['created_at'])) {
+                    if ($id <= $cursor || empty($row['created_at']) || !is_string($row['point_type'] ?? null) || !is_string($row['tx_type'] ?? null) || !is_numeric($row['amount'] ?? null) || !is_finite((float) $row['amount'])) {
                         throw new \RuntimeException('Invalid Ignite transaction ID or date.');
                     }
                     $cursor = $id;
@@ -1387,6 +1178,7 @@ class FinanceCommissionExportController extends Controller
                     && (str_starts_with($reason->getMessage(), 'Ignite pointTxs failed (HTTP ')
                         || in_array($reason->getMessage(), [
                             'Invalid Ignite transaction response.',
+                            'Ignite batch time budget exceeded.',
                             'Invalid Ignite transaction ID or date.',
                             'Ignite pagination incomplete; report not generated.',
                         ], true))
@@ -1471,7 +1263,7 @@ class FinanceCommissionExportController extends Controller
 
     /**
      * Bucket transactions into weeks.
-     * Also tracks gross commission (positive cash_bal, excluding withdrawals) per week.
+     * Also tracks gross commission (positive cash_bal with tx_type=comm, excluding withdrawals) per week.
      */
     private function bucketByWeek(array $transactions, array $weekWindows): array
     {
@@ -1514,12 +1306,12 @@ class FinanceCommissionExportController extends Controller
                 $buckets[$matchedWeek][$point] = ($buckets[$matchedWeek][$point] ?? 0) + $amt;
             }
 
-            // Gross commission = positive cash_bal, excluding withdrawals
+            // Gross commission = positive cash_bal with tx_type=comm, excluding withdrawals
             if ($point === 'cash_bal') {
                 $desc = $tx['description'] ?? '';
                 $isWithdrawal = ($desc === 'wd_partner_payout' || str_starts_with($desc, 'wd_'));
 
-                if (!$isWithdrawal && $amt > 0) {
+                if (!$isWithdrawal && ($tx['tx_type'] ?? null) === 'comm' && $amt > 0) {
                     $usdRate = (float) ($tx['_usd_rate'] ?? 0);
                     $buckets[$matchedWeek]['gross_commission_inr'] += round($amt * $usdRate, 2);
                 }

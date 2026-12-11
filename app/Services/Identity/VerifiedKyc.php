@@ -83,7 +83,14 @@ final class VerifiedKyc
         if ($panNode->getAttribute('num')!==$pan) DigiLockerClient::fail('PAN certificate fields disagree.',422);
         if($cert->getAttribute('type')!=='PANCR'||$cert->getAttribute('status')!=='A'||!preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',$pan)||self::name($person->getAttribute('name'))!==self::name($name)||self::dob($person->getAttribute('dob'))!==self::dob($u->date_of_birth)) DigiLockerClient::fail('PAN document identity mismatch or unsupported entity type.',422);
         $tx=$api->verifyPan($pan,$person->getAttribute('name'),(new DateTimeImmutable(self::dob($u->date_of_birth)))->format('d/m/Y'),$forReview);
-        return ['subject'=>self::fingerprint('subject',strtolower($subject)), 'pan'=>$pan,'last4'=>$last[1],'pan_tx'=>$tx];
+        return [
+            'subject' => self::fingerprint('subject', strtolower($subject)),
+            'pan' => $pan,
+            'last4' => $last[1],
+            'pan_tx' => $tx,
+            // A different ID is necessary, but does not prove cross-session stability.
+            'subject_equals_session' => hash_equals(strtolower($session), strtolower($subject)),
+        ];
     }
     /** Read-only conflict detection for review, not a reservation or proof of uniqueness.
      * Final approval still requires readiness and atomic claim insertion.
@@ -99,6 +106,53 @@ final class VerifiedKyc
         }
     }
 
+    /** Read-only candidate claim checks; not an identity approval. */
+    public static function assertDocumentClaimsAvailableForReview(
+        User $u, array $v, string $panHash
+    ): void {
+        $pan = $v['pan'] ?? null;
+        $subject = $v['subject'] ?? null;
+        if ((int)$u->id <= 0 ||
+            !is_string($pan) || !preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D', $pan) ||
+            !is_string($subject) || !preg_match('/^[a-f0-9]{64}$/D', $subject) ||
+            !is_bool($v['subject_equals_session'] ?? null) ||
+            !hash_equals(self::fingerprint('pan', $pan), $panHash)) {
+            DigiLockerClient::fail('Invalid identity verification evidence.', 422);
+        }
+
+        self::assertClaimAvailableForReview((int)$u->id, 'pan', $panHash);
+        self::assertClaimAvailableForReview((int)$u->id, 'subject', $subject);
+    }
+
+    /** Recheck the locked draft immediately before atomic evidence/claim creation. */
+    public static function assertUnassignedDocumentIdentity(
+        User $u, DistributorProfile $p, array $v
+    ): void {
+        if (DB::connection()->transactionLevel() < 1) {
+            DigiLockerClient::fail('Identity assignment requires a database transaction.', 503);
+        }
+
+        if (($v['subject_equals_session'] ?? null) !== false) {
+            DigiLockerClient::fail('Stable identity reference requires provider confirmation.', 503);
+        }
+
+        if ((int)$p->user_id !== (int)$u->id ||
+            $u->is_registered || !$u->is_active || $u->account_type !== 'distributor' ||
+            !empty($u->complete_aadhar_card) || !empty($u->complete_pan_card) ||
+            !empty($p->encrypted_aadhaar) || !empty($p->encrypted_pan) ||
+            !empty($p->aadhaar_hash) || !empty($p->pan_hash) ||
+            $p->aadhaar_verified || $p->pan_verified ||
+            DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id', $u->id)->exists()) {
+            DigiLockerClient::fail('Existing identity requires ownership review.', 409);
+        }
+
+        if (!is_string($v['pan'] ?? null)) {
+            DigiLockerClient::fail('Invalid PAN verification evidence.', 422);
+        }
+
+        self::assertDocumentClaimsAvailableForReview($u, $v, self::fingerprint('pan', $v['pan']));
+    }
+
     /** Must run in a transaction. Unique indexes arbitrate concurrent claims; no upsert or transfer. */
     public static function claim(int $id,string $kind,string $hash): void {
         $table=DB::table('idk_kyc_claims');
@@ -110,6 +164,16 @@ final class VerifiedKyc
     public static function checkClaim(int $id,string $kind,string $hash): bool {
         return DB::table('idk_kyc_claims')->useWritePdo()->where(['user_id'=>$id,'kind'=>$kind,'fingerprint'=>$hash])->exists();
     }
+    /** Receipt status only. This is not verified identity evidence or approval. */
+    public static function hasSubmittedManualApplication(User $u): bool {
+        if (!\Illuminate\Support\Facades\Schema::hasTable('registration_pending_applications')) {
+            return false;
+        }
+        return DB::table('registration_pending_applications')->useWritePdo()
+            ->where('user_id', $u->id)
+            ->whereNotNull('submitted_at')->exists();
+    }
+
     public static function assertDocuments(User $u,DistributorProfile $p,bool $checkPersonal=true): object {
         $e=DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->first();
         $pan=self::readStored($p->getRawOriginal('encrypted_pan'));
