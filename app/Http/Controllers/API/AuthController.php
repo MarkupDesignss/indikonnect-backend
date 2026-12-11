@@ -7661,7 +7661,583 @@ class AuthController extends Controller
 }
       
 
-      private function distributorStep7SubmitWithRegistrationTrace(Request $request)
+    //   private function distributorStep7SubmitWithRegistrationTrace(Request $request)
+    //   {
+    //     $startedAt = microtime(true);
+    //     $user = null;
+    //     $submitLock = null;
+    //     $kycLocks = [];
+    //     $lockAcquired = false;
+    //     $requestId = $request->attributes->get('registration_request_id')
+    //         ?? (string) \Illuminate\Support\Str::uuid();
+    //     $request->attributes->set('registration_request_id', $requestId);
+
+    //     $registrationLog = static function (
+    //         string $level, string $event, array $context = []
+    //     ) use ($requestId, $startedAt, &$user): void {
+    //         try {
+    //             Log::channel('registration')->log($level, $event, array_merge([
+    //                 'request_id' => $requestId,
+    //                 'step' => 'STEP_7_SUBMIT',
+    //                 'user_id' => $user?->id,
+    //                 'ba_id' => $user?->distributor_id,
+    //                 'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+    //             ], $context));
+    //         } catch (\Throwable $e) {
+    //             // Logging must not interrupt registration.
+    //             self::runLogSafely(fn () => error_log('Registration logging failed: ' . get_class($e)));
+    //         }
+    //     };
+
+    //     $request->attributes->set('registration_step7_active', true);
+    //     $registrationLog('info', '[STEP7][STARTED]');
+
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'phone' => 'required|min:10',
+    //             'accept_terms' => 'required|in:0,1',
+    //             'accept_agreement' => 'required|in:0,1',
+    //             'accept_code_of_conduct' => 'required|in:0,1',
+    //             'accept_terms_text' => 'nullable|string',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'invalid_request',
+    //                 'validation_fields' => array_keys($validator->errors()->toArray()),
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Match acceptance text with settings (case-insensitive, spelling exact)
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         // $termsText = DB::table('settings')->where('key', 'terms_conditions')->value('value');
+
+    //         // if (empty($termsText)) {
+    //         //     return response()->json([
+    //         //         'status'  => false,
+    //         //         'message' => 'Terms and conditions are not configured.',
+    //         //     ], 422);
+    //         // }
+
+    //         // $submittedTerms = (string) $request->input('accept_terms_text', $request->input('terms_text', ''));
+
+    //         // if (!$this->matchesSettingText($submittedTerms, $termsText)) {
+    //         //     return response()->json([
+    //         //         'status'  => false,
+    //         //         'message' => 'Terms and conditions text does not match. Please read and accept the exact terms.',
+    //         //         'errors'  => [
+    //         //             'accept_terms_text' => ['The accepted terms text does not match the official terms.'],
+    //         //         ],
+    //         //     ], 422);
+    //         // }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Check All Acceptances
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (
+    //             $request->accept_terms != 1 ||
+    //             $request->accept_agreement != 1 ||
+    //             $request->accept_code_of_conduct != 1
+    //         ) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'acceptances_required',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please accept all terms and conditions.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Find User By Phone OR Email
+    //         |--------------------------------------------------------------------------
+    //         | Request will contain only `phone`.
+    //         | Example:
+    //         | phone = 9876543210
+    //         | OR
+    //         | phone = user@example.com
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         // Keep the existing phone field (including its legacy email-as-identifier support).
+    //         $identifier = (string) $request->phone;
+    //         $user = $this->registrationUserBy(filter_var($identifier, FILTER_VALIDATE_EMAIL) ? 'email' : 'phone', $identifier);
+
+    //         if (!$user) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'user_not_found',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'User not found.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Check Step 6 Completion
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $submitLock = Cache::lock('distributor-registration-submit:' . $user->id, 300);
+    //         $lockAcquired = $submitLock->get();
+    //         if (!$lockAcquired) {
+    //             return response()->json(['status' => false, 'message' => 'Registration is already being processed. Please retry.'], 409);
+    //         }
+    //         $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
+    //         $user->refresh();
+    //         $this->protectExistingRegistrationOwner($user);
+    //         if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
+    //         if ($user->account_type !== 'distributor') {
+    //             return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+    //         }
+    //         $wasRegistered = (int) $user->is_registered === 1;
+    //         if ($wasRegistered) {
+    //             // Do not reset an already completed or active member to pending.
+    //             return response()->json(['status' => false, 'message' => 'Registration is already completed. Please contact support if needed.'], 422);
+    //         }
+    //         $registrationLog('info', '[STEP7][USER_FOUND]', [
+    //             'registration_step' => $user->registration_step,
+    //             'is_registered' => $wasRegistered,
+    //         ]);
+
+    //         // The owner-bound request and account checks above must run first.
+    //         if ((int) $user->registration_step === 2 &&
+    //             config('registration_kyc.mode', 'digilocker') === 'manual_review' &&
+    //             \App\Services\Identity\VerifiedKyc::hasSubmittedManualApplication($user)) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'manual_ownership_review_pending',
+    //                 'http_status' => 409,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'code' => 'MANUAL_OWNERSHIP_REVIEW_PENDING',
+    //                 'registration_step' => (int) $user->registration_step,
+    //                 'pending_application_submitted' => true,
+    //                 'can_submit_registration' => false,
+    //                 'message' => 'Application received. Identity and bank ownership verification must be completed before distributor registration.',
+    //             ], 409)->header('Cache-Control', 'no-store, private');
+    //         }
+
+    //         if (($user->registration_step ?? 0) < 6) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'step_6_incomplete',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete step 6 (Location) first.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Check Distributor Profile
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $distributorProfile = DistributorProfile::where(
+    //             'user_id',
+    //             $user->id
+    //         )->first();
+
+    //         if (!$distributorProfile) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'profile_missing',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Please complete all previous steps.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify Phone & Email
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (!$user->phone_verified || !$user->email_verified_at) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'phone_email_not_verified',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Phone and email verification required.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify Aadhaar
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify PAN
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (empty($distributorProfile->encrypted_pan)) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'pan_missing',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'PAN details required.'
+    //             ], 422);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Verify Bank Details
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         if (empty($distributorProfile->encrypted_bank_account)) {
+    //             $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
+    //                 'reason' => 'bank_missing',
+    //                 'http_status' => 422,
+    //             ]);
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Bank details required.'
+    //             ], 422);
+    //         }
+
+    //         if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
+    //             $this->placementProblem('phone', 'Please verify both phone and email before final submission.', 422);
+    //         }
+    //         $emailOwner = $this->registrationUserBy('email', (string) $user->email);
+    //         $phoneOwner = $this->registrationUserBy('phone', (string) $user->phone);
+    //         if (!$emailOwner || !$phoneOwner || $emailOwner->id !== $user->id || $phoneOwner->id !== $user->id) {
+    //             $this->placementProblem('phone', 'Registration contacts no longer match the same user.', 409);
+    //         }
+    //         if (!$this->getRoleIdByAccountType('distributor')) {
+    //             $this->registrationAudit('[REGISTRATION][ROLE_CONFIGURATION_MISSING]', [], 'error');
+    //             $this->placementProblem('role', 'Distributor role configuration is missing. Contact support.', 503);
+    //         }
+    //         // Only server-issued, unique and bank-verified evidence can reach Ignite.
+    //         app(\App\Services\Identity\DigiLockerClient::class)->ready();
+    //         \App\Services\Identity\VerifiedKyc::assertComplete($user,$distributorProfile);
+    //         $pan = $this->registrationKycValueOrFail('pan',$distributorProfile->encrypted_pan);
+    //         $this->acquireRegistrationKycLock('pan:'.$pan,$kycLocks);
+    //         $this->assertUniqueRegistrationKyc('pan',$pan,(int)$user->id);
+    //         $verifiedExistingFields = null;
+    //         if (empty($user->distributor_id)) {
+    //             // A known migrated-member approval must not be converted into a new BA.
+    //             $legacyApprovals = config('services.ignite.verified_existing_ba_identities', []);
+    //             if (is_array($legacyApprovals) && !empty($legacyApprovals[$user->id]['ba_id'])) {
+    //                 $this->rejectUnexpectedRegistrationBa($user, (string) $legacyApprovals[$user->id]['ba_id'], 'Existing BA approval found but local BA mapping is absent; complete verified Step 2 first');
+    //             }
+    //             $this->registerNewIgniteMember($user, $registrationLog);
+    //         } else {
+    //             // Mandatory explicit guard. Never skip registration merely because distributor_id is populated.
+    //             $this->protectExistingRegistrationOwner($user);
+    //             $state = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
+    //             if ($state && in_array($state->attempt_status, ['pending', 'legacy_review'], true)) {
+    //                 $this->rejectUnexpectedRegistrationBa($user, (string) $user->distributor_id, 'An unresolved previous Ignite registration attempt requires reconciliation');
+    //             }
+    //             // Legitimate existing BA / issued BA retry: read HQ, never create another BA.
+    //             $existingMember = $this->verifiedExistingRegistrationBa($user, (string) $user->distributor_id, '', $registrationLog);
+    //             if ($state && $state->issued_ba_id && $state->attempt_ref !== ($existingMember['partner_member_ref'] ?? null)) {
+    //                 $this->rejectUnexpectedRegistrationBa($user, (string) $user->distributor_id, 'Ignite registration reference mismatch');
+    //             }
+    //             // A known outside-partner sponsor may have been verified in Step 2. Do not invent a BA ID.
+    //             $knownSponsor = null;
+    //             // A legacy local sponsor is not evidence of HQ placement. Hidden BA stays null.
+
+    //             $verifiedExistingFields = $this->existingRegistrationFields($existingMember, $knownSponsor);
+    //             $verifiedExistingFields['distributor_id'] = $user->distributor_id;
+    //             $decision = [
+    //                 'user_id' => $user->id,
+    //                 'ba_id' => $user->distributor_id,
+    //                 'member_id' => $existingMember['member_id'],
+    //                 'registration_mode' => $state && $state->attempt_status === 'issued' ? 'issued_ba_retry' : 'verified_existing_ba',
+    //                 'ignite_register_called' => false,
+    //                 'reason' => 'Trusted BA ownership and Ignite member details verified',
+    //             ];
+    //             $registrationLog('info', '[STEP7][VERIFIED_EXISTING_BA_NO_REGISTER]', $decision);
+    //             $this->registrationAudit('[STEP7][VERIFIED_EXISTING_BA_NO_REGISTER]', $decision);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Finalize Registration
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         try {
+    //             DB::transaction(function () use ($user, $request, $distributorProfile, $registrationLog, $verifiedExistingFields) {
+    //                 $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+    //                 if ($locked->is_registered || $locked->account_type !== 'distributor' || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
+    //                     $locked->distributor_id !== $user->distributor_id || !$locked->phone_verified || !$locked->email_verified_at) {
+    //                     $this->placementProblem('phone', 'Registration changed before finalization. Please contact support or retry.', 409);
+    //                 }
+    //                 if (empty($locked->distributor_id)) {
+    //                     $this->placementProblem('ba_id', 'No verified BA ID available. Registration cannot be completed.', 409);
+    //                 }
+    //                 $this->protectExistingRegistrationOwner($locked);
+    //                 $this->assertRegistrationDraftContacts($locked);
+    //                 $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
+    //                 if ($verifiedExistingFields !== null) {
+    //                     $locked->update($verifiedExistingFields);
+    //                 }
+    //                 $user->refresh();
+    //                 \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+    //                 $user->update([
+    //                     'is_registered' => 1,
+    //                     'distributor_status' => 'pending',
+    //                     'registration_step' => max(
+    //                         $user->registration_step ?? 0,
+    //                         7
+    //                     ),
+    //                     'registration_completed_at' => now(),
+
+    //                     // Clear OTPs
+    //                     'otp' => null,
+    //                     'otp_expires_at' => null,
+    //                     'email_otp' => null,
+    //                     'email_otp_expires_at' => null,
+
+    //                     // Acceptances
+    //                     'accept_terms' => $request->accept_terms,
+    //                     'accept_agreement' => $request->accept_agreement,
+    //                     'accept_code_of_conduct' => $request->accept_code_of_conduct,
+    //                 ]);
+
+    //                 /*
+    //                 |--------------------------------------------------------------------------
+    //                 | Update Distributor Profile
+    //                 |--------------------------------------------------------------------------
+    //                 */
+    //                 $distributorProfile->update([
+    //                     'registration_completed' => 1,
+    //                     'submitted_at' => now(),
+    //                     'terms_accepted_at' => now(),
+    //                     'kyc_status' => 'pending',
+    //                     'application_status' => 'submitted',
+    //                 ]);
+
+    //                 /*
+    //                 |--------------------------------------------------------------------------
+    //                 | Assign Distributor Role
+    //                 |--------------------------------------------------------------------------
+    //                 */
+    //                 $roleAssigned = $this->assignRoleToUser($user);
+    //                 $registrationLog($roleAssigned ? 'info' : 'warning', '[STEP7][ROLE_ASSIGNMENT]', [
+    //                     'role_assigned' => (bool) $roleAssigned,
+    //                 ]);
+    //                 if (!$roleAssigned) {
+    //                     throw new \RuntimeException('Distributor role assignment failed.');
+    //                 }
+    //             });
+    //         } catch (\Illuminate\Validation\ValidationException $e) {
+    //             // Preserve the 409 conflict rather than masking it as a generic 503.
+    //             $registrationLog('warning', '[STEP7][LOCAL_FINALIZATION_BLOCKED]', [
+    //                 'http_status' => $e->status, 'validation_fields' => array_keys($e->errors()),
+    //             ]);
+    //             return $this->placementErrorResponse($e);
+    //         } catch (\Throwable $e) {
+    //             $registrationLog('error', '[STEP7][LOCAL_FINALIZATION_FAILED]', ['exception_type' => get_class($e)]);
+    //             $this->registrationAudit('[REGISTRATION][LOCAL_FINALIZATION_FAILED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id, 'exception_type' => get_class($e)], 'error');
+    //             return response()->json(['status' => false, 'message' => 'Registration could not be finalized. Please contact support or retry.'], 503);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Send Notification To Admin
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         // Non-critical side effects must not turn a committed registration into HTTP 500.
+    //         try {
+    //             $admin = DB::table('admins')->first();
+
+    //             if ($admin) {
+    //                 DB::table('admin_notifications')->insert([
+    //                     'admin_id' => $admin->id ?? 1,
+    //                     'type' => 'new_distributor_registration',
+    //                     'title' => 'New Distributor Registration',
+    //                     'message' => "{$user->full_name} has completed distributor registration.",
+    //                     'reference_type' => 'user',
+    //                     'reference_id' => $user->id,
+    //                     'priority' => 'high',
+
+    //                     'extra_data' => json_encode([
+    //                         'distributor_id' => $user->id,
+    //                         'name' => $user->full_name,
+    //                         'phone' => $user->phone,
+    //                         'email' => $user->email,
+    //                         'distributor_profile_id' => $distributorProfile->id,
+    //                     ]),
+
+    //                     'created_at' => now(),
+    //                     'updated_at' => now(),
+    //                 ]);
+    //             }
+
+    //             /*
+    //             |--------------------------------------------------------------------------
+    //             | User Notification Settings
+    //             |--------------------------------------------------------------------------
+    //             */
+    //             UserNotificationSetting::updateOrCreate(
+    //                 [
+    //                     'user_id' => $user->id
+    //                 ],
+    //                 [
+    //                     'email_notifications' => true,
+    //                     'order_updates' => true,
+    //                     'payment_alerts' => true,
+    //                     'promotional_emails' => true,
+    //                     'security_alerts' => true,
+    //                 ]
+    //             );
+    //         } catch (\Throwable $e) {
+    //             $registrationLog('error', '[STEP7][ADMIN_NOTIFICATION_OR_SETTINGS_FAILED]', [
+    //                 'exception_type' => get_class($e),
+    //             ]);
+    //         }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Send User Notification
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         try {
+    //             $this->notificationService->sendUserNotification(
+    //                 $user,
+    //                 'distributor_registration_completed',
+    //                 [
+    //                     'title' => 'Registration Submitted Successfully',
+
+    //                     'message' =>
+    //                     'Your distributor registration has been submitted successfully. ' .
+    //                         'We will notify you once the KYC review is complete.',
+
+    //                     'customer_name' =>
+    //                     $user->full_name ??
+    //                         $user->name ??
+    //                         'Distributor',
+
+    //                     'phone' => $user->phone,
+    //                     'email' => $user->email,
+
+    //                     'submitted_at' =>
+    //                     now()->format('d M Y, h:i A'),
+
+    //                     'url' =>
+    //                     rtrim(
+    //                         config(
+    //                             'app.frontend_url',
+    //                             config('app.url')
+    //                         ),
+    //                         '/'
+    //                     ) . '/dashboard',
+    //                 ],
+    //                 ['database', 'mail']
+    //             );
+    //         } catch (\Throwable $e) {
+
+    //             $registrationLog('error', '[STEP7][NOTIFICATION_FAILED]', [
+    //                 'exception_type' => get_class($e),
+    //             ]);
+    //         }
+
+    //         /* =============================================
+    //     | SEND REGISTRATION SUBMITTED SMS (AIRTEL)
+    //     ============================================= */
+    //         $phone = $user->phone;
+
+    //         // if ($phone) {
+    //         //     $message = "Hi {$user->full_name}! Your distributor registration has been "
+    //         //         . "submitted successfully. We will notify you once KYC review is complete.";
+
+    //         //     try {
+    //         //         $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
+    //         //     } catch (\Throwable $e) {
+    //         //         Log::error('Distributor registration SMS failed', [
+    //         //             'user_id' => $user->id,
+    //         //             'error'   => $e->getMessage(),
+    //         //         ]);
+    //         //     }
+    //         // }
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Clear Registration Token
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         self::runLogSafely(fn () => Cache::forget('registration_token_' . $request->phone));
+
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | Success Response
+    //         |--------------------------------------------------------------------------
+    //         */
+    //         $this->registrationAudit('[REGISTRATION][LOCAL_COMPLETED]', [
+    //             'user_id' => $user->id, 'ba_id' => $user->distributor_id,
+    //             'registration_step' => 7, 'is_registered' => true,
+    //             'distributor_status' => $user->distributor_status, 'role_assigned' => true,
+    //             'source' => 'IndieKonnect local database; not an Ignite response',
+    //         ]);
+    //         $registrationLog('info', $wasRegistered
+    //             ? '[REGISTRATION][RESUBMITTED]'
+    //             : '[REGISTRATION][COMPLETED]', [
+    //             'account_type' => $user->account_type,
+    //             'sponsor_id' => $user->sponsor_id,
+    //             'registration_step' => $user->registration_step,
+    //             'is_registered' => (bool) $user->is_registered,
+    //             'distributor_status' => $user->distributor_status,
+    //             'registration_completed_at' => (string) $user->registration_completed_at,
+    //             'http_status' => 200,
+    //         ]);
+
+    //         return response()->json([
+    //             'status' => true,
+    //             'message' =>
+    //             'Distributor registration submitted successfully. ' .
+    //                 'Please wait for admin approval.',
+
+    //             'user' => $user,
+
+    //             'distributor_profile' => $distributorProfile,
+
+    //             'registration_status' => 'pending_approval',
+    //         ]);
+    //     } catch (\Illuminate\Validation\ValidationException $e) {
+    //         return $this->placementErrorResponse($e);
+    //     } catch (\Exception $e) {
+
+    //         $registrationLog('error', '[STEP7][EXCEPTION]', [
+    //             'exception_type' => get_class($e),
+    //             'http_status' => 500,
+    //         ]);
+
+    //         return response()->json([
+    //             'status' => false,
+    //             'message' => 'Request could not be completed. Please try again or contact support.'
+    //         ], 500);
+    //     } finally {
+    //         $this->releaseRegistrationKycLocks($kycLocks);
+    //         if ($lockAcquired && $submitLock) {
+    //             self::runLogSafely(fn () => $submitLock->release());
+    //         }
+    //     }
+    // }
+
+     private function distributorStep7SubmitWithRegistrationTrace(Request $request)
       {
         $startedAt = microtime(true);
         $user = null;
@@ -7801,6 +8377,9 @@ class AuthController extends Controller
             if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
             if ($user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
+            }
+            if (!$user->is_active || in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+                return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
             }
             $wasRegistered = (int) $user->is_registered === 1;
             if ($wasRegistered) {
@@ -7985,6 +8564,9 @@ class AuthController extends Controller
                         $locked->distributor_id !== $user->distributor_id || !$locked->phone_verified || !$locked->email_verified_at) {
                         $this->placementProblem('phone', 'Registration changed before finalization. Please contact support or retry.', 409);
                     }
+                    if (!$locked->is_active || in_array($locked->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+                        $this->placementProblem('account', 'Account access unavailable. Please contact support.', 403);
+                    }
                     if (empty($locked->distributor_id)) {
                         $this->placementProblem('ba_id', 'No verified BA ID available. Registration cannot be completed.', 409);
                     }
@@ -7995,10 +8577,13 @@ class AuthController extends Controller
                         $locked->update($verifiedExistingFields);
                     }
                     $user->refresh();
-                    \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+                    $distributorProfile->refresh();
+                    \App\Services\Identity\VerifiedKyc::assertComplete($user, \App\Services\Identity\VerifiedKyc::profile($user));
                     $user->update([
                         'is_registered' => 1,
-                        'distributor_status' => 'pending',
+                        'is_active' => 1,
+                        'distributor_status' => 'active',
+                        'activation_date' => $user->activation_date ?? now(),
                         'registration_step' => max(
                             $user->registration_step ?? 0,
                             7
@@ -8026,8 +8611,9 @@ class AuthController extends Controller
                         'registration_completed' => 1,
                         'submitted_at' => now(),
                         'terms_accepted_at' => now(),
-                        'kyc_status' => 'pending',
-                        'application_status' => 'submitted',
+                        'kyc_status' => 'verified',
+                        'application_status' => 'approved',
+                        'reviewed_at' => now(),
                     ]);
 
                     /*
@@ -8120,11 +8706,11 @@ class AuthController extends Controller
                     $user,
                     'distributor_registration_completed',
                     [
-                        'title' => 'Registration Submitted Successfully',
+                        'title' => 'Registration Completed Successfully',
 
                         'message' =>
-                        'Your distributor registration has been submitted successfully. ' .
-                            'We will notify you once the KYC review is complete.',
+                        'Your distributor registration and KYC verification have been completed successfully. ' .
+                            'Your account is now active. You can sign in.',
 
                         'customer_name' =>
                         $user->full_name ??
@@ -8207,14 +8793,13 @@ class AuthController extends Controller
             return response()->json([
                 'status' => true,
                 'message' =>
-                'Distributor registration submitted successfully. ' .
-                    'Please wait for admin approval.',
+                'Distributor registration completed successfully. Your account is now active. You can login.',
 
                 'user' => $user,
 
                 'distributor_profile' => $distributorProfile,
 
-                'registration_status' => 'pending_approval',
+                'registration_status' => 'active',
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
