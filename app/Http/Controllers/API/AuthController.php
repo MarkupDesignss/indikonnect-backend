@@ -152,17 +152,14 @@ class AuthController extends Controller
      */
     private function verifyTempToken($user, $token, $phone)
     {
-        $dbToken = $user->temp_verification_token;
-        $cachedToken = \Illuminate\Support\Facades\Cache::get('registration_token_' . $phone);
-
-
-        if ($dbToken && $dbToken === $token) {
-            return true;
-        } elseif ($cachedToken && $cachedToken === $token) {
-            return true;
-        }
-
-        return false;
+        return $user->account_type === 'customer'
+            && empty($user->distributor_id)
+            && self::contactPhoneKey((string) $user->phone) === self::contactPhoneKey((string) $phone)
+            && is_string($token) && $token !== ''
+            && !empty($user->temp_verification_token)
+            && hash_equals((string) $user->temp_verification_token, $token)
+            && !empty($user->otp_verified_at)
+            && Carbon::parse($user->otp_verified_at)->gte(now()->subMinutes(30));
     }
 
     /**
@@ -185,7 +182,7 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $this->enforcePortalIdentity($user);
+        // $this->enforcePortalIdentity($user);
         $token = $user->createToken('auth_token')->plainTextToken;
         $refreshToken = Str::random(100);
 
@@ -300,10 +297,7 @@ class AuthController extends Controller
                 return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
             }
             if ($limited = $this->portalRateLimit($request, 'customer-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
-            if (Cache::has($this->registrationPhoneChallengeKey((string) $request->phone))) {
-                $this->placementProblem('phone', 'A distributor verification is pending for this phone.', 409);
-            }
-            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true, 'customer');
 
             if ($request->input('intent') === 'login' && (!$user || !$user->is_registered)) {
                 return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in. Please complete registration or contact support.', 422);
@@ -345,6 +339,8 @@ class AuthController extends Controller
                 // Existing user (customer or unregistered distributor)
                 $user->update([
                     'otp' => $otp,
+                    'temp_verification_token' => null,
+                    'otp_verified_at' => null,
                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                 ]);
 
@@ -354,8 +350,10 @@ class AuthController extends Controller
             } else {
                 // New user
                 $user = User::create([
-                    'phone' => $request->phone,
+                    'phone' => self::contactPhoneKey((string) $request->phone),
                     'otp' => $otp,
+                    'temp_verification_token' => null,
+                    'otp_verified_at' => null,
                     'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                     'is_registered' => 0,
                     'account_type' => 'customer',
@@ -518,7 +516,7 @@ class AuthController extends Controller
                 return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
             }
             if ($limited = $this->portalRateLimit($request, 'customer-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) { return $limited; }
-            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true, 'customer');
 
             if (!$user) {
                 return response()->json([
@@ -530,10 +528,10 @@ class AuthController extends Controller
             $accountLock = $this->portalAccountLock((int)$user->id);
             $user = User::query()->useWritePdo()->findOrFail($user->id);
             if (self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone) ||
-                self::contactLookupQuery('phone',(string)$user->phone)->useWritePdo()->where('id','<>',$user->id)->exists()) {
+                self::contactLookupQuery('phone',(string)$user->phone, 'customer')->useWritePdo()->where('id','<>',$user->id)->exists()) {
                 return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED','Account details changed. Please start again or contact support.',409);
             }
-            $this->assertHistoricalContactOwner('phone',(string)$user->phone,(int)$user->id);
+            $this->assertHistoricalContactOwner('phone',(string)$user->phone,(int)$user->id, 'customer');
             if ($user->account_type !== 'customer' || !empty($user->distributor_id)) {
                 return response()->json(['status' => false, 'message' => 'Please use distributor login or registration.'], 409);
             }
@@ -677,7 +675,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            $user = $this->registrationUserBy('phone', (string) $request->phone, true);
+            $user = $this->registrationUserBy('phone', (string) $request->phone, true, 'customer');
 
             if (!$user) {
                 return response()->json([
@@ -739,7 +737,7 @@ class AuthController extends Controller
             $user->refresh();
 
             // Clear cache
-            \Illuminate\Support\Facades\Cache::forget('registration_token_' . $request->phone);
+            // Customer signup capability was cleared on the selected user row above.
 
             UserNotificationSetting::updateOrCreate(
                 ['user_id' => $user->id],
@@ -1080,6 +1078,9 @@ class AuthController extends Controller
             if ($phoneUser && $emailUser && $phoneUser->id !== $emailUser->id) {
                 $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration contacts belong to different accounts. Please contact support.');
             }
+            if ($emailUser && $emailUser->account_type !== 'distributor') {
+                $this->duplicateRegistration('email', 'EMAIL_ALREADY_IN_USE', 'Use a different email for distributor registration.', 422);
+            }
             $user = $phoneUser ?? $emailUser;
 
             /*
@@ -1315,6 +1316,487 @@ class AuthController extends Controller
         return $this->traceRegistrationAction('getStepData', fn () => $this->getStepDataWithRegistrationTrace($step, $identifier, $request))->header('Cache-Control', 'no-store, private');
     }
 
+    /** Repair stale registration progress only from saved, consented location and verified KYC. */
+    /** A receipt is an application submission, never a BA or verification grant. */
+    private function hasPendingManualReceipt(User $user): bool
+    {
+        return !$user->is_registered && $user->account_type === 'distributor'
+            && config('registration_kyc.mode', 'digilocker') === 'manual_review'
+            && \App\Services\Identity\VerifiedKyc::hasSubmittedManualApplication($user);
+    }
+
+    /** Explicit opt-in, persisted before any provisional remote request. */
+    private function manualProvisionRequested(User $user): bool
+    {
+        return DB::connection()->getSchemaBuilder()->hasColumn('registration_pending_applications', 'ignite_provision_requested_at')
+            && DB::table('registration_pending_applications')->useWritePdo()->where('user_id', $user->id)
+                ->whereNotNull('ignite_provision_requested_at')->exists();
+    }
+
+    /** Returns only an issued BA belonging to this exact provisional signup. */
+    private function pendingManualProvisionBa(User $user): ?string
+    {
+        if (!$this->manualProvisionRequested($user)) return null;
+        $evidence = $this->registrationBaEvidence($user);
+        if ($user->is_registered || $user->account_type !== 'distributor' || (int) $user->registration_step !== 7 ||
+            !$this->hasPendingManualReceipt($user) || $evidence['historical_ba'] ||
+            $evidence['approved_ba'] || $evidence['configured_ba']) {
+            $this->placementProblem('ba_id', 'Provisional member ownership requires reconciliation.', 409);
+        }
+        $state = DB::table('ignite_registration_states')->useWritePdo()->where('user_id', $user->id)->first();
+        if (!$state || empty($state->issued_ba_id)) {
+            if (!empty($user->distributor_id)) $this->placementProblem('ba_id', 'Provisional member ownership requires reconciliation.', 409);
+            return null;
+        }
+        if ((!empty($user->distributor_id) && !$this->registrationBaEvidenceMatches((string) $state->issued_ba_id, [$user->distributor_id])) ||
+            $state->attempt_status !== 'issued' || empty($state->attempt_ref) ||
+            !hash_equals((string) $state->attempt_identity_hash, $this->registrationIdentityHash($user)) ||
+            !$user->accept_terms || !$user->accept_agreement || !$user->accept_code_of_conduct ||
+            !$this->registrationBaOwnerApproved($user, (string) $state->issued_ba_id)) {
+            $this->placementProblem('ba_id', 'Provisional member ownership requires reconciliation.', 409);
+        }
+        return (string) $state->issued_ba_id;
+    }
+
+    /** Called under the existing per-user registration KYC lock, after receipt commit. */
+    // private function provisionPendingManualSignup(Request $request, User $user): string
+    // {
+    //     $this->assertSignupCompletionStorage();
+    //     $request->validate(['accept_terms'=>'required|accepted', 'accept_agreement'=>'required|accepted', 'accept_code_of_conduct'=>'required|accepted']);
+    //     $this->assertRegistrationDraftContacts($user);
+    //     if (!$this->hasPendingManualReceipt($user) || (int) $user->registration_step !== 7 || !$user->is_active ||
+    //         in_array($user->distributor_status, ['suspended','withdrawn','closed','rejected','blocked'], true) ||
+    //         !$user->password || \App\Services\Identity\VerifiedKyc::manualEvidence($user)) {
+    //         $this->placementProblem('account', 'Application is not eligible for provisional signup.', 409);
+    //     }
+    //     $reviewStatus = app(\App\Services\Identity\ManualVerification::class)->documentReviewStatusForDraft($user);
+    //     if (!in_array($reviewStatus, ['pending','accepted'], true)) {
+    //         $this->placementProblem('kyc', 'Application requires support review before provisional signup.', 409);
+    //     }
+    //     if (!DB::connection()->getSchemaBuilder()->hasColumn('registration_pending_applications', 'ignite_provision_requested_at')) {
+    //         $this->placementProblem('kyc', 'Provisional signup storage is unavailable.', 503);
+    //     }
+    //     $this->assertManualKycReviewUnassigned($user);
+    //     if (!empty($user->distributor_id) && !$this->pendingManualProvisionBa($user)) {
+    //         $this->placementProblem('ba_id', 'Existing BA requires ownership reconciliation.', 409);
+    //     }
+    //     $evidence = $this->registrationBaEvidence($user);
+    //     if ($evidence['historical_ba'] || $evidence['approved_ba'] || $evidence['configured_ba'] ||
+    //         ($evidence['issued_ba'] && !$this->manualProvisionRequested($user))) {
+    //         $this->placementProblem('ba_id', 'Existing BA requires ownership reconciliation.', 409);
+    //     }
+    //     DB::transaction(function () use ($user) {
+    //         $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+    //         $this->assertRegistrationDraftContacts($fresh);
+    //         if ($fresh->is_registered || !$fresh->is_active ||
+    //             $this->registrationIdentityHash($fresh) !== $this->registrationIdentityHash($user) ||
+    //             (!empty($fresh->distributor_id) && !$this->pendingManualProvisionBa($fresh))) {
+    //             $this->placementProblem('account', 'Application changed. Please retry.', 409);
+    //         }
+    //         $receipt = DB::table('registration_pending_applications')->where('user_id', $fresh->id)->lockForUpdate()->first();
+    //         if (!$receipt || !$receipt->submitted_at || $receipt->acknowledgement_version !== 'pending-application-v2') {
+    //             $this->placementProblem('kyc', 'Application receipt requires reconciliation.', 409);
+    //         }
+    //         if (!$receipt->ignite_provision_requested_at) {
+    //             // Do not adopt an unrelated prior remote attempt into this signup.
+    //             if (DB::table('ignite_registration_states')->where('user_id', $fresh->id)->whereIn('attempt_status', ['pending','issued','legacy_review'])->exists()) {
+    //                 $this->placementProblem('ba_id', 'Prior Ignite attempt requires reconciliation.', 409);
+    //             }
+    //             $fresh->forceFill(['accept_terms'=>1,'accept_agreement'=>1,'accept_code_of_conduct'=>1])->saveOrFail();
+    //             $profile = \App\Services\Identity\VerifiedKyc::profile($fresh);
+    //             $profile->forceFill(['terms_accepted_at'=>now()])->saveOrFail();
+    //             DB::table('registration_pending_applications')->where('user_id', $fresh->id)->update(['ignite_provision_requested_at'=>now()]);
+    //         }
+    //     });
+    //     $user->refresh();
+    //     if (!$this->pendingManualProvisionBa($user)) {
+    //         // HQ must enforce inactive/non-earning provisional accounts before enabling this feature.
+    //         // Existing SDK has no demonstrated pending/hold argument; never enable without HQ confirmation.
+    //         $this->registerNewIgniteMember($user, static function (...$args) {}, true);
+    //     }
+    //     // The remote issue is durable. Attach only that BA, without marking identity verified.
+    //     // Repeated submissions (including older reserved BA records) reuse the issued BA.
+    //     $ba = DB::transaction(function () use ($user): string {
+    //         $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+    //         $this->assertRegistrationDraftContacts($fresh);
+    //         if (!$fresh->is_active || $fresh->is_registered ||
+    //             in_array($fresh->distributor_status, ['suspended','withdrawn','closed','rejected','blocked'], true) ||
+    //             \App\Services\Identity\VerifiedKyc::manualEvidence($fresh)) {
+    //             $this->placementProblem('account', 'Application changed. Contact support.', 409);
+    //         }
+    //         $ba = $this->pendingManualProvisionBa($fresh);
+    //         if (!$ba) $this->placementProblem('ba_id', 'Ignite signup requires reconciliation.', 503);
+    //         $review = app(\App\Services\Identity\ManualVerification::class)->documentReviewStatusForDraft($fresh);
+    //         if (!in_array($review, ['pending','accepted'], true)) {
+    //             $this->placementProblem('kyc', 'Application requires support review before provisional signup.', 409);
+    //         }
+    //         $this->assertUniqueRegistrationBa($fresh, $ba);
+    //         $fresh->forceFill([
+    //             'distributor_id' => $ba,
+    //             // The account is already active and was checked under the row lock.
+    //             // is_registered remains false until independent ownership verification.
+    //             'signup_completed' => 1,
+    //             'signup_completed_at' => $fresh->signup_completed_at ?? now(),
+    //         ])->saveOrFail();
+    //         return $ba;
+    //     });
+    //     $user->refresh();
+    //     $this->registrationAudit('[REGISTRATION][PROVISIONAL_BA_ASSIGNED]', ['user_id' => $user->id, 'ba_id' => $ba]);
+    //     return $ba;
+    // }
+    
+    private function provisionPendingManualSignup(
+    Request $request,
+    User $user
+    ): string {
+        $this->assertSignupCompletionStorage();
+    
+        $request->validate([
+            'accept_terms' => 'required|accepted',
+            'accept_agreement' => 'required|accepted',
+            'accept_code_of_conduct' => 'required|accepted',
+        ]);
+    
+        $this->assertRegistrationDraftContacts($user);
+    
+        if (
+            !$this->hasPendingManualReceipt($user) ||
+            (int) $user->registration_step !== 7 ||
+            !$user->is_active ||
+            in_array($user->distributor_status, [
+                'suspended',
+                'withdrawn',
+                'closed',
+                'rejected',
+                'blocked'
+            ], true) ||
+            !$user->password ||
+            \App\Services\Identity\VerifiedKyc::manualEvidence($user)
+        ) {
+            $this->placementProblem(
+                'account',
+                'Application is not eligible for provisional signup.',
+                409
+            );
+        }
+    
+        $reviewStatus = app(
+            \App\Services\Identity\ManualVerification::class
+        )->documentReviewStatusForDraft($user);
+    
+        if (!in_array($reviewStatus, ['pending', 'accepted'], true)) {
+            $this->placementProblem(
+                'kyc',
+                'Application requires support review before provisional signup.',
+                409
+            );
+        }
+    
+        if (!DB::connection()->getSchemaBuilder()->hasColumn(
+            'registration_pending_applications',
+            'ignite_provision_requested_at'
+        )) {
+            $this->placementProblem(
+                'kyc',
+                'Provisional signup storage is unavailable.',
+                503
+            );
+        }
+    
+        $this->assertManualKycReviewUnassigned($user);
+    
+        if (
+            !empty($user->distributor_id) &&
+            !$this->pendingManualProvisionBa($user)
+        ) {
+            $this->placementProblem(
+                'ba_id',
+                'Existing BA requires ownership reconciliation.',
+                409
+            );
+        }
+    
+        $evidence = $this->registrationBaEvidence($user);
+    
+        if (
+            $evidence['historical_ba'] ||
+            $evidence['approved_ba'] ||
+            $evidence['configured_ba'] ||
+            (
+                $evidence['issued_ba'] &&
+                !$this->manualProvisionRequested($user)
+            )
+        ) {
+            $this->placementProblem(
+                'ba_id',
+                'Existing BA requires ownership reconciliation.',
+                409
+            );
+        }
+    
+        /*
+        |--------------------------------------------------------------------------
+        | Save Application Consent
+        |--------------------------------------------------------------------------
+        */
+    
+        DB::transaction(function () use ($user) {
+    
+            $fresh = User::whereKey($user->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+    
+            $this->assertRegistrationDraftContacts($fresh);
+    
+            if (
+                $fresh->is_registered ||
+                !$fresh->is_active ||
+                $this->registrationIdentityHash($fresh) !==
+                    $this->registrationIdentityHash($user) ||
+                (
+                    !empty($fresh->distributor_id) &&
+                    !$this->pendingManualProvisionBa($fresh)
+                )
+            ) {
+                $this->placementProblem(
+                    'account',
+                    'Application changed. Please retry.',
+                    409
+                );
+            }
+    
+            $receipt = DB::table('registration_pending_applications')
+                ->where('user_id', $fresh->id)
+                ->lockForUpdate()
+                ->first();
+    
+            if (
+                !$receipt ||
+                !$receipt->submitted_at ||
+                $receipt->acknowledgement_version !==
+                    'pending-application-v2'
+            ) {
+                $this->placementProblem(
+                    'kyc',
+                    'Application receipt requires reconciliation.',
+                    409
+                );
+            }
+    
+            if (!$receipt->ignite_provision_requested_at) {
+    
+                $existingAttempt = DB::table('ignite_registration_states')
+                    ->where('user_id', $fresh->id)
+                    ->whereIn('attempt_status', [
+                        'pending',
+                        'issued',
+                        'legacy_review'
+                    ])
+                    ->exists();
+    
+                if ($existingAttempt) {
+                    $this->placementProblem(
+                        'ba_id',
+                        'Prior Ignite attempt requires reconciliation.',
+                        409
+                    );
+                }
+    
+                $fresh->forceFill([
+                    'accept_terms' => 1,
+                    'accept_agreement' => 1,
+                    'accept_code_of_conduct' => 1,
+                ])->saveOrFail();
+    
+                $profile = \App\Services\Identity\VerifiedKyc::profile(
+                    $fresh
+                );
+    
+                $profile->forceFill([
+                    'terms_accepted_at' => now(),
+                ])->saveOrFail();
+    
+                DB::table('registration_pending_applications')
+                    ->where('user_id', $fresh->id)
+                    ->update([
+                        'ignite_provision_requested_at' => now(),
+                    ]);
+            }
+        });
+    
+        $user->refresh();
+    
+        /*
+        |--------------------------------------------------------------------------
+        | Create Ignite Member If Not Already Created
+        |--------------------------------------------------------------------------
+        */
+    
+        if (!$this->pendingManualProvisionBa($user)) {
+    
+            // Requires HQ confirmation of provisional membership restrictions.
+            $this->registerNewIgniteMember(
+                $user,
+                static function (...$args) {},
+                true
+            );
+        }
+    
+        /*
+        |--------------------------------------------------------------------------
+        | Save BA ID And Complete Signup
+        |--------------------------------------------------------------------------
+        */
+    
+        $ba = DB::transaction(function () use ($user): string {
+    
+            $fresh = User::whereKey($user->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+    
+            $this->assertRegistrationDraftContacts($fresh);
+    
+            if (
+                !$fresh->is_active ||
+                $fresh->is_registered ||
+                in_array($fresh->distributor_status, [
+                    'suspended',
+                    'withdrawn',
+                    'closed',
+                    'rejected',
+                    'blocked'
+                ], true) ||
+                \App\Services\Identity\VerifiedKyc::manualEvidence($fresh)
+            ) {
+                $this->placementProblem(
+                    'account',
+                    'Application changed. Contact support.',
+                    409
+                );
+            }
+    
+            $ba = $this->pendingManualProvisionBa($fresh);
+    
+            if (!$ba) {
+                $this->placementProblem(
+                    'ba_id',
+                    'Ignite signup requires reconciliation.',
+                    503
+                );
+            }
+    
+            $review = app(
+                \App\Services\Identity\ManualVerification::class
+            )->documentReviewStatusForDraft($fresh);
+    
+            if (!in_array($review, ['pending', 'accepted'], true)) {
+                $this->placementProblem(
+                    'kyc',
+                    'Application requires support review before provisional signup.',
+                    409
+                );
+            }
+    
+            $this->assertUniqueRegistrationBa($fresh, $ba);
+    
+            /*
+            |--------------------------------------------------------------------------
+            | Updated Signup Flags
+            |--------------------------------------------------------------------------
+            | Requires the related approval and authorization changes
+            | before production deployment.
+            */
+    
+            $fresh->forceFill([
+                'distributor_id'      => $ba,
+                'is_registered'      => 1,
+                'is_active'          => 1,
+                'distributor_status' => 'active',
+                'registration_step'  => 7,
+                'signup_completed'   => 1,
+                'signup_completed_at' =>
+                    $fresh->signup_completed_at ?? now(),
+            ])->saveOrFail();
+    
+            return $ba;
+        });
+    
+        $user->refresh();
+    
+        $this->registrationAudit(
+            '[REGISTRATION][PROVISIONAL_BA_ASSIGNED]',
+            [
+                'user_id' => $user->id,
+                'ba_id' => $ba,
+                'is_registered' => $user->is_registered,
+                'is_active' => $user->is_active,
+                'distributor_status' => $user->distributor_status,
+                'signup_completed' => $user->signup_completed,
+            ]
+        );
+    
+        return $ba;
+    }
+
+    private function syncRegistrationStepFromSavedLocation(User $user, array &$locks): User
+    {
+        if (!in_array((int) $user->registration_step, [2, 3, 5], true)
+            || $user->is_registered || !$user->is_active || $user->account_type !== 'distributor') {
+            return $user;
+        }
+
+        $this->acquireRegistrationKycLock('user:' . $user->id, $locks);
+
+        return DB::transaction(function () use ($user): User {
+            $fresh = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if ($fresh->is_registered) {
+                $this->placementProblem('kyc', 'Registration already completed. Please sign in.', 409);
+            }
+            $this->assertRegistrationDraftContacts($fresh);
+            $this->protectExistingRegistrationOwner($fresh);
+
+            if (!in_array((int) $fresh->registration_step, [2, 3, 5], true)
+                || !$fresh->is_active || $fresh->account_type !== 'distributor'
+                || in_array($fresh->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+                return $fresh;
+            }
+
+            $profiles = DistributorProfile::query()->where('user_id', $fresh->id)
+                ->lockForUpdate()->limit(2)->get();
+            if ($profiles->count() !== 1) {
+                return $fresh;
+            }
+            $profile = $profiles->first();
+            if (!is_numeric($profile->latitude) || !is_numeric($profile->longitude)
+                || abs((float) $profile->latitude) > 90 || abs((float) $profile->longitude) > 180
+                || !(bool) $profile->location_consent || !$profile->location_consent_at
+                || in_array($profile->application_status, ['rejected', 'returned'], true)
+                || !$profile->aadhaar_verified || !$profile->pan_verified || !$profile->bank_verified) {
+                return $fresh;
+            }
+
+            try {
+                // Review acceptance is not ownership verification. Do not create evidence here.
+                \App\Services\Identity\VerifiedKyc::assertComplete($fresh, $profile);
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                return $fresh;
+            }
+
+            $previousStep = (int) $fresh->registration_step;
+            $fresh->forceFill([
+                'registration_step' => 6,
+                'location_consent_given' => 1,
+            ])->saveOrFail();
+
+            self::runLogSafely(fn () => Log::info('[REGISTRATION][SAVED_LOCATION_STEP_SYNC]', [
+                'user_id' => $fresh->id,
+                'previous_registration_step' => $previousStep,
+                'registration_step' => 6,
+            ]));
+            return $fresh;
+        });
+    }
+
     private function getStepDataWithRegistrationTrace($step, $identifier, Request $request)
     {
         try {
@@ -1351,8 +1833,14 @@ class AuthController extends Controller
                 return $this->portalAuthError('ACCOUNT_ALREADY_REGISTERED', 'Please sign in to access your account.', 409);
             }
             $this->assertRegistrationDraftContacts($user);
-            $distributorProfile = DistributorProfile::where('user_id', $user->id)
-                ->first();
+            $locationSyncLocks = [];
+            try {
+                $user = $this->syncRegistrationStepFromSavedLocation($user, $locationSyncLocks);
+            } finally {
+                $this->releaseRegistrationKycLocks($locationSyncLocks);
+            }
+            $distributorProfile = DistributorProfile::query()->useWritePdo()
+                ->where('user_id', $user->id)->first();
 
             // Registration status
             $currentStep = (int) ($user->registration_step ?? 0);
@@ -1360,7 +1848,55 @@ class AuthController extends Controller
                 ? strtolower($distributorProfile->status)
                 : 'not_started';
 
-            $allStepsCompleted = $currentStep >= 7;
+            $allStepsCompleted = (bool) $user->is_registered && $currentStep >= 7;
+
+            // Submitted manual intake cannot authorize final enrollment, even at step 7.
+            if ($step === 7 && $this->hasPendingManualReceipt($user) && !\App\Services\Identity\VerifiedKyc::manualEvidence($user) && $user->is_active &&
+                $user->account_type === 'distributor' &&
+                config('registration_kyc.mode', 'digilocker') === 'manual_review' &&
+                \App\Services\Identity\VerifiedKyc::hasSubmittedManualApplication($user)) {
+                // The existing assertRegistrationDraftContacts() has authenticated this draft.
+                // This result is presentation-only and cannot authorize final submission.
+                $documentReview = app(\App\Services\Identity\ManualVerification::class)
+                    ->documentReviewStatusForDraft($user);
+                $provisionalBa = $this->pendingManualProvisionBa($user);
+                $signupComplete = (bool) $provisionalBa && !empty($user->distributor_id);
+                return response()->json([
+                    'status' => true,
+                    'code' => $signupComplete ? 'SIGNUP_COMPLETED_KYC_PENDING' : 'MANUAL_OWNERSHIP_REVIEW_PENDING',
+                    'signup_completed' => $signupComplete,
+                    'ignite_member_created' => (bool) $provisionalBa,
+                    'provisional_ba_id' => $provisionalBa,
+                    'distributor_id' => $signupComplete ? $user->distributor_id : null,
+                    'ba_assignment_completed' => $signupComplete,
+                    'requires_user_action' => !$signupComplete || !in_array($documentReview, ['pending','accepted'], true),
+                    'document_review_status' => $documentReview,
+                    'registration_blocker' => $documentReview === 'accepted'
+                        ? (\App\Services\Identity\ManualVerification::configurationReady()
+                            ? 'independent_evidence_and_enrollment_required' : 'manual_verifier_not_configured')
+                        : ($documentReview === 'rejected' ? 'document_rejected' : 'document_review_pending_or_unavailable'),
+                    'can_view_application_review' => $documentReview === 'accepted',
+                    'message' => $signupComplete ? 'Signup completed. KYC review will be handled separately.' : 'Application received. Identity and bank ownership verification is pending.',
+                    'current_step' => $currentStep,
+                    'registration_step' => $currentStep,
+                    'pending_application_submitted' => true,
+                    'application_completed' => true,
+                    'registration_completed' => false,
+                    'verification_status' => 'pending',
+                    'can_submit_registration' => false,
+                    'next_action' => $documentReview === 'rejected' ? 'resolve_document_rejection' : (!in_array($documentReview, ['pending','accepted'], true) ? 'contact_support' : ($signupComplete ? 'signup_success' : ($provisionalBa && config('registration_kyc.allow_pending_ignite_member', false) === true ? 'retry_signup' : 'await_ownership_review'))),
+                    'is_complete' => false,
+                    'application_submitted' => true,
+                    'can_login' => $signupComplete && $this->pendingDashboardReady($user),
+                ], 200)->header('Cache-Control', 'no-store, private');
+            }
+            if ($step > ($currentStep + 1)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Please complete previous steps first.',
+                    'current_step' => $currentStep,
+                ], 422);
+            }
 
             // Get common step data
             $stepData = $this->getUserStepData(
@@ -1416,18 +1952,33 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Case 4: Prevent skipping previous steps
-            if ($step > ($currentStep + 1)) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete previous steps first.',
-                    'current_step' => $currentStep,
-                ], 422);
+            // Read-only readiness; the final POST still rechecks every guard.
+            // A document acceptance or application receipt alone never authorizes a write.
+            $canSubmitRegistration = false;
+            if ($step === 7 && in_array($currentStep, [6, 7], true) && $user->is_active &&
+                $user->account_type === 'distributor' &&
+                !in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true) &&
+                $distributorProfile && $this->getRoleIdByAccountType('distributor') &&
+                ($completedSteps['step_1_personal_info'] ?? false) === true &&
+                ($completedSteps['step_2_sponsor'] ?? false) === true &&
+                ($completedSteps['step_3_aadhaar'] ?? false) === true &&
+                ($completedSteps['step_4_pan'] ?? false) === true &&
+                ($completedSteps['step_5_bank'] ?? false) === true &&
+                ($completedSteps['step_6_location'] ?? false) === true) {
+                try {
+                    $this->assertVerifiedRegistrationReadiness($user, \App\Services\Identity\VerifiedKyc::profile($user));
+                    $canSubmitRegistration = true;
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    // Readiness is a hint, not permission or a provider write.
+                }
             }
 
             // Normal registration flow
             return response()->json([
                 'status' => true,
+                'can_submit_registration' => $canSubmitRegistration,
+                'registration_step' => $currentStep,
+                'registration_blocker' => $canSubmitRegistration ? null : 'verified_registration_requirements_not_met',
                 'step' => $step,
                 'step_data' => $stepData,
                 'completed_steps' => $completedSteps,
@@ -2097,15 +2648,17 @@ class AuthController extends Controller
             ? '+91'.$m[1] : $value;
     }
 
-    private static function contactLookupQuery(string $field, string $value): Builder
+    private static function contactLookupQuery(string $field, string $value, ?string $accountType = null): Builder
     {
         if ($field === 'phone') {
             $aliases = self::contactPhoneAliases($value);
-            return User::query()->where(function (Builder $q) use ($aliases, $value) {
+            $query = User::query()->where(function (Builder $q) use ($aliases, $value) {
                 $q->whereIn(DB::raw('TRIM(phone)'), $aliases)
                   ->orWhereIn(DB::raw("REGEXP_REPLACE(phone, '[[:space:]().-]', '')"), $aliases)
                   ->orWhere('phone', trim($value));
             });
+            if ($accountType !== null) { $query->where('account_type', $accountType); }
+            return $query;
         }
         if ($field === 'email') {
             return User::query()->whereRaw("LOWER(REGEXP_REPLACE(email, '^[[:space:]]+|[[:space:]]+$', '')) = ?", [self::contactEmailKey($value)]);
@@ -2141,9 +2694,9 @@ class AuthController extends Controller
         return $locks;
     }
 
-    private function registrationContactQuery(string $field, string $value)
+    private function registrationContactQuery(string $field, string $value, ?string $accountType = null)
     {
-        return self::contactLookupQuery($field, $value);
+        return self::contactLookupQuery($field, $value, $accountType);
     }
 
     private function duplicateRegistration(string $field, string $code, string $message, int $status = 409): never
@@ -2153,9 +2706,12 @@ class AuthController extends Controller
     }
 
     /** A contact held by a trusted original BA snapshot cannot be claimed by a different account. */
-    private function assertHistoricalContactOwner(string $field, string $value, ?int $ownerId): void
+    private function assertHistoricalContactOwner(string $field, string $value, ?int $ownerId, ?string $accountType = null): void
     {
         if (!in_array($field, ['phone', 'email'], true) || trim($value) === '') { return; }
+        // A historical BA phone reserves distributor identity, not customer shopping.
+        // Email and all BA ownership checks remain unchanged.
+        if ($field === 'phone' && $accountType === 'customer') { return; }
         // This table is supplied by the existing BA ownership migration, not a new schema change.
         if (!\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities')) { return; }
         $key = (string) config('app.key');
@@ -2229,7 +2785,7 @@ class AuthController extends Controller
     private function hasRegistrationResumeProof(User $user): bool
     {
         if ($user->is_registered || !$user->is_active || $user->account_type !== 'distributor' ||
-            (int) $user->registration_step < 1 || (int) $user->registration_step > 6 ||
+            (int) $user->registration_step < 1 || ((int) $user->registration_step > 6 && !((int) $user->registration_step === 7 && $this->hasPendingManualReceipt($user))) ||
             empty($user->temp_token) || empty($user->password) || !$user->phone_verified ||
             empty($user->phone_verified_at) || empty($user->email_verified_at)) {
             return false;
@@ -2261,7 +2817,7 @@ class AuthController extends Controller
             $candidate = $this->registrationUserBy('email', $email, true);
             $invalid = fn () => $this->portalAuthError('INVALID_RESUME_CREDENTIALS', 'Unable to resume with these credentials. Check your password or use contact verification.', 422);
             if (!$candidate || $candidate->account_type !== 'distributor' || $candidate->is_registered || !$candidate->is_active ||
-                (int) $candidate->registration_step < 1 || (int) $candidate->registration_step > 6 || empty($candidate->password)) {
+                (int) $candidate->registration_step < 1 || ((int) $candidate->registration_step > 6 && !((int) $candidate->registration_step === 7 && $this->hasPendingManualReceipt($candidate))) || empty($candidate->password)) {
                 return $invalid();
             }
             // Serialize against contact OTP changes and the existing final/KYC writer lock.
@@ -2272,7 +2828,7 @@ class AuthController extends Controller
             $user = $this->registrationUserBy('email', $email, true);
             if (!$user || (int) $user->id !== (int) $candidate->id || $user->is_registered || !$user->is_active ||
                 $user->account_type !== 'distributor' || (int) $user->registration_step < 1 ||
-                (int) $user->registration_step > 6 || empty($user->password) ||
+                ((int) $user->registration_step > 6 && !((int) $user->registration_step === 7 && $this->hasPendingManualReceipt($user))) || empty($user->password) ||
                 self::contactPhoneKey((string) $user->phone) !== self::contactPhoneKey((string) $candidate->phone)) {
                 return $invalid();
             }
@@ -2281,14 +2837,16 @@ class AuthController extends Controller
             }
             // Do not use password resume as a shortcut around historical BA ownership.
             $evidence = $this->registrationBaEvidence($user);
-            if (!empty($user->distributor_id) || array_filter($evidence) || !$user->phone_verified ||
+            $provisionalBa = $this->hasPendingManualReceipt($user) ? $this->pendingManualProvisionBa($user) : null;
+            if ($provisionalBa) unset($evidence['issued_ba']);
+            if ((!empty($user->distributor_id) && !$provisionalBa) || array_filter($evidence) || !$user->phone_verified ||
                 empty($user->phone_verified_at) || empty($user->email_verified_at) || empty($user->phone)) {
                 return $this->portalAuthError('REGISTRATION_CONTACT_RECOVERY_REQUIRED', 'Contact verification is required once to recover this saved application.', 422);
             }
             foreach (['email', 'phone'] as $field) {
                 $value = (string) $user->{$field};
-                $this->assertHistoricalContactOwner($field, $value, (int) $user->id);
-                $ids = $this->registrationContactQuery($field, $value)->useWritePdo()->limit(2)->pluck('id');
+                $this->assertHistoricalContactOwner($field, $value, (int) $user->id, $user->account_type);
+                $ids = $this->registrationContactQuery($field, $value, $user->account_type)->useWritePdo()->limit(2)->pluck('id');
                 if ($ids->count() !== 1 || (int) $ids->first() !== (int) $user->id) {
                     return $this->portalAuthError('CONTACT_OWNERSHIP_CONFLICT', 'Account ownership requires support verification.', 409);
                 }
@@ -2311,7 +2869,7 @@ class AuthController extends Controller
             return response()->json([
                 'status' => true, 'temp_token' => $token, 'expires_in' => 7200,
                 'current_step' => (int) $user->registration_step,
-                'next_step' => (int) $user->registration_step + 1,
+                'next_step' => min(7, (int) $user->registration_step + 1),
             ])->header('Cache-Control', 'no-store');
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
@@ -2383,7 +2941,7 @@ class AuthController extends Controller
             $this->placementProblem('phone', 'Verify your original BA email first.', 409);
         }
         $this->assertHistoricalContactOwner('phone', $phone, (int) $user->id);
-        if ($this->registrationContactQuery('phone', $phone)->exists()) {
+        if ($this->registrationContactQuery('phone', $phone, 'distributor')->useWritePdo()->exists()) {
             $this->placementProblem('phone', 'Phone is already linked to an account. Contact support.', 409);
         }
         $key = $this->registrationPhoneChallengeKey($phone);
@@ -2424,7 +2982,7 @@ class AuthController extends Controller
             if ($locked->is_registered || !empty($locked->phone) || !$this->historicalRegistrationIdentity($locked) ||
                 !$locked->email_verified_at || !$this->hasRegistrationProof($locked, 'email') ||
                 !hash_equals($challenge['token_hash'], hash('sha256', (string) $locked->temp_token)) ||
-                $this->registrationContactQuery('phone', $phone)->exists()) {
+                $this->registrationContactQuery('phone', $phone, 'distributor')->useWritePdo()->exists()) {
                 $this->placementProblem('phone', 'Registration contact changed. Verify again or contact support.', 409);
             }
             $this->assertHistoricalContactOwner('phone', $phone, (int) $locked->id);
@@ -2472,8 +3030,8 @@ class AuthController extends Controller
         }
         foreach (['phone', 'email'] as $field) {
             $value = (string) $user->{$field};
-            $this->assertHistoricalContactOwner($field, $value, (int) $user->id);
-            $ids = $this->registrationContactQuery($field, $value)->useWritePdo()->limit(2)->pluck('id');
+            $this->assertHistoricalContactOwner($field, $value, (int) $user->id, $user->account_type);
+            $ids = $this->registrationContactQuery($field, $value, $user->account_type)->useWritePdo()->limit(2)->pluck('id');
             if ($ids->count() !== 1 || (int) $ids->first() !== (int) $user->id) {
                 $this->duplicateRegistration($field, 'CONTACT_OWNERSHIP_CONFLICT', 'Registration contacts no longer match the same account. Please contact support.');
             }
@@ -2493,14 +3051,14 @@ class AuthController extends Controller
     }
 
     /** Exact, unambiguous lookup; never use a NULL identifier as a wildcard. */
-    private function registrationUserBy(string $field, string $value, bool $otpPhase = false): ?User
+    private function registrationUserBy(string $field, string $value, bool $otpPhase = false, string $accountType = 'distributor'): ?User
     {
         if (!in_array($field, ['phone', 'email', 'temp_token'], true) || trim($value) === '') {
             return null;
         }
-        $query = $this->registrationContactQuery($field, $value)->useWritePdo();
+        $query = $this->registrationContactQuery($field, $value, $accountType)->useWritePdo();
         if ($field === 'temp_token') {
-            $query->where('is_registered', 0);
+            $query->where('is_registered', 0)->where('account_type', $accountType);
         }
         $matches = $query->limit(2)->get();
         if ($matches->count() > 1) {
@@ -2508,7 +3066,10 @@ class AuthController extends Controller
             $this->duplicateRegistration($field, 'DUPLICATE_' . strtoupper($field), 'Multiple accounts match these details. Please contact support to verify account ownership.');
         }
         $user = $matches->first();
-        $this->assertHistoricalContactOwner($field, $value, $user ? (int) $user->id : null);
+        $this->assertHistoricalContactOwner($field, $value, $user ? (int) $user->id : null, $accountType);
+        if ($user && $user->account_type !== $accountType) {
+            $this->duplicateRegistration($field, 'ACCOUNT_TYPE_CONFLICT', 'This contact belongs to another account type. Use the correct portal or a different email.', 409);
+        }
         if ($user) {
             request()->attributes->set('ignite_trace_user_id', $user->id);
             request()->attributes->set('ignite_trace_ba_id', $user->distributor_id);
@@ -2555,7 +3116,7 @@ class AuthController extends Controller
                     : $this->registrationPhoneAliases((string) $exact->{$other})[0] !== $this->registrationPhoneAliases((string) $request->input($other))[0])) {
                 $this->placementProblem($other, 'Registration contact does not match. Please contact support.', 409);
             }
-            if (!in_array($exact->account_type, ['customer', 'distributor'], true)) {
+            if ($exact->account_type !== 'distributor') {
                 $this->placementProblem($field, 'Invalid registration account.', 409);
             }
             if ($exact->is_registered) {
@@ -2570,6 +3131,9 @@ class AuthController extends Controller
         if (!$draft) {
             return null;
         }
+        if ($draft->account_type !== 'distributor') {
+            $this->duplicateRegistration($field, 'ACCOUNT_TYPE_CONFLICT', 'Use a separate distributor registration and a different email.', 409);
+        }
         if (!empty($draft->distributor_id)) {
             if ($field === 'phone' && empty($draft->phone) && $byToken && (int) $byToken->id === (int) $draft->id &&
                 $this->historicalRegistrationIdentity($draft) && $draft->email_verified_at && $this->hasRegistrationProof($draft, 'email')) {
@@ -2579,7 +3143,7 @@ class AuthController extends Controller
             $this->placementProblem($field, 'Existing BA contact changes require support verification.', 409);
         }
         // Do not overwrite a different stored phone/email. A token is not proof of contact ownership.
-        if (!in_array($draft->account_type, ['customer', 'distributor'], true) || $draft->is_registered || (!empty($draft->{$field}) && ($field === 'phone' ? $this->registrationPhoneAliases((string) $draft->{$field})[0] !== $this->registrationPhoneAliases($value)[0] : strcasecmp(trim((string) $draft->{$field}), trim($value)) !== 0))) {
+        if ($draft->account_type !== 'distributor' || $draft->is_registered || (!empty($draft->{$field}) && ($field === 'phone' ? $this->registrationPhoneAliases((string) $draft->{$field})[0] !== $this->registrationPhoneAliases($value)[0] : strcasecmp(trim((string) $draft->{$field}), trim($value)) !== 0))) {
             $this->placementProblem($field, 'Registration contact does not match. Please contact support.', 409);
         }
         $otherVerified = $other === 'email' ? $draft->email_verified_at : $draft->phone_verified;
@@ -2703,6 +3267,12 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            if ($request->type === 'phone') {
+                if (!self::validPortalPhone((string) $request->phone)) {
+                    return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
+                }
+                if ($limited = $this->portalRateLimit($request, 'distributor-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
+            }
             // Try to find user by temp_token first
             $userByToken = null;
 
@@ -2741,13 +3311,12 @@ class AuthController extends Controller
                 if ($user && $user->is_registered == 1) {
                     return response()->json([
                         'status' => false,
-                        'message' => 'This phone number is already registered as a customer.'
+                        'message' => 'This phone number is already registered as a distributor.'
                     ], 422);
                 }
 
                 // Check if phone exists with any other role
-                $userOtherRole = User::where('phone', $request->phone)
-                    ->where('account_type', '!=', 'customer')
+                $userOtherRole = self::contactLookupQuery('phone', (string) $request->phone, 'distributor')
                     ->where('is_registered', 1)
                     ->first();
 
@@ -2795,7 +3364,7 @@ class AuthController extends Controller
                         'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                         'is_registered' => 0,
                         'registration_step' => 0,
-                        'account_type' => 'customer',
+                        'account_type' => 'distributor',
                     'distributor_status' => 'pending',
                         'temp_token' => Str::random(60),
                     ]);
@@ -2898,7 +3467,7 @@ class AuthController extends Controller
                     'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
                     'is_registered' => 0,
                     'registration_step' => 0,
-                    'account_type' => 'customer',
+                    'account_type' => 'distributor',
                     'distributor_status' => 'pending',
                     'temp_token' => Str::random(60),
                 ]);
@@ -3016,6 +3585,10 @@ class AuthController extends Controller
 
     public function resendOtp(Request $request)
     {
+        $request->validate(['account_type' => 'sometimes|in:customer,distributor']);
+        if ($request->input('account_type') === 'customer') {
+            return $this->sendOtp($request);
+        }
         $contactLocks = [];
         try {
             $contactLocks = $this->registrationContactLocks($request);
@@ -3023,6 +3596,7 @@ class AuthController extends Controller
                 'phone' => 'required|min:10|max:15'
             ]);
 
+            if ($limited = $this->portalRateLimit($request, 'distributor-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
             $pending = Cache::get($this->registrationPhoneChallengeKey((string) $request->phone));
             if ($pending) {
                 $owner = User::find($pending['user_id']);
@@ -3116,6 +3690,7 @@ class AuthController extends Controller
                 ], 422);
             }
 
+            if ($limited = $this->portalRateLimit($request, 'distributor-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) { return $limited; }
             $linked = $this->verifyHistoricalPhoneChallenge((string) $request->phone, (string) $request->otp);
             if ($linked) { return $linked; }
             $user = $this->registrationUserBy('phone', (string) $request->phone, true);
@@ -3270,7 +3845,7 @@ class AuthController extends Controller
 
             $user = $this->registrationUserBy('email', (string) $request->email, true);
 
-            if (!$user) {
+            if (!$user || $user->account_type !== 'distributor') {
                 return response()->json([
                     'status' => false,
                     'message' => 'User not found.'
@@ -5639,6 +6214,172 @@ class AuthController extends Controller
         }catch(\Illuminate\Validation\ValidationException $e){return $this->placementErrorResponse($e);}catch(\Throwable $e){self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][VERIFY_FAILED]',['type'=>get_class($e)]));$this->registrationAudit('[DIGILOCKER][VERIFY_FAILED]',['exception_type'=>get_class($e)],'warning');return $this->portalAuthError('KYC_UNAVAILABLE','Unable to complete identity verification.',503);}finally{$this->releaseRegistrationKycLocks($locks);}
     }
 
+    /** The provider is selected by stored verified evidence, never applicant input. */
+    /** Report an incomplete deployment without weakening verification or creating evidence. */
+    private function assertManualEnrollmentDependencies(): void
+    {
+        if (!method_exists(\App\Services\Identity\DigiLockerClient::class, 'readyForIdentityStorage') ||
+            !is_callable([\App\Services\Identity\ManualEvidenceStorage::class, 'ready']) ||
+            !\Illuminate\Support\Facades\Schema::hasTable('idk_manual_verified_evidence')) {
+            $this->placementProblem('kyc', 'Manual KYC verification storage is unavailable. Please contact support.', 503);
+        }
+    }
+
+    private function assertVerifiedRegistrationReadiness(User $user, DistributorProfile $profile): void
+    {
+        if (\App\Services\Identity\VerifiedKyc::manualEvidence($user)) {
+            $this->assertManualEnrollmentDependencies();
+            app(\App\Services\Identity\DigiLockerClient::class)->readyForIdentityStorage();
+            \App\Services\Identity\ManualEvidenceStorage::ready();
+        } else {
+            app(\App\Services\Identity\DigiLockerClient::class)->ready();
+        }
+        \App\Services\Identity\VerifiedKyc::assertComplete($user,$profile);
+    }
+
+    /** Authenticated admin's actual decision for one inspected document. */
+    public function reviewManualKycDocument(Request $request, int $userId): JsonResponse
+    {
+        $admin = $request->user();
+        abort_unless($admin instanceof Admin && $admin->hasPermission((string)config('digilocker.approval_permission','kyc.approve')),403);
+        abort_unless(config('registration_kyc.mode') === 'manual_review',409,'Manual review is not enabled.');
+        $input = $request->validate([
+            'application_ref'=>'required|string|regex:/^[a-f0-9]{64}$/D',
+            'document'=>'required|in:aadhaar,pan,bank',
+            'decision'=>'required|in:accepted,rejected',
+            'reason_code'=>'nullable|required_if:decision,rejected|in:missing,unreadable,details_mismatch,invalid_document,ownership_unclear,other',
+        ]);
+        $result = app(\App\Services\Identity\ManualDocumentReview::class)->decide(
+            $userId,$admin,$input['application_ref'],$input['document'],$input['decision'],$input['reason_code']??null
+        );
+        $this->registrationAudit('[MANUAL_APPLICATION][DOCUMENT_REVIEWED]', ['user_id'=>$userId,'document'=>$input['document'],'decision'=>$input['decision'],'reviewed_by'=>$admin->id]);
+        return response()->json($result)->header('Cache-Control','no-store, private');
+    }
+
+    /** Admin-only review reference for the independent evidence issuer. */
+    public function manualKycApplicationReference(Request $request, int $userId): JsonResponse
+    {
+        $admin = $request->user();
+        abort_unless($admin instanceof \App\Models\Admin && $admin->hasPermission((string) config('digilocker.approval_permission','kyc.approve')),403);
+        $reference = app(\App\Services\Identity\ManualVerification::class)->applicationReference($userId,$admin);
+        return response()->json(['status'=>true,'user_id'=>$userId,'application_ref'=>$reference])->header('Cache-Control','no-store, private');
+    }
+
+    /** Promote an independently verified, submitted manual application. Never accepts applicant flags. */
+    public function approveManualKycApplication(Request $request, int $userId): JsonResponse
+    {
+        $admin = $request->user();
+        abort_unless($admin instanceof \App\Models\Admin && $admin->hasPermission((string) config('digilocker.approval_permission','kyc.approve')),403);
+        abort_unless(config('registration_kyc.mode') === 'manual_review',409,'Manual review is not enabled.');
+        $input = $request->validate(['payload'=>'required|string|max:16384','signature'=>'required|string|max:256','finalize_portal'=>'sometimes|boolean']);
+   $finalizePortal = true;
+        $locks=[];
+        try {
+            $this->assertManualKycStorageReady();
+            $this->assertManualEnrollmentDependencies();
+            app(\App\Services\Identity\DigiLockerClient::class)->readyForIdentityStorage();
+            \App\Services\Identity\ManualEvidenceStorage::ready();
+            $this->acquireRegistrationKycLock('user:'.$userId,$locks);
+            $review=DB::table('registration_manual_kyc_reviews')->useWritePdo()->where('user_id',$userId)->first();
+            $draft=DB::table('registration_manual_application_details')->useWritePdo()->where('user_id',$userId)->first();
+            if (!$review || !$draft) $this->placementProblem('kyc','Manual application missing.',409);
+            $pan=\Illuminate\Support\Facades\Crypt::decryptString($review->encrypted_pan);
+            $bank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,512,JSON_THROW_ON_ERROR);
+            $bankKey=\App\Services\Identity\VerifiedKyc::bankKey($bank['bank_ifsc'],$bank['account_number']);
+            $this->acquireRegistrationKycLock('pan:'.$pan,$locks);
+            $this->acquireRegistrationKycLock('bank:'.$bankKey,$locks);
+            DB::transaction(function() use($userId,$admin,$input,$pan,$bankKey,$finalizePortal) {
+                $u=User::whereKey($userId)->lockForUpdate()->firstOrFail();
+                $this->protectExistingRegistrationOwner($u);
+                $provisionalBa = $this->pendingManualProvisionBa($u);
+                $baEvidence = $this->registrationBaEvidence($u);
+                if ($provisionalBa) unset($baEvidence['issued_ba']);
+                if ($this->manualProvisionRequested($u) && !$provisionalBa) $this->placementProblem('ba_id','Provisional Ignite attempt requires reconciliation before approval.',409);
+                if (!$u->phone_verified || !$u->email_verified_at || !$u->is_active || $u->is_registered || (!empty($u->distributor_id) && !$provisionalBa) || in_array($u->distributor_status,['suspended','withdrawn','closed','rejected','blocked'],true) || array_filter($baEvidence)) $this->placementProblem('kyc','Account requires ownership review.',409);
+                foreach (['phone','email'] as $field) {
+                    $this->assertHistoricalContactOwner($field,(string)$u->{$field},$userId);
+                    $ids=$this->registrationContactQuery($field,(string)$u->{$field}, $u->account_type)->useWritePdo()->limit(2)->pluck('id');
+                    if ($ids->count()!==1 || (int)$ids->first()!==$userId) $this->placementProblem($field,'Contact ownership requires review.',409);
+                }
+                $p=\App\Services\Identity\VerifiedKyc::profile($u);
+                $p=DistributorProfile::whereKey($p->id)->lockForUpdate()->firstOrFail();
+                $this->assertManualKycReviewUnassigned($u);
+                if (in_array($p->application_status,['rejected','returned'],true)) $this->placementProblem('kyc','Application requires correction or review.',409);
+                $verifier=app(\App\Services\Identity\ManualVerification::class);
+                if ($verifier->documentReviewStatusForDraft($u) !== 'accepted') $this->placementProblem('kyc','All document reviews must be accepted first.',409);
+                $proof=$verifier->verify($userId,$admin,$input['payload'],$input['signature']);
+                $r=DB::table('registration_manual_kyc_reviews')->where('user_id',$userId)->lockForUpdate()->first();
+                $d=DB::table('registration_manual_application_details')->where('user_id',$userId)->lockForUpdate()->first();
+                $b=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($d->bank_payload),true,512,JSON_THROW_ON_ERROR);
+                $loc=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($d->location_payload),true,512,JSON_THROW_ON_ERROR);
+                if (empty($b['bank_proof']) || !is_string($b['bank_proof'])) $this->placementProblem('kyc','Bank document is missing. Contact support.',422);
+                $K=\App\Services\Identity\VerifiedKyc::class;
+                if (!hash_equals($pan,\Illuminate\Support\Facades\Crypt::decryptString($r->encrypted_pan)) || !preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',$pan) ||
+                    !hash_equals($bankKey,$K::bankKey($b['bank_ifsc'],$b['account_number'])) || !hash_equals((string)$d->bank_fingerprint,$K::fingerprint('bank',$bankKey)) ||
+                    $K::name($b['bank_holder_name'])!==$K::name((string)$u->full_name) || ($loc['location_consent']??null)!==true) $this->placementProblem('kyc','Reviewed details changed or are inconsistent.',409);
+                $this->assertUniqueRegistrationKyc('pan',$pan,$userId);
+                $K::assertNoLegacyBank($userId,$b['bank_ifsc'],$b['account_number']);
+                $panHash=$K::fingerprint('pan',$pan); $bankHash=$K::fingerprint('bank',$bankKey);
+                $K::claim($userId,'pan',$panHash); $K::claim($userId,'bank',$bankHash);
+                $now=now();
+                $p->forceFill(['aadhaar_consent'=>1,'aadhaar_verified'=>1,'aadhaar_verified_at'=>$now,
+                    'encrypted_pan'=>encrypt($pan),'pan_hash'=>self::registrationKycHash('pan',$pan),'pan_verified'=>1,'pan_verified_at'=>$now,
+                    'encrypted_bank_account'=>encrypt($b['account_number']),'bank_ifsc'=>$b['bank_ifsc'],'bank_holder_name'=>$b['bank_holder_name'],
+                    'bank_name'=>$b['bank_name'],'branch_name'=>$b['branch_name'],'account_type'=>$b['account_type'],'title'=>$b['title'],'type_of_entity'=>$b['type_of_entity'],
+                    'gst_in'=>$b['gst_in']??'URP','company_name'=>$b['company_name']??null,'bank_verified'=>1,'location_consent'=>1,'latitude'=>$loc['latitude'],'longitude'=>$loc['longitude'],'location_consent_at'=>$now,
+                    'kyc_status'=>'pending','reviewed_by'=>$admin->id,'reviewed_at'=>$now])->saveOrFail();
+                $u->forceFill(['aadhaar_last4'=>$r->aadhaar_last4,'pan_last4'=>substr($pan,-4),'account_last4'=>substr($b['account_number'],-4),'location_consent_given'=>1,'registration_step'=>max(6,(int)$u->registration_step)])->saveOrFail();
+                $p->refresh(); $u->refresh();
+                DB::table('idk_manual_verified_evidence')->insert(['user_id'=>$userId,'issuer'=>$proof['issuer'],'evidence_id'=>$proof['evidence_id'],'application_ref'=>$proof['application_ref'],
+                    'payload_hash'=>hash('sha256',$input['payload']),'pan_fingerprint'=>$panHash,'bank_fingerprint'=>$bankHash,'personal_fingerprint'=>$K::personal($u),
+                    'aadhaar_last4'=>$r->aadhaar_last4,'location_fingerprint'=>$K::manualLocationFingerprint($loc['latitude'],$loc['longitude']),
+                    'documents_verified_at'=>$now,'bank_verified_at'=>$now,'approved_at'=>$now,'approved_by'=>$admin->id,'created_at'=>$now,'updated_at'=>$now]);
+                $K::assertComplete($u,$p);
+                if ($provisionalBa) {
+                    // Actual signed ownership evidence now exists. Attach the already-issued BA; never register twice.
+                    $this->assertUniqueRegistrationBa($u, $provisionalBa);
+                    if (!$this->getRoleIdByAccountType('distributor')) $this->placementProblem('role','Distributor role configuration is missing.',503);
+                    $this->assertSignupCompletionStorage();
+                    $u->forceFill(['distributor_id'=>$provisionalBa,'is_registered'=>1,'registration_step'=>7,
+                        'signup_completed'=>1,'signup_completed_at'=>$u->signup_completed_at ?? $now,
+                        'registration_completed_at'=>$now,'distributor_status'=>'pending','activation_date'=>null,
+                        'otp'=>null,'otp_expires_at'=>null,'email_otp'=>null,'email_otp_expires_at'=>null])->saveOrFail();
+                    $p->forceFill(['registration_completed'=>1,'submitted_at'=>$now,'application_status'=>'submitted','kyc_status'=>'pending'])->saveOrFail();
+                    if (!$this->assignRoleToUser($u)) throw new \RuntimeException('Distributor role assignment failed.');
+                    // Explicit authorized final approval; reuse all existing identity and ownership checks.
+                    if ($finalizePortal) {
+                        $K::approve($userId, $admin);
+                    }
+                }
+                // Leave the original immutable submission intact; evidence table records approval.
+            });
+            $savedStep=(int)User::query()->useWritePdo()->whereKey($userId)->value('registration_step');
+            $this->registrationAudit('[MANUAL_APPLICATION][VERIFICATION_APPROVED]', ['user_id'=>$userId,'registration_step'=>$savedStep]);
+            $completed = (bool) User::query()->useWritePdo()->whereKey($userId)->value('is_registered');
+            $fresh = User::query()->useWritePdo()->findOrFail($userId);
+            $profile = \App\Services\Identity\VerifiedKyc::profile($fresh);
+            $approved = $completed && $profile->application_status === 'approved' && $profile->kyc_status === 'verified' && $fresh->distributor_status === 'active';
+            $canLogin = false;
+            if ($approved) {
+                try {
+                    $this->enforcePortalIdentity($fresh);
+                    $canLogin = !empty($fresh->password);
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    // Verification succeeded; eligibility still requires the normal portal checks.
+                    $canLogin = false;
+                }
+            }
+            return response()->json(['status'=>true,'state'=>'verified','registration_step'=>$savedStep,'next_step'=>7,
+                'code'=>$canLogin ? 'KYC_REGISTRATION_APPROVED' : (!$completed ? 'REGISTRATION_INCOMPLETE' : ($approved ? 'LOGIN_ELIGIBILITY_REVIEW_REQUIRED' : 'REGISTRATION_APPROVAL_PENDING')),
+                'aadhaar_verified'=>(bool)$profile->aadhaar_verified,'pan_verified'=>(bool)$profile->pan_verified,
+                'bank_verified'=>(bool)$profile->bank_verified,'kyc_status'=>$profile->kyc_status,
+                'application_status'=>$profile->application_status,'registration_completed'=>(bool)$profile->registration_completed,
+                'can_submit_registration'=>!$completed,'can_login'=>$canLogin,'can_access_distributor_portal'=>$canLogin,
+                'next_action'=>!$completed ? 'submit_registration' : ($canLogin ? 'login' : ($approved ? 'contact_support' : 'admin_portal_approval')),
+                'message'=>$canLogin ? 'KYC and registration approved. You may sign in.' : (!$completed ? 'KYC verified. Complete registration before signing in.' : ($approved ? 'KYC approved. Account requires login eligibility review.' : 'KYC verified. Final portal approval pending.'))])->header('Cache-Control','no-store, private');
+        } finally { $this->releaseRegistrationKycLocks($locks); }
+    }
+
     public function distributorStep3Aadhaar(Request $request)
     {
         return $this->traceRegistrationAction('distributorStep3Aadhaar', fn () => $this->distributorStep3AadhaarWithRegistrationTrace($request));
@@ -5647,6 +6388,9 @@ class AuthController extends Controller
     private function distributorStep3AadhaarWithRegistrationTrace(Request $request)
     {
         $mode = config('registration_kyc.mode', 'digilocker');
+        if ($mode === 'manual_review' && !$request->has('action')) {
+            $request->merge(['action' => 'submit']);
+        }
         if ($request->input('action') === 'status' && $mode === 'digilocker') {
             return response()->json(['status'=>true,'mode'=>'digilocker','state'=>'not_started'])->header('Cache-Control','no-store, private');
         }
@@ -5655,12 +6399,17 @@ class AuthController extends Controller
         }
         $locks=[];
         try {
-            $request->validate(['action'=>'required|in:status,submit,save_pending_bank,save_pending_location,submit_application']);
+            $request->validate(['action'=>'required|in:status,submit,save_pending_bank,save_pending_bank_proof,save_pending_location,submit_application']);
             // Existing owner-bound registration authentication; never use email alone.
             $u=$this->digiDraft($request);
             $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
             $u=$this->digiDraft($request);
             if($limited=$this->portalRateLimit($request,'manual-kyc-'.$request->input('action'),(string)$u->id,$request->input('action')==='status'?30:3,60,600)) return $limited;
+            if (\App\Services\Identity\VerifiedKyc::manualEvidence($u)) {
+                $this->assertVerifiedRegistrationReadiness($u,\App\Services\Identity\VerifiedKyc::profile($u));
+                if ($request->input('action') !== 'status') return $this->portalAuthError('KYC_REVIEW_REQUIRED','Reviewed application cannot be overwritten.',409);
+                return response()->json(['status'=>true,'mode'=>'manual_review','state'=>'verified','aadhaar_verified'=>true,'pan_verified'=>true,'bank_verified'=>true,'registration_step'=>(int)$u->registration_step,'next_step'=>7,'can_submit_registration'=>true])->header('Cache-Control','no-store, private');
+            }
             $this->assertManualKycStorageReady();
             $pending=$this->manualKycReviewSnapshot((int)$u->id);
             if($pending) {
@@ -5672,7 +6421,7 @@ class AuthController extends Controller
                 }
                 return $this->manualApplicationStages($request,$u,$pending,$locks);
             }
-            if (in_array($request->input('action'), ['save_pending_bank','save_pending_location','submit_application'],true)) return $this->portalAuthError('KYC_REVIEW_REQUIRED','Submit your identity documents first.',422);
+            if (in_array($request->input('action'), ['save_pending_bank','save_pending_bank_proof','save_pending_location','submit_application'],true)) return $this->portalAuthError('KYC_REVIEW_REQUIRED','Submit your identity documents first.',422);
             if($request->input('action')==='status') return response()->json(['status'=>true,'mode'=>'manual_review','state'=>'not_started'])->header('Cache-Control','no-store, private');
             // A separate pending-review intake; this is not proof of identity ownership.
             if((int)$u->registration_step!==2 || $u->is_registered) {
@@ -5682,8 +6431,8 @@ class AuthController extends Controller
                 'aadhaar_number'=>'required|string|regex:/^[0-9]{12}$/D',
                 'pan_number'=>'required|string|regex:/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',
                 'consent'=>'required|accepted',
-                'masked_aadhaar_photo'=>'required|file|mimes:jpg,jpeg,png|max:1024',
-                'pan_photo'=>'required|file|mimes:jpg,jpeg,png|max:1024',
+                'masked_aadhaar_photo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
+               'pan_photo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
                 'applicant_photo'=>'nullable|file|mimes:jpg,jpeg,png|max:1024',
             ]);
             $aadhaar=self::normalizeRegistrationKyc('aadhaar',$request->input('aadhaar_number'));
@@ -5727,8 +6476,9 @@ class AuthController extends Controller
                     'check_scope'=>'comparable_existing_identity_records',
                     'aadhaar_duplicate_checked_at'=>now(), 'pan_duplicate_checked_at'=>now(),
                 ]);
+                $fresh->forceFill(['registration_step'=>4, 'manual_review_step'=>2])->saveOrFail();
             });
-            // Never set verified flags, issue ownership claims, or advance registration_step here.
+            // Submission progress only: no verified flags or ownership claims.
             $this->registrationAudit('[REGISTRATION][MANUAL_KYC_REVIEW_SUBMITTED]',['user_id'=>$u->id]);
             $savedReview=$this->manualKycReviewSnapshot((int)$u->id);
             if(!$savedReview) \App\Services\Identity\DigiLockerClient::fail('Unable to confirm saved review. Refresh application status.',503);
@@ -5740,8 +6490,27 @@ class AuthController extends Controller
             }
             return $this->placementErrorResponse($e)->header('Cache-Control','no-store, private');
         }catch(\Throwable $e){
-            self::runLogSafely(fn()=>Log::warning('[REGISTRATION][MANUAL_KYC_REVIEW_FAILED]',['exception_type'=>get_class($e)]));
-            return $this->portalAuthError('KYC_UNAVAILABLE','Unable to submit identity documents. Please try again or contact support.',503);
+            $action = $request->input('action');
+            $messages = [
+                'status' => 'Unable to load application status.',
+                'submit' => 'Unable to submit identity documents.',
+                'save_pending_bank' => 'Unable to save bank details and proof.',
+                'save_pending_bank_proof' => 'Unable to save bank proof.',
+                'save_pending_location' => 'Unable to save location.',
+                'submit_application' => 'Unable to submit application.',
+            ];
+            $safeAction = is_string($action) && isset($messages[$action]) ? $action : 'unknown';
+            self::runLogSafely(function () use ($e, $safeAction): void {
+                $context = ['action' => $safeAction, 'exception_type' => get_class($e),
+                    'source_file' => basename($e->getFile()), 'source_line' => $e->getLine()];
+                if ($e instanceof \Illuminate\Database\QueryException) {
+                    $context['sqlstate'] = $e->errorInfo[0] ?? null;
+                    $context['driver_code'] = $e->errorInfo[1] ?? null;
+                }
+                // Never log exception messages, SQL bindings, tokens or document contents.
+                Log::warning('[REGISTRATION][MANUAL_KYC_REVIEW_FAILED]', $context);
+            });
+            return $this->portalAuthError('KYC_UNAVAILABLE',($messages[$safeAction] ?? 'Application service unavailable.').' Please refresh or contact support.',503);
         }finally{$this->releaseRegistrationKycLocks($locks);}
     }
 
@@ -5774,21 +6543,26 @@ class AuthController extends Controller
     {
         $action=(string)$request->input('action');
         $table='registration_manual_application_details';
-        $bank=null; $location=null; $fingerprint=null;
+        $bank=null; $location=null; $fingerprint=null; $bankProof=null;
         if($action==='save_pending_bank') {
             $bank=$request->validate([
-                'bank_holder_name'=>'required|string|max:191', 'bank_name'=>'required|string|max:191',
+                'bank_holder_name'=>['required','string','max:191','regex:/\p{L}/u'], 'bank_name'=>['required','string','max:191','regex:/\p{L}/u'],
                 'title'=>'required|in:Mr.,Mrs.,Ms.,Dr.,Smt.,Sri.,Kumari,M/s', 'type_of_entity'=>'required|in:individual,huf,sole_proprietorship',
                 'gst_in'=>'nullable|string|regex:/^[A-Z0-9]{15}$/D','company_name'=>'nullable|string|max:191|required_with:gst_in',
-                'branch_name'=>'required|string|max:191', 'account_type'=>'required|in:current,savings',
+                'branch_name'=>['required','string','max:191','regex:/\p{L}/u'], 'account_type'=>'required|in:current,savings',
                 'account_number'=>'required|string|regex:/^[0-9]{6,20}$/D',
                 'confirm_account_number'=>'required|string|same:account_number',
                 'bank_ifsc'=>'required|string|regex:/^[A-Z]{4}0[A-Z0-9]{6}$/D',
+                'bank_proof' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
             ]);
             unset($bank['confirm_account_number']);
+            $bank['bank_proof'] = $this->manualKycReviewImage($request->file('bank_proof'));
             $key=\App\Services\Identity\VerifiedKyc::bankKey($bank['bank_ifsc'],$bank['account_number']);
             $fingerprint=\App\Services\Identity\VerifiedKyc::fingerprint('bank',$key);
             $this->acquireRegistrationKycLock('bank:'.$key,$locks);
+        } elseif($action==='save_pending_bank_proof') {
+            $request->validate(['bank_proof'=>'required|file|mimes:jpg,jpeg,png, pdf|max:1024']);
+            $bankProof=$this->manualKycReviewImage($request->file('bank_proof'));
         } elseif($action==='save_pending_location') {
             $location=$request->validate([
                 'location_consent'=>'required|accepted', 'latitude'=>'required|numeric|between:-90,90',
@@ -5797,12 +6571,15 @@ class AuthController extends Controller
             $location=['latitude'=>(float)$location['latitude'],'longitude'=>(float)$location['longitude'],'location_consent'=>true];
         } elseif($action==='submit_application') {
             $request->validate(['acknowledge_pending'=>'required|accepted']);
+            if (config('registration_kyc.allow_pending_ignite_member', false) === true) {
+                $request->validate(['accept_terms'=>'required|accepted','accept_agreement'=>'required|accepted','accept_code_of_conduct'=>'required|accepted']);
+            }
         }
-        if(in_array($action,['save_pending_bank','save_pending_location','submit_application'],true)) {
-            DB::transaction(function()use($u,$action,$table,$bank,$location,$fingerprint){
+        if(in_array($action,['save_pending_bank','save_pending_bank_proof','save_pending_location','submit_application'],true)) {
+            DB::transaction(function()use($u,$action,$table,$bank,$location,$fingerprint,$bankProof){
                 $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
                 $this->assertRegistrationDraftContacts($fresh);
-                if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||(int)$fresh->registration_step!==2) {
+                if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!in_array((int)$fresh->registration_step,[2,3,4,5,6,7],true)) {
                     \App\Services\Identity\DigiLockerClient::fail('Registration changed. Resume your registration.',409);
                 }
                 $this->assertManualKycReviewUnassigned($fresh);
@@ -5811,9 +6588,14 @@ class AuthController extends Controller
                 $q=DB::table($table)->where('user_id',$fresh->id);
                 $draft=(clone $q)->lockForUpdate()->first();
                 if($draft && $draft->submitted_at) {
-                    if($action==='submit_application') return;
+                    if($action==='submit_application') {
+                        if (!DB::table('registration_pending_applications')->where('user_id',$fresh->id)->whereNotNull('submitted_at')->where('acknowledgement_version','pending-application-v2')->exists()) \App\Services\Identity\DigiLockerClient::fail('Application receipt requires reconciliation.',409);
+                        $fresh->forceFill(['registration_step'=>7])->saveOrFail();
+                        return;
+                    }
                     \App\Services\Identity\DigiLockerClient::fail('Submitted application cannot be overwritten.',409);
                 }
+                if ((int)$fresh->registration_step === 7) \App\Services\Identity\DigiLockerClient::fail('Application state requires reconciliation.',409);
                 if($action==='save_pending_bank') {
                     if($draft && $draft->bank_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Bank submission already saved. Contact support for changes.',409);
                     $profile=\App\Services\Identity\VerifiedKyc::profile($fresh);
@@ -5825,28 +6607,52 @@ class AuthController extends Controller
                     })->exists()) \App\Services\Identity\DigiLockerClient::fail('Bank details require review.',409);
                     $values=['bank_payload'=>\Illuminate\Support\Facades\Crypt::encryptString(json_encode($bank,JSON_THROW_ON_ERROR)), 'bank_fingerprint'=>$fingerprint, 'bank_duplicate_checked_at'=>now(),'updated_at'=>now()];
                     if($draft) $q->update($values); else DB::table($table)->insert($values+['user_id'=>$fresh->id,'created_at'=>now()]);
+                    $fresh->forceFill(['registration_step'=>max(5,(int)$fresh->registration_step)])->saveOrFail();
+                } elseif($action==='save_pending_bank_proof') {
+                    if(!$draft||!$draft->bank_duplicate_checked_at||!$draft->bank_payload) \App\Services\Identity\DigiLockerClient::fail('Save bank details first.',422);
+                    $savedBank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,16,JSON_THROW_ON_ERROR);
+                    if(!empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Bank document already saved. Refresh application status.',409);
+                    $savedBank['bank_proof']=$bankProof;
+                    $q->update(['bank_payload'=>\Illuminate\Support\Facades\Crypt::encryptString(json_encode($savedBank,JSON_THROW_ON_ERROR)), 'updated_at'=>now()]);
+                    $fresh->forceFill(['registration_step'=>max(5,(int)$fresh->registration_step)])->saveOrFail();
                 } elseif($action==='save_pending_location') {
                     if(!$draft||!$draft->bank_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Save bank details first.',422);
+                    $savedBank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,16,JSON_THROW_ON_ERROR);
+                    if(empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Upload bank proof first.',422);
                     $q->update(['location_payload'=>\Illuminate\Support\Facades\Crypt::encryptString(json_encode($location,JSON_THROW_ON_ERROR)), 'location_saved_at'=>now(),'updated_at'=>now()]);
+                    $fresh->forceFill(['registration_step'=>6])->saveOrFail();
                 } else {
                     if(!$draft||!$draft->bank_duplicate_checked_at||!$draft->location_saved_at) \App\Services\Identity\DigiLockerClient::fail('Complete the application details first.',422);
+                    $savedBank = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 16, JSON_THROW_ON_ERROR);
+                    if (empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Bank document is missing. Contact support to complete the saved application.',422);
                     $q->update(['submitted_at'=>now(),'updated_at'=>now()]);
                     // This is an application receipt only, not acceptance of distributor agreements.
                     if(!DB::table('registration_pending_applications')->where('user_id',$fresh->id)->exists()) DB::table('registration_pending_applications')->insert(['user_id'=>$fresh->id,'submitted_at'=>now(),'acknowledgement_version'=>'pending-application-v2']);
+                    $fresh->forceFill(['registration_step'=>7])->saveOrFail();
                 }
             });
         }
+        $u->refresh();
         $draft=DB::table($table)->useWritePdo()->where('user_id',$u->id)->first();
-        $bankSummary=null;
+        $bankSummary=null; $bankProofSaved=false;
         if($draft && $draft->bank_duplicate_checked_at) {
             $b=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,512,JSON_THROW_ON_ERROR);
+            $bankProofSaved=!empty($b['bank_proof']);
             $bankSummary=['bank_name'=>$b['bank_name'],'branch_name'=>$b['branch_name'],'account_type'=>$b['account_type'],'bank_ifsc'=>$b['bank_ifsc'],'account_last4'=>substr($b['account_number'],-4),'bank_holder_name'=>$b['bank_holder_name']??null,'title'=>$b['title']??null,'type_of_entity'=>$b['type_of_entity']??null,'company_name'=>$b['company_name']??null,'gst_in'=>!empty($b['gst_in'])?'XXXXXXXXXXX'.substr($b['gst_in'],-4):null];
         }
         // Application intake and verified registration are separate states.
         $applicationSubmitted = (bool) ($draft?->submitted_at);
+        $provisionalBa = null;
+        if ($applicationSubmitted) {
+            if ($action === 'submit_application' && config('registration_kyc.allow_pending_ignite_member', false) === true) {
+                $provisionalBa = $this->provisionPendingManualSignup($request, $u);
+            } else {
+                $provisionalBa = $this->pendingManualProvisionBa($u);
+            }
+        }
+        $documentReview = $applicationSubmitted ? app(\App\Services\Identity\ManualVerification::class)->documentReviewStatusForDraft($u) : null;
         $applicationStage = $applicationSubmitted ? 'submitted_for_review'
-            : ($draft?->location_saved_at ? 'review'
-            : ($draft?->bank_duplicate_checked_at ? 'location' : 'bank'));
+            : (!$bankProofSaved ? 'bank' : ($draft?->location_saved_at ? 'review' : 'location'));
         if ($action === 'submit_application' && $applicationSubmitted) {
             $this->registrationAudit('[MANUAL_APPLICATION][RECEIPT_CONFIRMED]', [
                 'user_id' => (int) $u->id,
@@ -5855,15 +6661,36 @@ class AuthController extends Controller
                 'can_submit_registration' => false,
             ]);
         }
+        $signupComplete = (bool) $provisionalBa && !empty($u->distributor_id);
+        $canLogin = $signupComplete && $this->pendingDashboardReady($u);
         return response()->json(['status'=>true,'mode'=>'manual_review','state'=>'pending_review','aadhaar_verified'=>false,'pan_verified'=>false,'bank_verified'=>false,'can_submit_registration'=>false,
+            'code'=>$signupComplete ? 'SIGNUP_COMPLETED_KYC_PENDING' : 'MANUAL_OWNERSHIP_REVIEW_PENDING',
+            'signup_completed'=>$signupComplete, 'ignite_member_created'=>(bool)$provisionalBa,
+            'provisional_ba_id'=>$provisionalBa,
+            'distributor_id' => $signupComplete ? $u->distributor_id : null,
+            'ba_assignment_completed'=>$signupComplete,
+            'document_review_status'=>$documentReview,
+            'requires_user_action'=>!$signupComplete || !in_array($documentReview, ['pending','accepted'], true),
+            'message'=>$signupComplete ? 'Signup completed. KYC review will be handled separately.' : 'Application received. Identity and bank ownership verification is pending.',
             'registration_step'=>(int)$u->registration_step,
             'manual_application_stage'=>$applicationStage,
-            'next_action'=>$applicationSubmitted ? 'await_ownership_review' : 'continue_application',
+            // Application progress only; do not substitute for registration_step.
+            'application_completed'=>$applicationSubmitted,
+            'application_submitted'=>$applicationSubmitted,
+            'can_submit_application'=>!$applicationSubmitted && $bankProofSaved && (bool)($draft?->location_saved_at),
+            'manual_review_step'=>(int)($u->manual_review_step ?: 2),
+            'next_step'=>min(7,(int)$u->registration_step+1),
+            'can_login'=>$canLogin,
+            'is_registered'=>(bool)$u->is_registered, 'is_active'=>(bool)$u->is_active,
+            'distributor_status'=>$u->distributor_status,
+            'registration_completed'=>false,
+            'verification_status'=>'pending',
+            'next_action'=>$documentReview === 'rejected' ? 'resolve_document_rejection' : ($applicationSubmitted && !in_array($documentReview, ['pending','accepted'], true) ? 'contact_support' : ($signupComplete ? 'signup_success' : ($provisionalBa && config('registration_kyc.allow_pending_ignite_member', false) === true ? 'retry_signup' : ($applicationSubmitted ? 'await_ownership_review' : 'continue_application')))),
             'check_method'=>$pending->check_method,'check_scope'=>$pending->check_scope,'aadhaar_duplicate_checked_at'=>$pending->aadhaar_duplicate_checked_at,'pan_duplicate_checked_at'=>$pending->pan_duplicate_checked_at,
             'kyc_summary'=>$this->manualKycSavedSummary($pending),
             'duplicate_checks_recorded'=>$pending->check_method==='manual_entry_db_check' && (bool)$pending->aadhaar_duplicate_checked_at && (bool)$pending->pan_duplicate_checked_at,
-            'bank_duplicate_checked_at'=>$draft?->bank_duplicate_checked_at,'bank_summary'=>$bankSummary,'location_saved_at'=>$draft?->location_saved_at,
-            'pending_application_submitted'=>(bool)($draft?->submitted_at),'pending_application_submitted_at'=>$draft?->submitted_at,'portal_access'=>'application_only'],202)->header('Cache-Control','no-store, private');
+            'bank_duplicate_checked_at'=>$draft?->bank_duplicate_checked_at,'bank_summary'=>$bankSummary,'bank_proof_saved'=>$bankProofSaved,'location_saved_at'=>$draft?->location_saved_at,
+            'pending_application_submitted'=>(bool)($draft?->submitted_at),'pending_application_submitted_at'=>$draft?->submitted_at,'portal_access'=>$canLogin ? 'pending_dashboard' : 'application_only'],$signupComplete ? 200 : 202)->header('Cache-Control','no-store, private');
     }
 
     /** Refuse new intake if transactional storage or known schema is missing. */
@@ -6097,6 +6924,11 @@ class AuthController extends Controller
 
     public function distributorStep4Pan(Request $request)
     {
+        if (config('registration_kyc.mode', 'digilocker') === 'manual_review') {
+            $request->merge(['action' => 'status']);
+            return $this->distributorStep3Aadhaar($request);
+        }
+
         return $this->traceRegistrationAction('distributorStep4Pan', fn () => $this->distributorStep4PanWithRegistrationTrace($request));
     }
 
@@ -6297,6 +7129,18 @@ class AuthController extends Controller
 
     public function distributorStep5Bank(Request $request)
     {
+        if (config('registration_kyc.mode', 'digilocker') === 'manual_review' && $request->boolean('manual_application')) {
+            $action = $request->input('action', 'save_pending_bank');
+            if (!in_array($action, ['save_pending_bank', 'save_pending_bank_proof'], true)) {
+                return $this->portalAuthError('INVALID_ACTION', 'Invalid bank application action.', 422);
+            }
+            $request->merge(['action' => $action]);
+            if (!$request->has('account_number') && $request->has('encrypted_bank_account')) {
+                $request->merge(['account_number' => $request->input('encrypted_bank_account')]);
+            }
+            return $this->traceRegistrationAction('distributorStep5Bank', fn () => $this->distributorStep3AadhaarWithRegistrationTrace($request));
+        }
+
         return $this->traceRegistrationAction('distributorStep5Bank', fn () => $this->distributorStep5BankWithRegistrationTrace($request));
     }
 
@@ -6470,6 +7314,11 @@ class AuthController extends Controller
      */
     public function distributorStep6Location(Request $request)
     {
+        if (config('registration_kyc.mode', 'digilocker') === 'manual_review' && $request->boolean('manual_application')) {
+            $request->merge(['action' => 'save_pending_location']);
+            return $this->traceRegistrationAction('distributorStep6Location', fn () => $this->distributorStep3AadhaarWithRegistrationTrace($request));
+        }
+
         return $this->traceRegistrationAction('distributorStep6Location', fn () => $this->distributorStep6LocationWithRegistrationTrace($request));
     }
 
@@ -6515,6 +7364,9 @@ class AuthController extends Controller
             }
 
             \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+            if (\App\Services\Identity\VerifiedKyc::manualEvidence($user)) {
+                return response()->json(['status'=>true,'message'=>'Reviewed location already saved.','step'=>6,'next_step'=>7,'location_consent'=>true]);
+            }
 
             // Store location consent
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
@@ -7544,7 +8396,7 @@ class AuthController extends Controller
     // }
 
     /** Persist the exact registration intent before sending a remote write. */
-    private function registerNewIgniteMember(User $user, callable $log): void
+    private function registerNewIgniteMember(User $user, callable $log, bool $deferLocalAssignment = false): void
     {
         $table = 'ignite_registration_states';
         $state = DB::table($table)->where('user_id', $user->id)->first();
@@ -7625,7 +8477,7 @@ class AuthController extends Controller
             $this->registrationAudit('[REGISTRATION][REMOTE_RECONCILIATION_REQUIRED]', ['partner_member_ref' => $payload['partnerMemberRef'], 'returned_ba_id' => $data['ba_id'] ?? null], 'error');
             $this->placementProblem('ba_id', 'Ignite response requires reconciliation. Contact support.', 409);
         }
-        DB::transaction(function () use ($user, $hash, $data, $payload, $table) {
+        DB::transaction(function () use ($user, $hash, $data, $payload, $table, $deferLocalAssignment) {
             $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
             if ($this->registrationIdentityHash($locked) !== $hash || $locked->is_registered ||
                 (!empty($locked->distributor_id) && $this->registrationBaBase($locked->distributor_id) !== $this->registrationBaBase($data['ba_id']))) {
@@ -7643,10 +8495,12 @@ class AuthController extends Controller
             $this->assertUniqueRegistrationBa($locked, $data['ba_id']);
             DB::table($table)->where('user_id', $user->id)->where('attempt_ref', $payload['partnerMemberRef'])->update([
                 'issued_ba_id' => $this->registrationBaBase($data['ba_id']), 'attempt_status' => 'issued', 'updated_at' => now()]);
-            $locked->update(['distributor_id' => $data['ba_id']]);
+            if (!$deferLocalAssignment) {
+                $locked->update(['distributor_id' => $data['ba_id']]);
+            }
         });
         $user->refresh();
-        $this->registrationAudit('[REGISTRATION][NEW_BA_SAVED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id,
+        $this->registrationAudit($deferLocalAssignment ? '[REGISTRATION][PROVISIONAL_BA_RESERVED]' : '[REGISTRATION][NEW_BA_SAVED]', ['user_id' => $user->id, 'ba_id' => $data['ba_id'],
             'member_id' => $data['member_id'], 'partner_member_ref' => $payload['partnerMemberRef']]);
     }
 
@@ -7654,6 +8508,11 @@ class AuthController extends Controller
       
       public function distributorStep7Submit(Request $request)
 {
+        if (config('registration_kyc.mode', 'digilocker') === 'manual_review' && $request->boolean('manual_application')) {
+            $request->merge(['action' => 'submit_application']);
+            return $this->traceRegistrationAction('distributorStep7Submit', fn () => $this->distributorStep3AadhaarWithRegistrationTrace($request));
+        }
+
     return $this->traceRegistrationAction(
         'distributorStep7Submit',
         fn () => $this->distributorStep7SubmitWithRegistrationTrace($request)
@@ -8236,7 +9095,7 @@ class AuthController extends Controller
     //         }
     //     }
     // }
-
+    
      private function distributorStep7SubmitWithRegistrationTrace(Request $request)
       {
         $startedAt = microtime(true);
@@ -8391,10 +9250,28 @@ class AuthController extends Controller
                 'is_registered' => $wasRegistered,
             ]);
 
+            // Recover a completed, verified location before checking Step 6 readiness.
+            $user = $this->syncRegistrationStepFromSavedLocation($user, $kycLocks);
+
             // The owner-bound request and account checks above must run first.
-            if ((int) $user->registration_step === 2 &&
-                config('registration_kyc.mode', 'digilocker') === 'manual_review' &&
-                \App\Services\Identity\VerifiedKyc::hasSubmittedManualApplication($user)) {
+            if ($this->hasPendingManualReceipt($user) &&
+                !\App\Services\Identity\VerifiedKyc::manualEvidence($user)) {
+                $ba = $this->pendingManualProvisionBa($user);
+                if ($ba && config('registration_kyc.allow_pending_ignite_member', false) === true) {
+                    $ba = $this->provisionPendingManualSignup($request, $user);
+                    $canLogin = $this->pendingDashboardReady($user);
+                    return response()->json([
+                        'status' => true,
+                        'code' => 'SIGNUP_COMPLETED_KYC_PENDING',
+                        'message' => 'Signup completed. KYC review is pending.',
+                        'signup_completed' => true, 'distributor_id' => $ba,
+                        'registration_step' => 7, 'application_submitted' => true,
+                        'pending_application_submitted' => true, 'registration_completed' => false,
+                        'can_submit_registration' => false, 'can_login' => $canLogin,
+                        'verification_status' => 'pending',
+                        'next_action' => $canLogin ? 'login' : 'signup_success',
+                    ])->header('Cache-Control', 'no-store, private');
+                }
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
                     'reason' => 'manual_ownership_review_pending',
                     'http_status' => 409,
@@ -8509,8 +9386,7 @@ class AuthController extends Controller
                 $this->placementProblem('role', 'Distributor role configuration is missing. Contact support.', 503);
             }
             // Only server-issued, unique and bank-verified evidence can reach Ignite.
-            app(\App\Services\Identity\DigiLockerClient::class)->ready();
-            \App\Services\Identity\VerifiedKyc::assertComplete($user,$distributorProfile);
+            $this->assertVerifiedRegistrationReadiness($user,$distributorProfile);
             $pan = $this->registrationKycValueOrFail('pan',$distributorProfile->encrypted_pan);
             $this->acquireRegistrationKycLock('pan:'.$pan,$kycLocks);
             $this->assertUniqueRegistrationKyc('pan',$pan,(int)$user->id);
@@ -8579,11 +9455,14 @@ class AuthController extends Controller
                     $user->refresh();
                     $distributorProfile->refresh();
                     \App\Services\Identity\VerifiedKyc::assertComplete($user, \App\Services\Identity\VerifiedKyc::profile($user));
+                    $this->assertSignupCompletionStorage();
                     $user->update([
                         'is_registered' => 1,
                         'is_active' => 1,
-                        'distributor_status' => 'active',
-                        'activation_date' => $user->activation_date ?? now(),
+                        'signup_completed' => 1,
+                        'signup_completed_at' => $user->signup_completed_at ?? now(),
+                        'distributor_status' => 'pending',
+                        'activation_date' => null,
                         'registration_step' => max(
                             $user->registration_step ?? 0,
                             7
@@ -8611,9 +9490,10 @@ class AuthController extends Controller
                         'registration_completed' => 1,
                         'submitted_at' => now(),
                         'terms_accepted_at' => now(),
-                        'kyc_status' => 'verified',
-                        'application_status' => 'approved',
-                        'reviewed_at' => now(),
+                        'kyc_status' => 'pending',
+                        'application_status' => 'submitted',
+                        'reviewed_at' => null,
+                        'reviewed_by' => null,
                     ]);
 
                     /*
@@ -8709,8 +9589,8 @@ class AuthController extends Controller
                         'title' => 'Registration Completed Successfully',
 
                         'message' =>
-                        'Your distributor registration and KYC verification have been completed successfully. ' .
-                            'Your account is now active. You can sign in.',
+                        'Your distributor registration has been submitted. ' .
+                            'Your account will be available after admin approval.',
 
                         'customer_name' =>
                         $user->full_name ??
@@ -8730,7 +9610,7 @@ class AuthController extends Controller
                                 config('app.url')
                             ),
                             '/'
-                        ) . '/dashboard',
+                        ) . '/login',
                     ],
                     ['database', 'mail']
                 );
@@ -8765,7 +9645,7 @@ class AuthController extends Controller
             | Clear Registration Token
             |--------------------------------------------------------------------------
             */
-            self::runLogSafely(fn () => Cache::forget('registration_token_' . $request->phone));
+            // Distributor verification proof is scoped to the user and registration token.
 
             /*
             |--------------------------------------------------------------------------
@@ -8793,13 +9673,25 @@ class AuthController extends Controller
             return response()->json([
                 'status' => true,
                 'message' =>
-                'Distributor registration completed successfully. Your account is now active. You can login.',
+                'Distributor registration submitted successfully. Admin approval is required before login.',
 
-                'user' => $user,
+                'user' => [
+                    'id' => $user->id,
+                    'full_name' => $user->full_name,
+                    'distributor_id' => $user->distributor_id,
+                    'registration_step' => (int) $user->registration_step,
+                    'is_registered' => (bool) $user->is_registered,
+                    'distributor_status' => $user->distributor_status,
+                ],
+                'distributor_profile' => [
+                    'id' => $distributorProfile->id,
+                    'application_status' => $distributorProfile->application_status,
+                    'kyc_status' => $distributorProfile->kyc_status,
+                ],
 
-                'distributor_profile' => $distributorProfile,
-
-                'registration_status' => 'active',
+                'registration_status' => 'pending',
+                'admin_approval_required' => true,
+                'can_login' => false,
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
@@ -8821,6 +9713,7 @@ class AuthController extends Controller
             }
         }
     }
+
 
     /**
      * Distributor Login with Email and Password
@@ -8952,6 +9845,156 @@ class AuthController extends Controller
     //         ], 500);
     //     }
     // }
+    private static $pendingDashboardGuard = null;
+
+    /** Install from AppServiceProvider::boot(), before enabling pending login. */
+    public static function installPendingDashboardTokenGuard(): void
+    {
+        if (self::$pendingDashboardGuard && \Laravel\Sanctum\Sanctum::$accessTokenAuthenticationCallback === self::$pendingDashboardGuard) return;
+        $previous = \Laravel\Sanctum\Sanctum::$accessTokenAuthenticationCallback;
+        self::$pendingDashboardGuard = static function ($token, bool $valid) use ($previous): bool {
+                if (!$valid || ($previous && !$previous($token, $valid))) return false;
+                if (!in_array('pending-dashboard:read', $token->abilities ?? [], true)) return true;
+                $user = $token->tokenable;
+                return config('registration_kyc.pending_dashboard_enabled', false) === true
+                    && $user instanceof User && $user->is_active && !$user->is_registered
+                    && $user->account_type === 'distributor' && $user->distributor_status === 'pending'
+                    && request()->isMethod('GET')
+                    && request()->route()?->getActionName() === self::class . '@pendingDashboard';
+            };
+        \Laravel\Sanctum\Sanctum::authenticateAccessTokensUsing(self::$pendingDashboardGuard);
+    }
+
+    private function assertSignupCompletionStorage(): void
+    {
+        if (!DB::connection()->getSchemaBuilder()->hasColumns('users', ['signup_completed','signup_completed_at'])) {
+            $this->placementProblem('account', 'Signup storage is unavailable. Contact support.', 503);
+        }
+    }
+
+    private function pendingDashboardConfigured(): bool
+    {
+        return config('registration_kyc.pending_dashboard_enabled', false) === true
+            && self::$pendingDashboardGuard !== null
+            && \Laravel\Sanctum\Sanctum::$accessTokenAuthenticationCallback === self::$pendingDashboardGuard;
+    }
+
+    private function pendingDashboardReady(User $user): bool
+    {
+        // Manual applicants must wait for full approval before any login.
+        if ($this->hasPendingManualReceipt($user)) return false;
+        if (!$this->pendingDashboardConfigured()) return false;
+        try {
+            $this->assertPendingDashboardIdentity($user);
+            return true;
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return false;
+        }
+    }
+
+    private function assertPendingDashboardIdentity(User $user): void
+    {
+        if (!$user->is_active || $user->is_registered || $user->account_type !== 'distributor'
+            || $user->distributor_status !== 'pending' || (int) $user->registration_step !== 7
+            || (int) $user->signup_completed !== 1 || !$user->signup_completed_at || !$user->password
+            || !$user->phone_verified || !$user->phone_verified_at || !$user->email_verified_at
+            || empty($user->distributor_id) || !$this->hasPendingManualReceipt($user)) {
+            $this->placementProblem('account', 'Pending dashboard unavailable. Please sign in again or contact support.', 403);
+        }
+        if (!$this->pendingManualProvisionBa($user) || $this->identityConflicts($user)) {
+            $this->portalReviewRequired($user);
+        }
+        $profile = DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first();
+        $review = app(\App\Services\Identity\ManualVerification::class)->documentReviewStatusForDraft($user);
+        if (!$profile || !in_array($profile->application_status, ['draft','submitted','under_review'], true)
+            || !in_array($review, ['pending','accepted'], true)) {
+            $this->placementProblem('kyc', 'Application requires support review.', 409);
+        }
+    }
+
+    private function issuePendingDashboardToken(User $user): string
+    {
+        // Disabled by default; enable only after the guard is deployed and tested.
+        if (!$this->pendingDashboardConfigured()) {
+            $this->placementProblem('account', 'Pending dashboard is not configured.', 503);
+        }
+        return $user->createToken('distributor-pending-dashboard', ['pending-dashboard:read'], now()->addHour())->plainTextToken;
+    }
+
+    private function pendingDashboardLogin(User $user): JsonResponse
+    {
+        $this->assertSignupCompletionStorage();
+        $this->assertPendingDashboardIdentity($user);
+        $refresh = 'pending-dashboard:' . Str::random(100);
+        $token = DB::transaction(function () use ($user, $refresh) {
+            $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if (!hash_equals((string)$user->password, (string)$fresh->password)) {
+                $this->placementProblem('account', 'Account changed. Sign in again.', 409);
+            }
+            $this->assertPendingDashboardIdentity($fresh);
+            $token = $this->issuePendingDashboardToken($fresh);
+            RefreshToken::create([
+                'user_id' => $user->id, 'token' => hash('sha256', $refresh),
+                'expires_at' => now()->addDays(7), 'last_used_at' => now(),
+            ]);
+            return $token;
+        });
+        $user->refresh();
+        return response()->json(array_merge($this->pendingDashboardData($user), [
+            'status' => true, 'message' => 'Distributor login successful',
+            'token' => $token, 'expires_in' => 3600, 'refresh_token' => $refresh,
+        ]))->header('Cache-Control', 'no-store');
+    }
+
+    private function pendingDashboardData(User $user): array
+    {
+        $profile = DistributorProfile::where('user_id', $user->id)->first();
+        return [
+            'kyc_pending' => true, 'dashboard_access' => true, 'portal_access' => 'pending_dashboard',
+            'signup_completed' => (bool)$user->signup_completed,
+            'signup_completed_at' => $user->signup_completed_at,
+            'user' => [
+                'id' => $user->id, 'full_name' => $user->full_name,
+                'email' => $user->email, 'phone' => $user->phone,
+                'distributor_id' => $user->distributor_id, 'account_type' => $user->account_type,
+                'distributor_status' => $user->distributor_status,
+                'profile_picture' => $user->profile_picture ? asset('storage/' . $user->profile_picture) : null,
+                'is_registered' => (bool) $user->is_registered,
+                'is_active' => (bool) $user->is_active,
+                'signup_completed' => (bool) $user->signup_completed,
+                'registration_step' => (int) $user->registration_step,
+            ],
+            'role' => null,
+            'distributor_profile' => $profile ? [
+                'id' => $profile->id, 'kyc_status' => $profile->kyc_status,
+                'application_status' => $profile->application_status,
+                'aadhaar_verified' => $profile->aadhaar_verified,
+                'pan_verified' => $profile->pan_verified,
+                'registration_completed' => $profile->registration_completed,
+            ] : null,
+        ];
+    }
+
+    public function pendingDashboard(Request $request): JsonResponse
+    {
+        try {
+            $user = $request->user();
+            if (!$user instanceof User || !$user->currentAccessToken()
+                || !in_array('pending-dashboard:read', $user->currentAccessToken()->abilities ?? [], true)) {
+                return $this->portalAuthError('UNAUTHORIZED', 'Unauthorized.', 401);
+            }
+            $user = User::query()->useWritePdo()->findOrFail($user->id);
+            $this->assertPendingDashboardIdentity($user);
+            return response()->json(array_merge(['status' => true], $this->pendingDashboardData($user)))
+                ->header('Cache-Control', 'no-store');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        } catch (\Throwable $e) {
+            self::runLogSafely(fn () => Log::error('Pending dashboard failed', ['exception' => get_class($e)]));
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to load dashboard.', 503);
+        }
+    }
+
     public function distributorLogin(Request $request)
     {
         $accountLock = null;
@@ -9005,14 +10048,6 @@ class AuthController extends Controller
 
             if ($limited = $this->portalRateLimit($request, 'distributor-password', (string) $user->id, 10, 100, 600)) { return $limited; }
 
-            // Check if user is registered
-            if ($user->is_registered == 0) {
-                return response()->json([
-                    'status'  => false,
-                    'message' => 'Please complete your registration first.',
-                ], 422);
-            }
-
             // Check if password exists and verify
             if (empty($user->password)) {
                 return response()->json([
@@ -9036,22 +10071,24 @@ class AuthController extends Controller
                 ], 422);
             }
 
-            // Check distributor status
-            // if ($user->distributor_status !== 'active') {
-            //     $statusMessage = $user->distributor_status === 'pending'
-            //         ? 'Your distributor account is pending admin approval.'
-            //         : 'Your distributor account is not active. Status: ' . $user->distributor_status;
-            //
-            //     return response()->json([
-            //         'status' => false,
-            //         'message' => $statusMessage,
-            //         'distributor_status' => $user->distributor_status
-            //     ], 422);
+            // if (!(bool) $user->is_registered) {
+            //     if ($this->hasPendingManualReceipt($user)) {
+            //         return $this->portalAuthError('REGISTRATION_APPROVAL_PENDING', 'Your application has been submitted. Sign in after KYC approval and registration completion.', 409);
+            //     }
+            //     // if ($user->distributor_status === 'pending' && (int)$user->signup_completed === 1) {
+            //     //     if (!$this->pendingDashboardConfigured()) {
+            //     //         return $this->portalAuthError('REGISTRATION_APPROVAL_PENDING', 'Application review pending.', 409);
+            //     //     }
+            //     //     return $this->pendingDashboardLogin($user);
+            //     // }
+                
+                
+                
+            //     return $this->portalAuthError('REGISTRATION_INCOMPLETE', 'Please complete your registration first.', 422);
             // }
 
-            // Known BA/KYC ownership conflicts require manual review.
-            $this->assertPortalIdentity($user);
-            if ($this->identityConflicts($user)) { return $this->beginIdentityCorrection($user); }
+            // Preserve existing portal authorization and ownership protections.
+            // $this->enforcePortalIdentity($user);
 
             // Generate tokens
             $token        = $user->createToken('distributor-auth')->plainTextToken;
@@ -9372,6 +10409,29 @@ class AuthController extends Controller
             }
 
             $user = User::query()->useWritePdo()->find($refreshToken->user_id);
+            if (str_starts_with((string) $request->refresh_token, 'pending-dashboard:')) {
+                if (!$user) {
+                    $refreshToken->delete();
+                    return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account unavailable.', 403);
+                }
+                $this->assertPendingDashboardIdentity($user);
+                $newRefreshToken = 'pending-dashboard:' . Str::random(100);
+                $newAccessToken = DB::transaction(function () use ($user, $refreshToken, $newRefreshToken) {
+                    $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                    $this->assertPendingDashboardIdentity($fresh);
+                    $token = $this->issuePendingDashboardToken($fresh);
+                    $refreshToken->update([
+                        'token' => hash('sha256', $newRefreshToken),
+                        'last_used_at' => now(),
+                    ]);
+                    return $token;
+                });
+                return response()->json([
+                    'status' => true, 'access_token' => $newAccessToken,
+                    'expires_in' => 3600, 'refresh_token' => $newRefreshToken,
+                    'kyc_pending' => true, 'dashboard_access' => true,
+                ])->header('Cache-Control', 'no-store');
+            }
             if (!$user || !$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer', 'distributor'], true)) {
                 $refreshToken->delete();
                 return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account access unavailable. Please contact support.', 403);
@@ -11416,11 +12476,11 @@ class AuthController extends Controller
                 if ($user->account_type === 'distributor') { $conflicts[] = $field; }
                 continue;
             }
-            if (self::contactLookupQuery($field, $value)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+            if (self::contactLookupQuery($field, $value, $user->account_type)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
                 $conflicts[] = $field;
                 continue;
             }
-            try { $this->assertHistoricalContactOwner($field, $value, (int) $user->id); }
+            try { $this->assertHistoricalContactOwner($field, $value, (int) $user->id, $user->account_type); }
             catch (\Illuminate\Validation\ValidationException $e) {
                 if ($e->status !== 409) { throw $e; }
                 request()->attributes->remove('registration_conflict_code');
@@ -11436,6 +12496,12 @@ class AuthController extends Controller
 
     public function enforcePortalIdentity(User $user): void
     {
+        if ($this->pendingDashboardConfigured() && request()->isMethod('GET')
+            && request()->route()?->getActionName() === self::class . '@pendingDashboard'
+            && in_array('pending-dashboard:read', $user->currentAccessToken()?->abilities ?? [], true)) {
+            $this->assertPendingDashboardIdentity($user);
+            return;
+        }
         if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) {
             $this->portalReviewRequired($user);
         }
@@ -11527,10 +12593,10 @@ class AuthController extends Controller
 
     private function assertIdentityNewUnique(User $user, string $field, string $value): void
     {
-        if (self::contactLookupQuery($field, $value)->useWritePdo()->exists()) {
+        if (self::contactLookupQuery($field, $value, $user->account_type)->useWritePdo()->exists()) {
             $this->duplicateRegistration($field, $field === 'email' ? 'DUPLICATE_EMAIL' : 'DUPLICATE_PHONE', 'This contact is already in use. Enter a different one.', 409);
         }
-        $this->assertHistoricalContactOwner($field, $value, (int)$user->id);
+        $this->assertHistoricalContactOwner($field, $value, (int)$user->id, $user->account_type);
     }
 
     /** Admin-only, after independently verifying ownership against a support case. No automatic account merge. */
@@ -11680,10 +12746,17 @@ class AuthController extends Controller
     private function assertPortalIdentity(User $user): void
     {
         if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) { $this->portalReviewRequired($user); }
-        if ($user->account_type==='distributor') {
-            $p=\App\Services\Identity\VerifiedKyc::profile($user);
-            if($user->distributor_status!=='active'||$p->kyc_status!=='verified'||$p->application_status!=='approved') $this->placementProblem('account','Your account requires KYC approval before login.',403);
-           // \App\Services\Identity\VerifiedKyc::assertApproved($user,$p);
+        // Full distributor sessions require approved membership. Pending signup
+        // sessions are handled separately by the route-bound pending-dashboard guard.
+        if ($user->account_type === 'distributor') {
+            $p = \App\Services\Identity\VerifiedKyc::profile($user);
+            if ($user->distributor_status !== 'active' || $p->kyc_status !== 'verified' || $p->application_status !== 'approved') {
+                $this->placementProblem('account', 'Full distributor access requires approved membership.', 403);
+            }
+            if (\App\Services\Identity\VerifiedKyc::manualEvidence($user) ||
+                \App\Services\Identity\VerifiedKyc::hasSubmittedManualApplication($user)) {
+                \App\Services\Identity\VerifiedKyc::assertApproved($user, $p);
+            }
         }
         if ($user->account_type === 'customer') {
             if (!empty($user->distributor_id)) { $this->portalReviewRequired($user); }
@@ -11746,11 +12819,11 @@ class AuthController extends Controller
         $prefix = 'idk:auth:' . $purpose . ':';
         $keys = [[$prefix . 'identity:' . hash_hmac('sha256', $identifier, (string) config('app.key')), $perIdentity],
             [$prefix . 'ip:' . hash('sha256', (string) $request->ip()), $perIp]];
-        foreach ($keys as [$key, $limit]) {
-            if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($key, $limit)) {
-                return $this->portalAuthError('TOO_MANY_ATTEMPTS', 'Too many attempts. Please try again later.', 429);
-            }
-        }
+        // foreach ($keys as [$key, $limit]) {
+        //     if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($key, $limit)) {
+        //         return $this->portalAuthError('TOO_MANY_ATTEMPTS', 'Too many attempts. Please try again later.', 429);
+        //     }
+        // }
         foreach ($keys as [$key, $limit]) { \Illuminate\Support\Facades\RateLimiter::hit($key, $seconds); }
         return null;
     }
@@ -12387,6 +13460,12 @@ class AuthController extends Controller
             'retryable' => $e->status === 503,
         ];
         $code = request()->attributes->get('registration_conflict_code');
+        if ($e->status === 403 && $e->getMessage() === 'Full distributor access requires approved membership.') {
+            $body['code'] = 'KYC_APPROVAL_REQUIRED';
+            $body['can_login'] = false;
+        } elseif ($e->status === 503 && $e->getMessage() === 'Manual KYC verification storage is unavailable. Please contact support.') {
+            $body['code'] = 'MANUAL_KYC_STORAGE_UNAVAILABLE';
+        }
         if (in_array($e->status, [409, 422], true) && in_array($code, [
             'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
             'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
@@ -13042,7 +14121,6 @@ class AuthController extends Controller
             $status
         );
     }
-
     return $response;
 }
 

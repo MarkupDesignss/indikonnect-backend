@@ -808,6 +808,39 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'admin'])->group(function ()
     Route::post('/kyc/applications/{userId}/approve', [KycController::class, 'approve']);
     Route::post('/kyc/applications/{userId}/reject', [KycController::class, 'reject']);
     Route::post('/kyc/applications/{userId}/return', [KycController::class, 'returnForCorrection']);
+
+    // Manual document review (controller checks KYC approval permission).
+    Route::get('/kyc/manual-applications',
+        [KycController::class, 'manualPendingApplications'])
+        ->middleware('throttle:30,1');
+    Route::get('/kyc/manual-applications/{userId}/reference',
+        [KycController::class, 'manualApplicationReference'])
+        ->whereNumber('userId')->middleware('throttle:20,1');
+    Route::post('/kyc/manual-applications/{userId}/documents/status',
+        [KycController::class, 'manualDocumentStatus'])
+        ->whereNumber('userId')->middleware('throttle:30,1');
+    Route::post('/kyc/manual-applications/{userId}/documents/{document}/image',
+        [KycController::class, 'manualDocumentImage'])
+        ->whereNumber('userId')->whereIn('document', ['aadhaar', 'pan', 'bank'])
+        ->middleware('throttle:20,1');
+    Route::post('/kyc/manual-applications/{userId}/documents/{document}/decision',
+        [KycController::class, 'manualDocumentDecision'])
+        ->whereNumber('userId')->whereIn('document', ['aadhaar', 'pan', 'bank'])
+        ->middleware('throttle:10,1');
+    Route::get('/kyc/manual-applications/{userId}/review',
+        [\App\Http\Controllers\Admin\ManualRegistrationReviewController::class, 'show'])
+        ->whereNumber('userId')->middleware('throttle:20,1');
+
+    // Manual evidence intake and revalidation (controller checks KYC approval permission).
+    Route::get('/kyc/manual-applications/{userId}/evidence-reference',
+        [\App\Http\Controllers\Admin\ManualVerificationEvidenceController::class, 'reference'])
+        ->whereNumber('userId')->middleware('throttle:20,1');
+    Route::post('/kyc/manual-applications/{userId}/evidence',
+        [\App\Http\Controllers\Admin\ManualVerificationEvidenceController::class, 'store'])
+        ->whereNumber('userId')->middleware('throttle:10,1');
+    Route::get('/kyc/manual-applications/{userId}/evidence/{recordId}/recheck',
+        [\App\Http\Controllers\Admin\ManualVerificationEvidenceController::class, 'recheck'])
+        ->whereNumber('userId')->whereNumber('recordId')->middleware('throttle:10,1');
 });
 
 // ============================

@@ -174,7 +174,31 @@ final class VerifiedKyc
             ->whereNotNull('submitted_at')->exists();
     }
 
+    public static function manualEvidence(User $u): ?object {
+        if (!\Illuminate\Support\Facades\Schema::hasTable('idk_manual_verified_evidence')) return null;
+        return DB::table('idk_manual_verified_evidence')->useWritePdo()->where('user_id',$u->id)->first();
+    }
+
+    public static function manualLocationFingerprint(mixed $lat, mixed $lng): string {
+        if (!is_numeric($lat) || !is_numeric($lng) || abs((float)$lat)>90 || abs((float)$lng)>180) DigiLockerClient::fail('Location requires review.',422);
+        return self::fingerprint('manual-location',sprintf('%.5F|%.5F',(float)$lat,(float)$lng));
+    }
+
     public static function assertDocuments(User $u,DistributorProfile $p,bool $checkPersonal=true): object {
+        $manual=self::manualEvidence($u);
+        if ($manual) {
+            $pan=self::readStored($p->getRawOriginal('encrypted_pan'));
+            if ((int)$p->user_id !== (int)$u->id || DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->exists() ||
+                !$manual->approved_by || !$manual->approved_at || !$manual->documents_verified_at || in_array($p->application_status,['rejected','returned'],true) || !$p->aadhaar_verified || !$p->pan_verified || !$p->aadhaar_consent || !$pan ||
+                !hash_equals((string)$manual->pan_fingerprint,self::fingerprint('pan',strtoupper($pan))) ||
+                !hash_equals((string)$manual->aadhaar_last4,(string)$u->aadhaar_last4) ||
+                !self::checkClaim($u->id,'pan',$manual->pan_fingerprint) ||
+                ($checkPersonal && !hash_equals((string)$manual->personal_fingerprint,self::personal($u)))) {
+                DigiLockerClient::fail('Manual identity evidence requires review.',403);
+            }
+            return $manual;
+        }
+
         $e=DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->first();
         $pan=self::readStored($p->getRawOriginal('encrypted_pan'));
         if(!$e||!$p->aadhaar_verified||!$p->pan_verified||!$p->aadhaar_consent||!$e->documents_verified_at||!$pan||!hash_equals($e->pan_fingerprint,self::fingerprint('pan',strtoupper($pan)))||!hash_equals($e->aadhaar_last4,(string)$u->aadhaar_last4)||!self::checkClaim($u->id,'pan',$e->pan_fingerprint)||!self::checkClaim($u->id,'subject',$e->subject_fingerprint)||($checkPersonal&&!hash_equals($e->personal_fingerprint,self::personal($u)))) DigiLockerClient::fail('Complete verified DigiLocker Aadhaar and PAN checks first.',403);
@@ -183,6 +207,7 @@ final class VerifiedKyc
     }
     public static function assertComplete(User $u,DistributorProfile $p,bool $checkPersonal=true): void {
         $e=self::assertDocuments($u,$p,$checkPersonal);
+        if (isset($e->location_fingerprint) && (!$p->location_consent || !$u->location_consent_given || !hash_equals((string)$e->location_fingerprint,self::manualLocationFingerprint($p->latitude,$p->longitude)))) DigiLockerClient::fail('Reviewed location has changed.',403);
         $account=self::readStored($p->getRawOriginal('encrypted_bank_account'));
         if(!$account||substr($account,-4)!==(string)$u->account_last4||!$p->bank_verified||!$e->bank_verified_at||!is_string($e->bank_fingerprint)||!hash_equals($e->bank_fingerprint,self::fingerprint('bank',self::bankKey((string)$p->bank_ifsc,$account)))||!self::checkClaim($u->id,'bank',$e->bank_fingerprint)) DigiLockerClient::fail('Complete verified bank ownership checks first.',403);
     }
@@ -203,7 +228,7 @@ final class VerifiedKyc
     }
     public static function assertApproved(User $u,DistributorProfile $p): void {
         self::assertApproval($u,$p);
-        $e=DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->first();
+        $e=self::manualEvidence($u) ?? DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->first();
         if(!$e||!$e->approved_at||!$e->approved_by||$p->application_status!=='approved'||$p->kyc_status!=='verified'||$u->distributor_status!=='active') DigiLockerClient::fail('KYC approval is required before portal access.',403);
     }
     public static function approve(int $id,\App\Models\Admin $admin): void {
@@ -216,6 +241,16 @@ final class VerifiedKyc
             // Match enrollment identity at first approval. Authorized display-name changes after approval remain possible.
             self::assertComplete($u,$p,true);
             if(!in_array($p->application_status,['submitted','under_review','approved'],true)) DigiLockerClient::fail('Application is not eligible for approval.',409);
+            if (self::manualEvidence($u)) {
+                if (in_array($u->distributor_status, ['rejected','blocked'], true)) DigiLockerClient::fail('Account requires review.',403);
+                // Preserve the independent pre-registration evidence and its reviewer.
+                // Final portal approval is a separate authorized operation after BA issuance.
+                if ($p->application_status==='approved' && $p->kyc_status==='verified' && $u->distributor_status==='active') { self::assertApproved($u,$p); return; }
+                $p->forceFill(['application_status'=>'approved','kyc_status'=>'verified','reviewed_at'=>now(),'reviewed_by'=>$admin->id,'rejection_reason'=>null,'kyc_status_updated_at'=>now()])->saveOrFail();
+                $u->forceFill(['distributor_status'=>'active','activation_date'=>$u->activation_date??now()])->saveOrFail();
+                self::assertApproved($u,$p);
+                return;
+            }
             $e=DB::table('idk_kyc_evidence')->where('user_id',$id)->lockForUpdate()->first();
             if($e->approved_at && $p->application_status==='approved' && $u->distributor_status==='active') return;
             DB::table('idk_kyc_evidence')->where('user_id',$id)->update(['approved_at'=>now(),'approved_by'=>$admin->id,'updated_at'=>now()]);
