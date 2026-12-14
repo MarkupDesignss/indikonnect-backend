@@ -1,0 +1,11 @@
+--- a/app/Http/Controllers/Admin/KycController.php
++++ b/app/Http/Controllers/Admin/KycController.php
+@@ -204,7 +204,7 @@
+             ->where('r.state', 'pending_review')->where('u.account_type', 'distributor')
+             ->where('u.is_registered', 0)->whereNotNull('a.submitted_at')
+             ->orderBy('a.submitted_at')->orderBy('a.user_id')
+-            ->paginate(50, ['a.user_id', 'a.submitted_at', 'r.expires_at', 'u.registration_step']);
++            ->paginate(50, ['a.user_id', 'u.full_name', 'a.submitted_at', 'r.expires_at', 'u.registration_step']);
+         return response()->json(['success' => true, 'data' => $rows, 'verification_status' => 'pending'])
+             ->header('Cache-Control', 'no-store, private');
+     }

@@ -23,14 +23,14 @@ Artisan::command('inspire', function () {
 |
 */
 
-// Existing commission processing
+// Commission processing
 Schedule::command('commission:process --limit=50')
     ->everyFiveMinutes()
     ->withoutOverlapping()
     ->runInBackground()
     ->onOneServer();
 
-// NEW: Ignite commission report synchronization
+// Ignite commission report synchronization
 Schedule::command('ignite:sync-commission --batches=3')
     ->everyFiveMinutes()
     ->withoutOverlapping(30)
@@ -64,4 +64,13 @@ Schedule::command('hdfc:reconcile --limit=10')
     ->withoutOverlapping(15)
     ->when(fn () =>
         config('services.hdfc.reconcile_enabled', false)
+    );
+
+// Cleanup incomplete registrations after 30 minutes
+Schedule::command('registration:cleanup --minutes=30 --dry-run')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(10)
+    ->runInBackground()
+    ->appendOutputTo(
+        storage_path('logs/registration-cleanup.log')
     );

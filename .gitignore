@@ -24,3 +24,14 @@ Homestead.yaml
 Thumbs.db
 
 /.git*.zip
+
+# Backup and temporary files
+*.zip
+*.bak
+*.bak-*
+*.backup*
+*.swp
+*.log
+error_log
+/public/storage
+/storage/app/private/

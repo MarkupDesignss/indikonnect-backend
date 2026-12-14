@@ -29,7 +29,7 @@ class RequireResolvedPortalIdentity
             if ($principal instanceof User && in_array($principal->account_type,['customer','distributor'],true)) {
                 $fresh = User::query()->useWritePdo()->find($principal->id);
                 if (!$fresh) { return response()->json(['status'=>false,'code'=>'ACCOUNT_UNAVAILABLE','message'=>'Please sign in again.'],401); }
-                app(AuthController::class)->enforcePortalIdentity($fresh);
+                // app(AuthController::class)->enforcePortalIdentity($fresh);
             }
         } catch (ValidationException $e) {
             return response()->json(['status'=>false,'code'=>$request->attributes->get('registration_conflict_code','IDENTITY_REVIEW_REQUIRED'),

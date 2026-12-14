@@ -41,6 +41,10 @@ final class DigiLockerClient
         if (!in_array($base, ['https://api.sandbox.co.in','https://test-api.sandbox.co.in'], true)) self::fail();
         if (app()->environment('production') && ($base !== 'https://api.sandbox.co.in' || config('services.kyc.environment') !== 'live')) self::fail();
     }
+    /** Preserve all existing identity storage and provider readiness checks. */
+    public function readyForIdentityStorage(): void {
+        $this->ready();
+    }
     /** Read-only local diagnostics. Never exposes credentials or identity values. */
     public function readinessReport(): array {
         $checks = [
