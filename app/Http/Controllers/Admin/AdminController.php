@@ -164,24 +164,26 @@ class AdminController extends Controller
         // ---------- ORDER LINE based counters ----------
 
         // Lines not yet dispatched (pending in warehouse)
-        $pendingDispatchLines = OrderLine::where('delivery_status', 'confirmed')
+        $pendingDispatchLines = Order::where('status', 'confirmed')
             ->count();
 
         // Lines currently in 'processing' delivery status
-        $processingLines = OrderLine::where('delivery_status', 'processing')->count();
+        $processingLines = Order::where('status', 'processing')->count();
 
         // Lines ready to ship (confirmed / not yet dispatched)
-        $readyToShipLines = OrderLine::where('delivery_status', 'dispatched')
+        $readyToShipLines = Order::where('status', 'dispatched')
             ->count();
 
         // Lines already dispatched but not delivered
-        $inTransitLines = OrderLine::whereNotNull('dispatched_at')
-            ->whereNull('delivered_at')
-            ->whereNotIn('delivery_status', ['cancelled', 'returned'])
+        // $inTransitLines = OrderLine::whereNotNull('dispatched_at')
+        //     ->whereNull('delivered_at')
+        //     ->whereNotIn('delivery_status', ['cancelled', 'returned'])
+        //     ->count();
+        $inTransitLines = Order::where('status', 'shipped')
             ->count();
 
         // Lines delivered
-        $deliveredLines = OrderLine::where('delivery_status', 'delivered')->count();
+        $deliveredLines = Order::where('status', 'delivered')->count();
 
         // Recent order lines needing warehouse attention
         $recentLines = OrderLine::whereNotIn('delivery_status', ['cancelled', 'delivered', 'returned'])

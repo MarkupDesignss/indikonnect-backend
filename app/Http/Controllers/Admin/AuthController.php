@@ -1494,13 +1494,31 @@ class AuthController extends Controller
             // =========================================================
             // 1. GLOBAL STATS (always full system counts)
             // =========================================================
+            // $stats = [
+            //     'total_users'     => User::count(),
+            //     'active_users'    => User::where('is_active', true)->count(),
+            //     'inactive_users'  => User::where('is_active', false)
+            //         ->orWhereNull('is_active')->count(),
+            //     'distributors'    => User::where('account_type', 'distributor')->count(),
+            //     'total_customers' => User::where('account_type', 'customer')->count(),
+            // ];
             $stats = [
-                'total_users'     => User::count(),
-                'active_users'    => User::where('is_active', true)->count(),
-                'inactive_users'  => User::where('is_active', false)
-                    ->orWhereNull('is_active')->count(),
-                'distributors'    => User::where('account_type', 'distributor')->count(),
-                'total_customers' => User::where('account_type', 'customer')->count(),
+                'total_users' => User::where('is_registered', true)->count(),
+
+                'active_users' => User::where('is_registered', true)
+                    ->where('is_active', true)->count(),
+
+                'inactive_users' => User::where('is_registered', true)
+                    ->where(function ($query) {
+                        $query->where('is_active', false)
+                            ->orWhereNull('is_active');
+                    })->count(),
+
+                'distributors' => User::where('is_registered', true)
+                    ->where('account_type', 'distributor')->count(),
+
+                'total_customers' => User::where('is_registered', true)
+                    ->where('account_type', 'customer')->count(),
             ];
 
             // =========================================================

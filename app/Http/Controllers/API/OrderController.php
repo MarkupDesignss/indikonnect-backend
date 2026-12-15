@@ -980,7 +980,9 @@ class OrderController extends Controller
             // ============================================================
             $expiredOrderIds = Order::where('user_id', auth()->id())
                 ->where('status', 'pending')
-                ->where(function ($q) { $q->whereNotIn('payment_gateway', ['razorpay', 'axispg'])->orWhereNull('payment_gateway'); })
+                ->where(function ($q) {
+                    $q->whereNotIn('payment_gateway', ['razorpay', 'axispg', 'hdfc_sg', 'hdfc_ie'])->orWhereNull('payment_gateway');
+                })
                 ->where('amount_paid', 0)
                 ->where('created_at', '<', now()->subMinutes(30))
                 ->pluck('id');
@@ -989,7 +991,9 @@ class OrderController extends Controller
                 DB::transaction(function () use ($expiredOrderIds) {
                     $locked = Order::whereIn('id', $expiredOrderIds)->where('status', 'pending')
                         ->where('amount_paid', 0)->whereNull('confirmed_at')
-                        ->where(function ($q) { $q->whereNotIn('payment_gateway', ['razorpay', 'axispg'])->orWhereNull('payment_gateway'); })
+                        ->where(function ($q) {
+                            $q->whereNotIn('payment_gateway', ['razorpay', 'axispg', 'hdfc_sg', 'hdfc_ie'])->orWhereNull('payment_gateway');
+                        })
                         ->lockForUpdate()->pluck('id');
                     Order::whereIn('id', $locked)->update(['status' => 'cancelled']);
                     OrderLine::whereIn('order_id', $locked)->update(['delivery_status' => 'cancelled']);
@@ -1181,11 +1185,15 @@ class OrderController extends Controller
                     && now()->lessThan($repayDeadline);
                 if ($gateway === 'razorpay' && $canRepay) {
                     $canRepay = !DB::table('razorpay_payment_attempts')->where('order_id', $order->id)
-                        ->where(function ($q) { $q->whereIn('gateway_status', ['created', 'authorized', 'captured', 'refunded'])->orWhereIn('resolution', ['review', 'duplicate']); })->exists();
+                        ->where(function ($q) {
+                            $q->whereIn('gateway_status', ['created', 'authorized', 'captured', 'refunded'])->orWhereIn('resolution', ['review', 'duplicate']);
+                        })->exists();
                 }
 
                 // Axis: do not offer a second charge until gateway status is verified.
-                if ($gateway === 'axispg') { $canRepay = false; }
+                if ($gateway === 'axispg') {
+                    $canRepay = false;
+                }
 
                 // Format returns once per order
                 $returns = $order->returns->map(function ($return) use ($normalizeGeneralImages) {
@@ -2235,16 +2243,20 @@ class OrderController extends Controller
             $statsQuery = Order::query();
             $this->applyOrderFilters($statsQuery, $request);
 
-            $totalItems = (clone $statsQuery)
-                ->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
-                ->sum('order_lines.quantity');
+            // $totalItems = (clone $statsQuery)
+            //     ->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
+            //     ->sum('order_lines.quantity');
+            $totalOrders = DB::table('orders')->count();
+
+            $totalOrderLines = DB::table('order_lines')->count();
 
             $confirmedCount = (clone $statsQuery)->where('status', 'confirmed')->count();
             $deliveredCount = (clone $statsQuery)->where('status', 'delivered')->count();
             $netCollections = (clone $statsQuery)->sum('amount_paid');
 
             $stats = [
-                'total_items'     => (int) $totalItems,
+                'total_items'     => (int) $totalOrderLines,
+                'total_orders'     => (int) $totalOrders,
                 'confirmed'       => $confirmedCount,
                 'delivered'       => $deliveredCount,
                 'net_collections' => (float) $netCollections,
@@ -3208,6 +3220,231 @@ class OrderController extends Controller
      * Dispatch order items or entire order
      */
 
+     public function updateCourierDetails(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'order_reference' => 'required|string|exists:orders,order_reference',
+            'order_line_id'   => 'required|integer|exists:order_lines,id',
+            'new_tracking_id' => 'nullable|string|max:100',
+            'courier_company' => 'nullable|string|max:100',
+            'delivery_notes'  => 'nullable|string|max:500',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'error'   => $validator->errors()->first()
+            ], 422);
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $order = Order::where('order_reference', $request->order_reference)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $orderLine = OrderLine::where('id', $request->order_line_id)
+                ->where('order_id', $order->id)
+                ->where('delivery_status', 'undelivered')
+                ->lockForUpdate()
+                ->first();
+
+            if (!$orderLine) {
+                throw new Exception(
+                    'Order line not found or order line is not in undelivered status.'
+                );
+            }
+
+            $shippingDetails = OrderShippingDetail::where('order_id', $order->id)
+                ->where('order_line_id', $orderLine->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$shippingDetails) {
+                throw new Exception('Shipping details not found.');
+            }
+
+            $updateData = [];
+
+            if ($request->filled('new_tracking_id')) {
+                $updateData['courier_tracking_number'] = $request->new_tracking_id;
+            }
+
+            if ($request->has('courier_company')) {
+                $updateData['courier_company'] = $request->courier_company;
+            }
+
+            if ($request->has('delivery_notes')) {
+                $updateData['delivery_notes'] = $request->delivery_notes;
+            }
+
+            if (empty($updateData)) {
+                throw new Exception('No courier details provided for update.');
+            }
+
+            $shippingDetails->update($updateData);
+            // Update order line delivery status
+            $orderLine->update([
+                'delivery_status' => 'dispatched',
+                'dispatched_at'   => now(),
+            ]);
+
+            $processedItems = [[
+                'order_line_id' => $orderLine->id,
+                'product_name'  => $orderLine->product->name ?? 'Unknown',
+                'status'        => 'dispatched',
+            ]];
+
+            $dispatchedLines = [$orderLine];
+
+            $order->updateOrderStatus();
+
+            // InvoiceService will generate an invoice for each line.
+            // We filter out lines that already have an invoice.
+            $linesNeedingInvoice = collect($dispatchedLines)->filter(function ($line) {
+                return !Invoice::where('order_line_id', $line->id)->exists();
+            })->values();
+
+            if ($linesNeedingInvoice->isNotEmpty()) {
+                $this->invoiceService->generateInvoice($order, $linesNeedingInvoice);
+            }
+
+            // ============================================================
+            // E-WAY BILL PART A GENERATION (per invoice, no vehicle number)
+            // Non-blocking: failure here will NOT roll back invoice generation.
+            // ============================================================
+            $ewayBillErrors = [];   // collect per-line errors for response
+
+            // try {
+            //     $ewayBillService = app(\App\Services\EwayBillService::class);
+            //     $transporterId   = config('services.india_post.transporter_id'); // TRANSIN
+
+            //     // Validate transporter ID once — before looping
+            //     if (empty($transporterId) || strlen($transporterId) !== 15) {
+            //         throw new Exception(
+            //             'Transporter ID (TRANSIN) not configured or invalid. Expected 15 chars.'
+            //         );
+            //     }
+
+            //     foreach ($linesNeedingInvoice as $line) {
+            //         $invoice = Invoice::where('order_line_id', $line->id)->first();
+
+            //         if (!$invoice) {
+            //             Log::warning('Invoice missing for E-Way Bill', [
+            //                 'order_line_id' => $line->id,
+            //                 'order_ref'     => $order->order_reference,
+            //             ]);
+            //             $ewayBillErrors[] = "Invoice missing for order line {$line->id}";
+            //             continue;
+            //         }
+
+            //         // Idempotency: skip if EWB already generated for this invoice
+            //         if (!empty($invoice->eway_bill_no)) {
+            //             continue;
+            //         }
+
+            //         // Optional threshold — uncomment if you only want EWB >= ₹50,000
+            //         // if ((float) $invoice->total_value < 50000) {
+            //         //     Log::info('E-Way Bill skipped (below ₹50,000)', [
+            //         //         'invoice' => $invoice->invoice_number,
+            //         //         'value'   => $invoice->total_value,
+            //         //     ]);
+            //         //     continue;
+            //         // }
+
+            //         try {
+            //             $result = $ewayBillService->generatePartA($invoice, $transporterId);
+
+            //             if (empty($result['eway_bill_no'])) {
+            //                 Log::error('E-Way Bill returned empty EBN', [
+            //                     'invoice' => $invoice->invoice_number,
+            //                     'alert'   => $result['alert'] ?? null,
+            //                 ]);
+            //                 $ewayBillErrors[] = "No EBN for invoice {$invoice->invoice_number}";
+            //                 continue;
+            //             }
+
+            //             if (!empty($result['alert'])) {
+            //                 Log::warning('E-Way Bill alert', [
+            //                     'invoice' => $invoice->invoice_number,
+            //                     'alert'   => $result['alert'],
+            //                 ]);
+            //             }
+
+            //             $invoice->update([
+            //                 'eway_bill_no'     => $result['eway_bill_no'],
+            //                 'eway_bill_date'   => $result['eway_bill_date'],
+            //                 'eway_valid_upto'  => $result['valid_upto'],
+            //                 'eway_bill_status' => 'part_a_generated',
+            //             ]);
+
+            //             Log::info('E-Way Bill Part A generated', [
+            //                 'invoice_number' => $invoice->invoice_number,
+            //                 'eway_bill_no'   => $result['eway_bill_no'],
+            //             ]);
+            //         } catch (Exception $lineEx) {
+            //             // Per-line failure should NOT stop other lines
+            //             Log::error('E-Way Bill failed for single invoice', [
+            //                 'invoice'         => $invoice->invoice_number ?? null,
+            //                 'order_line_id'   => $line->id,
+            //                 'order_reference' => $order->order_reference,
+            //                 'error'           => $lineEx->getMessage(),
+            //             ]);
+            //             $ewayBillErrors[] = "Invoice {$invoice->invoice_number}: {$lineEx->getMessage()}";
+            //             continue;
+            //         }
+            //     }
+            // } catch (Exception $e) {
+            //     // Config/global failure (transporter ID missing, service init failed, etc.)
+            //     Log::error('E-Way Bill Part A generation failed during courier redispatch', [
+            //         'order_reference' => $order->order_reference,
+            //         'error'           => $e->getMessage(),
+            //     ]);
+            //     $ewayBillErrors[] = $e->getMessage();
+            // }
+
+            DB::commit();
+
+            // Use the existing shipping record's final values for dispatch notification.
+            $notificationRequest = clone $request;
+            $notificationRequest->merge([
+                'courier_tracking_id' => $shippingDetails->courier_tracking_number,
+                'courier_company'     => $shippingDetails->courier_company,
+                'delivery_notes'      => $shippingDetails->delivery_notes,
+            ]);
+
+            $this->sendOrderDispatchedNotification(
+                $order,
+                $processedItems,
+                $notificationRequest
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Courier details updated successfully.',
+                'order_status' => $order->fresh()->status,
+                'processed_items' => $processedItems,
+                'eway_bill_errors' => $ewayBillErrors ?: null,
+                'data' => [
+                    'order_reference'     => $order->order_reference,
+                    'order_line_id'       => $orderLine->id,
+                    'courier_tracking_id' => $shippingDetails->courier_tracking_number,
+                    'courier_company'     => $shippingDetails->courier_company,
+                    'delivery_notes'      => $shippingDetails->delivery_notes,
+                ]
+            ]);
+        } catch (Exception $e) {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'error'   => $e->getMessage()
+            ], 400);
+        }
+    }
+
+
     public function dispatch(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -4048,11 +4285,17 @@ class OrderController extends Controller
     }
 
     // Validation Methods
+    // Validation Methods
     private function validateDispatchable(OrderLine $orderLine)
     {
-        if ($orderLine->delivery_status !== 'confirmed') {
+        // if ($orderLine->delivery_status !== 'confirmed') {
+        //     throw new Exception(
+        //         "Item '{$orderLine->product->name}' must be confirmed before dispatch. Current status: {$orderLine->delivery_status}"
+        //     );
+        // }
+        if (!in_array($orderLine->delivery_status, ['confirmed', 'undelivered'])) {
             throw new Exception(
-                "Item '{$orderLine->product->name}' must be confirmed before dispatch. Current status: {$orderLine->delivery_status}"
+                "Item '{$orderLine->product->name}' must be confirmed or undelivered before dispatch. Current status: {$orderLine->delivery_status}"
             );
         }
 

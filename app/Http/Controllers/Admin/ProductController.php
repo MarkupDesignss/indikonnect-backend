@@ -10126,11 +10126,20 @@ class ProductController extends Controller
         });
 
         // ---------------- Users ----------------
-        $users = User::where('full_name', 'LIKE', "%{$searchTerm}%")
-            ->orWhere('email', 'LIKE', "%{$searchTerm}%")
-            ->orWhere('phone', 'LIKE', "%{$searchTerm}%")
+        $users = User::where(function ($query) use ($searchTerm) {
+            $query->where('full_name', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('email', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('phone', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('distributor_id', 'LIKE', "%{$searchTerm}%");
+        })
             ->where('is_registered', true)
-            ->select('id', 'full_name as name', 'email', 'profile_picture')
+            ->select(
+                'id',
+                'full_name as name',
+                'email',
+                'profile_picture',
+                'distributor_id'
+            )
             ->paginate($perPage, ['*'], 'users_page');
 
         $users->getCollection()->transform(function ($user) {
@@ -10138,6 +10147,7 @@ class ProductController extends Controller
                 'id'              => $user->id,
                 'name'            => $user->name,
                 'email'           => $user->email,
+                'ba_id'           => $user->distributor_id,
                 'profile_picture' => $user->profile_picture
                     ? url('storage/' . $user->profile_picture)
                     : null,
@@ -10165,7 +10175,7 @@ class ProductController extends Controller
                 'lines.product.images' => function ($q) {
                     $q->where('is_primary', true)->select('product_id', 'image');
                 },
-                'lines.variant:id,product_id,name,sku', // adjust to your variant columns
+                'lines.variant:id,product_id,name,sku',
             ])
             ->where(function ($query) use ($searchTerm) {
                 $query->where('orders.order_reference', 'LIKE', "%{$searchTerm}%")
@@ -11904,7 +11914,7 @@ class ProductController extends Controller
     {
         return OrderLine::whereHas('order', function ($q) use ($start, $end) {
             $q->whereBetween('created_at', [$start, $end])
-                ->whereNotIn('status', ['cancelled', 'failed']);
+                ->whereNotIn('status', ['cancelled', 'failed', 'payment_failed', 'pending']);
         })
             ->select(
                 'product_id',
@@ -11913,7 +11923,7 @@ class ProductController extends Controller
             )
             ->groupBy('product_id')
             ->orderByDesc('total_qty')
-            ->limit($limit)
+            // ->limit($limit)
             ->with([
                 'product:id,name,product_code,slug,retail_price',
                 'product.images'

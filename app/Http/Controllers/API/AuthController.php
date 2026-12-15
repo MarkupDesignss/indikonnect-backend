@@ -12829,15 +12829,67 @@ class AuthController extends Controller
     }
 
     /** A shared email is never a recovery factor, even with an explicit BA ID. */
+    // private function portalRecoveryUser(Request $request): ?User
+    // {
+    //     $matches = self::contactLookupQuery('email', (string) $request->email)->useWritePdo()->limit(2)->get();
+    //     if ($matches->count() !== 1) { return null; }
+    //     $user = $matches->first();
+    //     if ($user->account_type !== 'distributor' || !$user->is_active || !$user->is_registered || !$user->email_verified_at ||
+    //         in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true)) { return null; }
+    //     if ($request->filled('distributor_id') && $this->registrationBaBase((string) $request->distributor_id) !== $this->registrationBaBase((string) $user->distributor_id)) { return null; }
+    //     $this->assertHistoricalContactOwner('email', (string) $user->email, (int) $user->id);
+    //     return $user;
+    // }
+    
     private function portalRecoveryUser(Request $request): ?User
     {
-        $matches = self::contactLookupQuery('email', (string) $request->email)->useWritePdo()->limit(2)->get();
-        if ($matches->count() !== 1) { return null; }
+        $matches = self::contactLookupQuery(
+            'email',
+            (string) $request->email
+        )->useWritePdo()->limit(2)->get();
+    
+        // Prevent duplicate email recovery
+        if ($matches->count() !== 1) {
+            return null;
+        }
+    
         $user = $matches->first();
-        if ($user->account_type !== 'distributor' || !$user->is_active || !$user->is_registered || !$user->email_verified_at ||
-            in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed'], true)) { return null; }
-        if ($request->filled('distributor_id') && $this->registrationBaBase((string) $request->distributor_id) !== $this->registrationBaBase((string) $user->distributor_id)) { return null; }
-        $this->assertHistoricalContactOwner('email', (string) $user->email, (int) $user->id);
+    
+        // Basic account security
+        if (
+            $user->account_type !== 'distributor' ||
+            !$user->is_active ||
+            !$user->is_registered ||
+            !$user->email_verified_at ||
+            in_array($user->distributor_status, [
+                'suspended',
+                'withdrawn',
+                'closed',
+                'blocked',
+            ], true)
+        ) {
+            return null;
+        }
+    
+        // Validate BA ID if provided
+        if (
+            $request->filled('distributor_id') &&
+            $this->registrationBaBase(
+                (string) $request->distributor_id
+            ) !== $this->registrationBaBase(
+                (string) $user->distributor_id
+            )
+        ) {
+            return null;
+        }
+    
+        // Existing account ownership protection
+        $this->assertHistoricalContactOwner(
+            'email',
+            (string) $user->email,
+            (int) $user->id
+        );
+    
         return $user;
     }
 
@@ -13591,7 +13643,7 @@ class AuthController extends Controller
                 continue;
             }
             if ((string) ($res['code'] ?? '') !== '0') {
-                $this->placementProblem('preferred_placement_ba_id', 'Ignite could not read the binary network.', 503);
+                $this->placementProblem('preferred_placement_ba_id', 'Binary network could not be retrieved.', 503);
             }
             $rows = $res['data']['rows'] ?? null;
             if (
@@ -13746,7 +13798,7 @@ class AuthController extends Controller
             $this->placementProblem('preferred_placement_ba_id', 'Distributor is not within the sponsor binary network.');
         }
         if ($proof['state'] !== true) {
-            $this->placementProblem('preferred_placement_ba_id', 'Network membership cannot be determined with the available Ignite access. Contact support.', 409);
+            $this->placementProblem('preferred_placement_ba_id', 'Network membership cannot be determined with the available access. Contact support.', 409);
         }
 
         // Discover TCs 001/002/003. The root's immediate children are 002/003,
@@ -13881,16 +13933,16 @@ class AuthController extends Controller
             );
         }
     }
-
-    public function hqWithoutKit(Request $request): JsonResponse
+    
+     public function hqWithKitOrCv(Request $request): JsonResponse
     {
         try {
             $validator = Validator::make($request->all(), [
                 'page'     => 'nullable|integer|min:1',
-                'per_page' => 'nullable|integer|min:1|max:500',
+                'per_page' => 'nullable|integer|min:1|max:20',
                 'search'   => 'nullable|string|max:191',
             ]);
-
+    
             if ($validator->fails()) {
                 return response()->json([
                     'status'  => false,
@@ -13898,11 +13950,48 @@ class AuthController extends Controller
                     'errors'  => $validator->errors(),
                 ], 422);
             }
-
-            $perPage = (int) $request->input('per_page', 100);
+    
+            $perPage = (int) ($request->input('per_page') ?? 20);
             $kitProductId = 32;
-
+    
+            $ignite = app(
+                \App\Sdks\Partner\IgniteClient::class
+            );
+    
+            // KIT purchased members
+            $kitSubQuery = DB::table('orders')
+                ->join(
+                    'order_lines',
+                    'order_lines.order_id',
+                    '=',
+                    'orders.id'
+                )
+                ->select('orders.user_id')
+                ->where('order_lines.product_id', $kitProductId)
+                ->whereNotNull('orders.confirmed_at')
+                ->whereNull('orders.deleted_at')
+                ->whereNull('orders.cancelled_at')
+                ->whereNull('order_lines.cancelled_at')
+                ->whereNull('order_lines.buyback_refunded_at')
+                ->whereRaw(
+                    'order_lines.quantity >
+                     COALESCE(order_lines.returned_quantity, 0)'
+                )
+                ->groupBy('orders.user_id');
+    
+            // Registered distributors
             $query = User::query()
+                ->leftJoinSub(
+                    $kitSubQuery,
+                    'kit_data',
+                    function ($join) {
+                        $join->on(
+                            'kit_data.user_id',
+                            '=',
+                            'users.id'
+                        );
+                    }
+                )
                 ->select([
                     'users.id',
                     'users.distributor_id',
@@ -13910,87 +13999,351 @@ class AuthController extends Controller
                     'users.email',
                     'users.phone',
                     'users.sponsor_id',
-                    'users.account_type',
-                    'users.distributor_status',
-                    'users.is_registered',
-                    'users.is_active',
-                    'users.activation_date',
-                    'users.registration_completed_at',
                     'users.created_at',
+    
+                    DB::raw("
+                        CASE
+                            WHEN kit_data.user_id IS NOT NULL
+                            THEN 1 ELSE 0
+                        END AS kit_purchased
+                    "),
                 ])
                 ->where('users.account_type', 'distributor')
                 ->where('users.is_registered', 1)
                 ->whereNotNull('users.distributor_id')
-                ->where('users.distributor_id', '!=', '')
-                ->whereNotExists(function ($subQuery) use ($kitProductId) {
-                    $subQuery->selectRaw('1')
-                        ->from('orders')
-                        ->join(
-                            'order_lines',
-                            'order_lines.order_id',
-                            '=',
-                            'orders.id'
-                        )
-                        ->whereColumn('orders.user_id', 'users.id')
-                        ->where('order_lines.product_id', $kitProductId)
-                        ->whereNotNull('orders.confirmed_at')
-                        ->whereNull('orders.deleted_at')
-                        ->whereNull('orders.cancelled_at')
-                        ->whereNull('order_lines.cancelled_at')
-                        ->whereNull('order_lines.buyback_refunded_at')
-                        ->whereColumn(
-                            'order_lines.quantity',
-                            '>',
-                            'order_lines.returned_quantity'
-                        );
-                });
-
+                ->where('users.distributor_id', '!=', '');
+    
             // Optional search
             if ($request->filled('search')) {
+    
                 $search = trim($request->input('search'));
-
+    
                 $query->where(function ($q) use ($search) {
-                    $q->where('users.distributor_id', 'like', "%{$search}%")
-                        ->orWhere('users.full_name', 'like', "%{$search}%")
-                        ->orWhere('users.email', 'like', "%{$search}%")
-                        ->orWhere('users.phone', 'like', "%{$search}%");
+                    $q->where(
+                        'users.distributor_id',
+                        'like',
+                        "%{$search}%"
+                    )
+                    ->orWhere(
+                        'users.full_name',
+                        'like',
+                        "%{$search}%"
+                    )
+                    ->orWhere(
+                        'users.email',
+                        'like',
+                        "%{$search}%"
+                    )
+                    ->orWhere(
+                        'users.phone',
+                        'like',
+                        "%{$search}%"
+                    );
                 });
             }
-
+    
+            /*
+            |--------------------------------------------------------------------------
+            | PAGINATION FIRST — ONLY 20 USERS
+            |--------------------------------------------------------------------------
+            */
+    
             $members = $query
                 ->orderBy('users.id', 'asc')
                 ->paginate($perPage);
-
+    
+            /*
+            |--------------------------------------------------------------------------
+            | LIVE IGNITE CV HELPER
+            |--------------------------------------------------------------------------
+            */
+    
+            $getCv = function (string $baId) use ($ignite): array {
+    
+                try {
+                    $response = $ignite->memberDetails($baId);
+    
+                    $code = (int) ($response['code'] ?? -1);
+    
+                    if ($code === 3001) {
+                        return [
+                            'status' => 'not_found',
+                            'cv' => null,
+                        ];
+                    }
+    
+                    if ($code !== 0) {
+                        return [
+                            'status' => 'failed',
+                            'cv' => null,
+                        ];
+                    }
+    
+                    $cv = data_get(
+                        $response,
+                        'data.cv_allocated'
+                    );
+    
+                    if (!is_numeric($cv)) {
+                        return [
+                            'status' => 'failed',
+                            'cv' => null,
+                        ];
+                    }
+    
+                    return [
+                        'status' => 'success',
+                        'cv' => (float) $cv,
+                    ];
+    
+                } catch (\Throwable $e) {
+    
+                    return [
+                        'status' => 'failed',
+                        'cv' => null,
+                    ];
+                }
+            };
+    
+            /*
+            |--------------------------------------------------------------------------
+            | PROCESS CURRENT PAGE ONLY
+            |--------------------------------------------------------------------------
+            */
+    
+            $data = [];
+    
+            $kitPurchasedCount = 0;
+            $kitOnlyCount = 0;
+            $cvOnlyCount = 0;
+            $bothCount = 0;
+            $positiveCvCount = 0;
+            $neitherCount = 0;
+            $cvFailedCount = 0;
+            $eligibilityPendingCount = 0;
+            $kitCvPendingCount = 0;
+    
+            foreach ($members->items() as $user) {
+    
+                $kitPurchased = (int) $user->kit_purchased === 1;
+    
+                if ($kitPurchased) {
+                    $kitPurchasedCount++;
+                }
+    
+                // Check CV for every member on this page, including KIT buyers.
+                $baseBaId = preg_replace(
+                    '/-\d{3}$/',
+                    '',
+                    strtoupper(trim((string) $user->distributor_id))
+                );
+    
+                $tc001 = $getCv($baseBaId . '-001');
+    
+                // Legacy / migrated BA fallback.
+                if ($tc001['status'] === 'not_found') {
+                    $tc001 = $getCv($baseBaId);
+                }
+    
+                $tc002 = $getCv($baseBaId . '-002');
+                $tc003 = $getCv($baseBaId . '-003');
+    
+                $trackingCentreCv = [
+                    '001' => $tc001['cv'],
+                    '002' => $tc002['cv'],
+                    '003' => $tc003['cv'],
+                ];
+    
+                $positiveCv =
+                    ($tc001['cv'] ?? 0) > 0 ||
+                    ($tc002['cv'] ?? 0) > 0 ||
+                    ($tc003['cv'] ?? 0) > 0;
+    
+                $allChecksComplete =
+                    $tc001['status'] === 'success' &&
+                    in_array($tc002['status'], ['success', 'not_found'], true) &&
+                    in_array($tc003['status'], ['success', 'not_found'], true);
+    
+                // A positive CV is sufficient for eligibility even if another TC fails.
+                // An unknown CV is never treated as a verified zero.
+                $hasCv = $positiveCv ? true : ($allChecksComplete ? false : null);
+    
+                $totalCv = $allChecksComplete
+                    ? round(
+                        (float) ($tc001['cv'] ?? 0) +
+                        (float) ($tc002['cv'] ?? 0) +
+                        (float) ($tc003['cv'] ?? 0),
+                        4
+                    )
+                    : null;
+    
+                $cvCheckStatus = $allChecksComplete ? 'completed' : 'incomplete';
+    
+                if (!$allChecksComplete) {
+                    $cvFailedCount++;
+                }
+    
+                if ($hasCv === true) {
+                    $positiveCvCount++;
+                }
+    
+                // Only include members with KIT purchase OR verified positive CV.
+                if ($kitPurchased && $hasCv === true) {
+                    $bothCount++;
+                    $qualificationType = 'KIT_AND_CV';
+    
+                } elseif ($kitPurchased) {
+                    // KIT purchase alone proves eligibility, even if Ignite fails.
+                    if ($hasCv === false) {
+                        $kitOnlyCount++;
+                    } else {
+                        $kitCvPendingCount++;
+                    }
+    
+                    $qualificationType = 'KIT_PURCHASED';
+    
+                } elseif ($hasCv === true) {
+                    $cvOnlyCount++;
+                    $qualificationType = 'CV_AVAILABLE';
+    
+                } elseif ($hasCv === false) {
+                    $neitherCount++;
+                    continue;
+    
+                } else {
+                    // No KIT and CV cannot be verified: eligibility is unknown.
+                    $eligibilityPendingCount++;
+                    continue;
+                }
+    
+                // Eligible members only
+                $data[] = array_merge(
+                    $user->toArray(),
+                    [
+                        'kit_purchased' => $kitPurchased,
+    
+                        'has_cv' => $hasCv,
+    
+                        'total_cv' => $totalCv,
+    
+                        'tracking_centre_cv' => $trackingCentreCv,
+    
+                        'cv_check_status' => $cvCheckStatus,
+    
+                        'qualification_type' => $qualificationType,
+                    ]
+                );
+            }
+    
+            /*
+            |--------------------------------------------------------------------------
+            | RESPONSE
+            |--------------------------------------------------------------------------
+            */
+    
             return response()->json([
-                'status'  => true,
-                'message' => 'Members without KIT fetched successfully.',
+                'status' => true,
+    
+                'message' => $cvFailedCount === 0
+                    ? 'Members with KIT or CV fetched successfully.'
+                    : 'Members fetched with incomplete CV verification.',
+    
                 'kit_product_id' => $kitProductId,
-                'total_members'  => $members->total(),
-                'data'           => $members->items(),
-                'pagination'     => [
-                    'current_page' => $members->currentPage(),
-                    'per_page'     => $members->perPage(),
-                    'total'        => $members->total(),
-                    'last_page'    => $members->lastPage(),
-                    'from'         => $members->firstItem(),
-                    'to'           => $members->lastItem(),
-                    'has_more'     => $members->hasMorePages(),
+    
+                // Eligible members on current page
+                'total_members' => count($data),
+    
+                'summary' => [
+                    'total_registered' => $members->total(),
+    
+                    'processed_members' =>
+                        $members->count(),
+    
+                    'kit_purchased' =>
+                        $kitPurchasedCount,
+    
+                    'without_kit_but_has_cv' =>
+                        $cvOnlyCount,
+    
+                    'kit_only' => $kitOnlyCount,
+    
+                    'positive_cv' => $positiveCvCount,
+    
+                    'both' => $bothCount,
+    
+                    'kit_cv_pending' => $kitCvPendingCount,
+    
+                    'eligibility_pending' => $eligibilityPendingCount,
+    
+                    'neither_kit_nor_cv' =>
+                        $neitherCount,
+    
+                    'cv_verification_failed' =>
+                        $cvFailedCount,
+    
+                    'eligible_members_on_page' =>
+                        count($data),
+    
+                    // Exact global count is available only if all matching
+                    // candidates fit in this page and eligibility is known.
+                    'total_eligible' =>
+                        $members->currentPage() === 1 &&
+                        !$members->hasMorePages() &&
+                        $eligibilityPendingCount === 0
+                            ? count($data)
+                            : null,
+    
+                    'count_complete' =>
+                        $members->currentPage() === 1 &&
+                        !$members->hasMorePages() &&
+                        $eligibilityPendingCount === 0,
+    
+                    'page_verification_complete' =>
+                        $cvFailedCount === 0,
                 ],
+    
+                'data' => $data,
+    
+                'pagination' => [
+                    'current_page' => $members->currentPage(),
+    
+                    'per_page' => $members->perPage(),
+    
+                    // Total registered candidates, not eligible members
+                    'total' => $members->total(),
+    
+                    'last_page' => $members->lastPage(),
+    
+                    'from' => $members->firstItem(),
+    
+                    'to' => $members->lastItem(),
+    
+                    'has_more' => $members->hasMorePages(),
+    
+                    'rows_returned' => count($data),
+                ],
+    
             ], 200);
+    
         } catch (\Throwable $e) {
-
-            self::runLogSafely(fn () => Log::error('[HQ][WithoutKit] Failed to fetch members', [
-                'error' => $e->getMessage(),
-                'file'  => $e->getFile(),
-                'line'  => $e->getLine(),
-            ]));
-
+    
+            self::runLogSafely(fn () => Log::error(
+                '[HQ][WithKitOrCv] Failed to fetch members',
+                [
+                    'error' => $e->getMessage(),
+                    'file' => $e->getFile(),
+                    'line' => $e->getLine(),
+                ]
+            ));
+    
             return response()->json([
-                'status'  => false,
-                'message' => 'Unable to fetch members without KIT.',
+                'status' => false,
+                'message' =>
+                    'Unable to fetch members with KIT or CV.',
             ], 500);
         }
     }
+
 
     private function validateIgnitePlacement(
     string $sponsorId,
