@@ -901,6 +901,7 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'admin'])->group(function ()
 // Public (no auth) — HQ team
 Route::get('/hq/credit-notes', [CreditNoteController::class, 'hqCreditNotes']);
 Route::get('/hq/without-kit', [APIAuthController::class, 'hqWithoutKit']);
+Route::get('/hq/with-kit-or-cv', [APIAuthController::class,'hqWithKitOrCv']);
 
 // ============================
 // ORDER STATUSES (ADMIN)
@@ -912,6 +913,7 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'admin'])->group(function ()
 // ============================
 // ORDER DISPATCH/SHIP/DELIVER (ADMIN)
 // ============================
+Route::post('/orders/update-courier-details', [OrderController::class, 'updateCourierDetails']);
 Route::middleware(['auth:sanctum', 'admin'])->prefix('orders')->group(function () {
     Route::post('/dispatch', [OrderController::class, 'dispatch']);
     Route::post('/ship', [OrderController::class, 'ship']);

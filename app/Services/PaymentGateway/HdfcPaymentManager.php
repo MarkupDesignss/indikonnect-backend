@@ -171,6 +171,72 @@ class HdfcPaymentManager
         });
     }
 
+    /** One-time operator recovery. Not a public API. Requires documented customer/finance approval. */
+    public function recoverCancelledAttempt550(): array
+    {
+        return $this->locked(1002544, function () {
+            $a = Attempt::findOrFail(550);
+            if ((int)$a->order_id !== 1002544 || $a->gateway !== 'hdfc_sg') {
+                throw new RuntimeException('Unexpected attempt identity');
+            }
+            if ($a->status === 'paid') return $this->state($a);
+            if ($a->status !== 'paid_review' || $a->gateway_status !== 'CHARGED' || $a->cancel_requested_at) {
+                throw new RuntimeException('Attempt not eligible for this recovery');
+            }
+            $data = $this->gateway($a->gateway)->getOrderStatus($a->gateway_order_id, (string)$a->user_id);
+            $id = (string)($data['order_id'] ?? data_get($data, 'order.order_id', ''));
+            $status = strtoupper((string)($data['status'] ?? data_get($data, 'order.status', '')));
+            $merchant = $data['merchant_id'] ?? data_get($data, 'order.merchant_id');
+            $amount = $data['amount'] ?? data_get($data, 'order.amount');
+            $currency = strtoupper((string)($data['currency'] ?? data_get($data, 'order.currency', '')));
+            $txn = (string)($data['txn_id'] ?? data_get($data, 'order.txn_id') ?? $data['transaction_id'] ?? '');
+            if ($id !== $a->gateway_order_id || $status !== 'CHARGED' ||
+                ($merchant !== null && (string)$merchant !== (string)config('services.hdfc.sg.merchant_id')) ||
+                !is_numeric($amount) || (int)round((float)$amount * 100) !== 9155400 || $currency !== 'INR' ||
+                $txn === '' || strlen($txn) > 128 || $txn !== $a->transaction_id) {
+                throw new RuntimeException('Fresh bank verification failed');
+            }
+            return DB::transaction(function () use ($a, $data, $txn) {
+                $o = Order::withTrashed()->lockForUpdate()->findOrFail(1002544);
+                $a = Attempt::whereKey(550)->lockForUpdate()->firstOrFail();
+                if ($a->status !== 'paid_review' || $a->transaction_id !== $txn || $a->cancel_requested_at ||
+                    $o->status !== 'cancelled' || $o->trashed() || $o->cancelled_at || $o->confirmed_at || $o->refunded_at ||
+                    $o->payment_gateway !== 'hdfc_sg' || (int)$o->user_id !== (int)$a->user_id ||
+                    $o->gateway_transaction_id !== $txn || (int)round((float)$o->amount_paid * 100) !== 9155400 ||
+                    (int)round((float)$o->total_payable * 100) !== 9155400 || (int)round((float)$a->amount * 100) !== 9155400 ||
+                    (int)round((float)$a->received_amount * 100) !== 9155400 || $a->received_currency !== 'INR' ||
+                    $o->refunds()->exists() || $o->returns()->exists() ||
+                    Attempt::where('order_id', $o->id)->where('id', '!=', $a->id)->exists() ||
+                    Attempt::where('gateway', $a->gateway)->where('transaction_id', $txn)->where('order_id', '!=', $o->id)->exists()) {
+                    throw new RuntimeException('Order/payment conflict; manual review required');
+                }
+                $lines = $o->lines()->lockForUpdate()->get();
+                $line = $lines->first();
+                if ($lines->count() !== 1 || (int)$line->id !== 1002784 || (int)$line->product_id !== 23 ||
+                    (int)$line->quantity !== 1 || $line->variant_id !== null || $line->delivery_status !== 'cancelled' ||
+                    $line->cancelled_at || $line->cancellation_requested_at || $line->cancellation_reason ||
+                    $line->confirmed_at || $line->dispatched_at || $line->shipped_at || $line->delivered_at ||
+                    (int)$line->returned_quantity !== 0 || $line->refunds()->exists()) {
+                    throw new RuntimeException('Order line conflict; manual review required');
+                }
+                $reservations = InventoryReservation::where('order_id', $o->id)->lockForUpdate()->get();
+                if ($reservations->count() !== 1 || (int)$reservations->first()->id !== 252 ||
+                    $reservations->first()->status !== 'released' || $reservations->first()->consumed_at) {
+                    throw new RuntimeException('Unexpected reservation history');
+                }
+                Log::notice('Operator recovery of accidentally cancelled HDFC order', ['order_id'=>$o->id, 'attempt_id'=>$a->id]);
+                $o->update(['status'=>'pending']);
+                $line->update(['delivery_status'=>'pending']);
+                // Normal capture path validates the bank receipt, reserves stock and confirms the order.
+                $result = $this->capture($a, $data);
+                if (($result['payment_status'] ?? null) !== 'paid') {
+                    throw new RuntimeException('Recovery did not confirm; check HDFC fulfillment logs');
+                }
+                return $result;
+            });
+        });
+    }
+
     public function reconcile(Attempt $attempt): array
     {
         return $this->locked($attempt->order_id,fn()=> $this->sync($attempt->fresh()));

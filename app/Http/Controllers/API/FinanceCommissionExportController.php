@@ -293,6 +293,15 @@ class FinanceCommissionExportController extends Controller
             ->when($ctx['ba'] !== null, fn($q) => $q->where('distributor_id', $ctx['ba']));
     }
 
+    private function hasPanForTds(User $user): bool
+    {
+        $panNumber = trim((string) $user->complete_pan_card);
+        $panHash = trim((string) $user->distributorProfile?->pan_hash);
+
+        return ($panNumber !== '' && $panNumber !== '-')
+            || ($panHash !== '' && $panHash !== '-');
+    }
+
     private function commissionRate(): float
     {
         $rate = (float) Cache::remember('usd_to_inr_rate', 3600, fn() => \App\Models\Setting::where('group', 'exchange_rate')->where('key', 'usd_to_inr')->value('value') ?: 0);
@@ -338,13 +347,13 @@ class FinanceCommissionExportController extends Controller
                 }
                 sort($ids, SORT_NUMERIC);
                 $ids = array_slice($ids, 0, $batchSize);
-                $users = $this->commissionCohort($ctx)->whereIn('id', $ids)->orderBy('id')->get(['id', 'distributor_id', 'complete_pan_card']);
+                $users = $this->commissionCohort($ctx)->with('distributorProfile')->whereIn('id', $ids)->orderBy('id')->get(['id', 'distributor_id', 'complete_pan_card']);
                 foreach (array_diff($ids, $users->pluck('id')->map(fn($id) => (int) $id)->all()) as $id) {
                     $state['records'][$id]['status'] = 'identity_changed';
                     $state['records'][$id]['error'] = 'Local member no longer matches report cohort.';
                 }
             } else {
-                $users = $this->commissionCohort($ctx)->where('id', '>', $state['cursor'])->where('id', '<=', $state['max_id'])->orderBy('id')->limit($batchSize)->get(['id', 'distributor_id', 'complete_pan_card']);
+                $users = $this->commissionCohort($ctx)->with('distributorProfile')->where('id', '>', $state['cursor'])->where('id', '<=', $state['max_id'])->orderBy('id')->limit($batchSize)->get(['id', 'distributor_id', 'complete_pan_card']);
             }
             if ($users->isNotEmpty()) {
                 $live = $this->fetchLivePointTxs($users->pluck('distributor_id')->all(), $ctx['start'], $readEnd, 20);
@@ -374,7 +383,7 @@ class FinanceCommissionExportController extends Controller
                             $record = array_merge($record, $calc);
                             $record['status'] = $calc['gross'] > 0 ? 'available' : 'no_commission';
                             // Freeze tax calculation inputs for stable pagination; never cache raw PAN/bank data.
-                            $hasPan = trim((string) $u->complete_pan_card) !== '' && trim((string) $u->complete_pan_card) !== '-';
+                            $hasPan = $this->hasPanForTds($u);
                             $record['tds_rate'] = $hasPan ? 0.02 : 0.20;
                             $record['tds_section'] = $hasPan ? '194-O' : '194J';
                         } catch (\Throwable $e) {
@@ -490,6 +499,22 @@ class FinanceCommissionExportController extends Controller
                 'message' => 'Local distributor cohort changed during/after the scan, or contains duplicate BA IDs. Reconcile identities and refresh the report.',
                 'data' => [], 'purchase_not' => [], 'failed' => [],
             ]), 409);
+        }
+        // Recalculate tax from current local PAN data, including existing cached snapshots.
+        // Use the same rates for page rows and report totals; do not rewrite the cache.
+        $earnerIds = array_keys(array_filter($records, fn($r) => $r['status'] === 'available'));
+        foreach (array_chunk($earnerIds, 500) as $ids) {
+            $taxUsers = $this->commissionCohort($ctx)->with('distributorProfile')
+                ->whereIn('id', $ids)->get(['id', 'distributor_id', 'complete_pan_card'])->keyBy('id');
+            foreach ($ids as $id) {
+                $taxUser = $taxUsers->get($id);
+                if (!$taxUser || (string) $taxUser->distributor_id !== $records[$id]['ba_id']) {
+                    throw new \RuntimeException('Local identity changed during tax calculation.');
+                }
+                $hasPan = $this->hasPanForTds($taxUser);
+                $records[$id]['tds_rate'] = $hasPan ? 0.02 : 0.20;
+                $records[$id]['tds_section'] = $hasPan ? '194-O' : '194J';
+            }
         }
         $earners = array_filter($records, fn($r) => $r['status'] === 'available');
         $other = array_filter($records, fn($r) => $r['status'] !== 'available');
@@ -737,8 +762,7 @@ class FinanceCommissionExportController extends Controller
         // TDS info map
         $tdsInfoMap = [];
         foreach ($distributors as $dist) {
-            $hasPanCard = !empty(trim((string) $dist->complete_pan_card))
-                && $dist->complete_pan_card !== '-';
+            $hasPanCard = $this->hasPanForTds($dist);
             $tdsInfoMap[$dist->distributor_id] = [
                 'tds_rate'    => $hasPanCard ? 0.02 : 0.20,
                 'tds_section' => $hasPanCard ? '194-O' : '194J',

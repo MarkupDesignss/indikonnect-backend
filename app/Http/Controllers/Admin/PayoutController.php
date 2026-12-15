@@ -447,10 +447,10 @@ class PayoutController extends Controller
                         'value' => $stats['confirmed_payments'],
                         'sub'   => 'Successfully confirmed'
                     ],
-                    'pending_payments' => [
-                        'label' => 'Pending Payments',
-                        'value' => $stats['pending_payments'],
-                        'sub'   => 'Currently pending'
+                    'delivered_payments' => [
+                        'label' => 'Complete Payments',
+                        'value' => $stats['delivered_payments'],
+                        'sub'   => 'Completed'
                     ],
                     'total_amount' => [
                         'label' => 'Total Amount',
