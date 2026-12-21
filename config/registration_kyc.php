@@ -8,11 +8,15 @@ return [
         'REGISTRATION_ALLOW_PENDING_IGNITE_MEMBER',
         false
     ),
-    
-    'restricted_login_enabled' => env(
-    'RESTRICTED_DISTRIBUTOR_LOGIN_ENABLED',
-    false
-),
 
+    'restricted_login_enabled' => env(
+        'RESTRICTED_DISTRIBUTOR_LOGIN_ENABLED',
+        false
+    ),
+
+    'pending_dashboard_enabled' => env(
+        'REGISTRATION_PENDING_DASHBOARD_ENABLED',
+        false
+    ),
 
 ];

@@ -121,19 +121,77 @@ class InvoiceService
         return [$coinShare, $couponShare, $couponCode, $shippingShare, $subtotalBeforeRedemption];
     }
 
+    // protected function generateInvoiceNumber(): string
+    // {
+    //     // Lock the latest row and require a unique invoice_number DB constraint.
+    //     $last = Invoice::orderBy('id', 'desc')->lockForUpdate()->first();
+    //     if ($last && !preg_match('/^INV[0-9]+$/D', (string) $last->invoice_number)) {
+    //         throw new \Exception('Unexpected invoice number sequence; reconcile before generating.');
+    //     }
+    //     $next = $last ? ((int) substr($last->invoice_number, 3)) + 1 : 1001;
+    //     return 'INV' . str_pad($next, 6, '0', STR_PAD_LEFT);
+    // }
+    
     protected function generateInvoiceNumber(): string
     {
-        // Lock the latest row and require a unique invoice_number DB constraint.
-        $last = Invoice::orderBy('id', 'desc')->lockForUpdate()->first();
-        if ($last && !preg_match('/^INV[0-9]+$/D', (string) $last->invoice_number)) {
-            throw new \Exception('Unexpected invoice number sequence; reconcile before generating.');
+        // Current date in Indian timezone
+        $now = now('Asia/Kolkata');
+    
+        // Financial year: April to March
+        $startYear = $now->month >= 4
+            ? $now->year
+            : $now->year - 1;
+    
+        $endYear = $startYear + 1;
+    
+        $financialYear = sprintf(
+            '%02d-%02d',
+            $startYear % 100,
+            $endYear % 100
+        );
+    
+        // Get latest invoice from database
+        $last = Invoice::orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
+    
+        // Default sequence for an empty invoices table
+        $next = 1001;
+    
+        if ($last) {
+            $invoiceNumber = trim((string) $last->invoice_number);
+    
+            // Old format: INV001054
+            if (preg_match('/^INV([0-9]+)$/D', $invoiceNumber, $matches)) {
+    
+                $next = (int) $matches[1] + 1;
+    
+            // New format: INV/26-27/001055
+            } elseif (preg_match(
+                '/^INV\/[0-9]{2}-[0-9]{2}\/([0-9]+)$/D',
+                $invoiceNumber,
+                $matches
+            )) {
+    
+                $next = (int) $matches[1] + 1;
+    
+            } else {
+                throw new \Exception(
+                    'Invalid invoice number sequence: ' . $invoiceNumber
+                );
+            }
         }
-        $next = $last ? ((int) substr($last->invoice_number, 3)) + 1 : 1001;
-        return 'INV' . str_pad($next, 6, '0', STR_PAD_LEFT);
+    
+        // Generate invoice number in new format
+        return sprintf(
+            'INV/%s/%06d',
+            $financialYear,
+            $next
+        );
     }
 
     protected function recalculateFromOrderLines(Order $order)
     {
-        // ... aapka existing code (waise hi rakh sakte hain)
+        //
     }
 }

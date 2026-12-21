@@ -1863,39 +1863,226 @@ class OrderController extends Controller
 
 
 
-    // public function allOrder(Request $request)
+    //     public function allOrder(Request $request)
     // {
     //     try {
+    //         // Export all matching statuses without pagination or other request filters.
+    //         $exportAllItems = $request->boolean('export');
+
     //         // ── Read filters from request ──────────────────────
     //         $categoryId  = $request->get('category_id');
     //         $brandId     = $request->get('brand_id');
-    //         $status      = $request->get('status'); // e.g., confirmed, delivered, pending
-    //         $accountType = $request->get('account_type'); // customer, distributor
+    //         $status      = $request->input('status');
+    //         $accountType    = $request->get('account_type');
     //         $fromDate    = $request->get('from_date');
     //         $toDate      = $request->get('to_date');
 
     //         // Single search parameter
-    //         $search = trim((string) $request->query('search', ''));
+    //         $search = $exportAllItems ? '' : trim((string) $request->query('search', ''));
 
-    //         // Per-page (default 20, capped)
-    //         $perPage = (int) $request->query('per_page', 20);
-    //         $perPage = $perPage > 0 ? min($perPage, 100) : 20;
+    //         // ── Pagination params ──────────────────────────────
+    //         // Agar frontend ne page ya per_page bheja hai to paginate karo,
+    //         // warna (legacy behaviour) sab data return karo.
+    //         $page    = $request->query('page');
+    //         $perPage = $request->query('per_page');
+
+    //         $usePagination = !$exportAllItems && ($page !== null || $perPage !== null);
+
+    //         $page    = $page !== null ? max(1, (int) $page) : 1;
+    //         $perPage = $perPage !== null ? (int) $perPage : 20;
+
+    //         // Safety cap so a bad request can't pull a million rows
+    //         if ($perPage < 1) {
+    //             $perPage = 20;
+    //         }
+    //         if ($perPage > 200) {
+    //             $perPage = 200;
+    //         }
 
     //         // ============================================================
-    //         // TOP CARDS STATS (Calculated before pagination)
+    //         // TOP CARDS STATS (request-filtered and not paginated)
     //         // ============================================================
+    //         $statsAllowedStatuses = [
+    //             'confirmed',
+    //             'delivered',
+    //             'dispatched',
+    //             'partial_delivered',
+    //             'partial_dispatched',
+    //             'partial_shipped',
+    //             'shipped',
+    //         ];
+
+    //         // Listing and export also include undelivered orders.
+    //         $allowedStatuses = [...$statsAllowedStatuses, 'undelivered'];
+
+    //         // Preferred format: filter=status:confirmed|dispatched.
+    //         // Also accept existing direct status and array formats.
+    //         $rawFilter = $request->input('filter');
+    //         $filterStatuses = [];
+    //         $remainingFilter = '';
+
+    //         if ($rawFilter !== null && !is_string($rawFilter)) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Filter must be a string.',
+    //             ], 422);
+    //         }
+
+    //         if (is_string($rawFilter) && trim($rawFilter) !== '') {
+    //             // A separator followed by a new key: starts a new filter clause.
+    //             // Pipes between status values remain part of the status clause.
+    //             $clauses = preg_split(
+    //                 '/([,|])(?=\s*[a-zA-Z_][a-zA-Z0-9_]*\s*:)/',
+    //                 $rawFilter,
+    //                 -1,
+    //                 PREG_SPLIT_DELIM_CAPTURE
+    //             );
+
+    //             foreach ($clauses as $index => $clause) {
+    //                 if ($index % 2 !== 0) {
+    //                     continue;
+    //                 }
+
+    //                 $parts = explode(':', $clause, 2);
+    //                 if (count($parts) === 2 && strtolower(trim($parts[0])) === 'status') {
+    //                     $filterStatuses[] = $parts[1];
+    //                     continue;
+    //                 }
+
+    //                 // Preserve non-status clauses and their original separator.
+    //                 if (trim($clause) !== '') {
+    //                     $remainingFilter .= ($remainingFilter === '' ? '' : ($clauses[$index - 1] ?? '|')) . $clause;
+    //                 }
+    //             }
+    //         }
+
+    //         // The explicit filter=status: syntax takes precedence over status=.
+    //         $rawStatuses = !empty($filterStatuses)
+    //             ? $filterStatuses
+    //             : (is_array($status) ? $status : [$status]);
+    //         $selectedStatuses = [];
+
+    //         foreach ($rawStatuses as $value) {
+    //             if ($value === null) {
+    //                 continue;
+    //             }
+
+    //             if (!is_string($value)) {
+    //                 return response()->json([
+    //                     'success' => false,
+    //                     'message' => 'Status must be a string or an array of strings.',
+    //                 ], 422);
+    //             }
+
+    //             foreach (preg_split('/[|,]/', $value) as $part) {
+    //                 $part = strtolower(trim($part));
+    //                 if ($part !== '') {
+    //                     $selectedStatuses[] = $part;
+    //                 }
+    //             }
+    //         }
+
+    //         $selectedStatuses = array_values(array_unique($selectedStatuses));
+    //         if ($selectedStatuses === ['all']) {
+    //             $selectedStatuses = [];
+    //         }
+
+    //         $invalidStatuses = array_values(array_diff($selectedStatuses, $allowedStatuses));
+    //         if (!empty($invalidStatuses)) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Invalid order status: ' . implode(', ', $invalidStatuses),
+    //             ], 422);
+    //         }
+
+    //         // Intersect the selected statuses with each existing allowed status set.
+    //         // An empty stats intersection (e.g. undelivered only) must return zero.
+    //         $listingStatuses = empty($selectedStatuses)
+    //             ? $allowedStatuses
+    //             : array_values(array_intersect($allowedStatuses, $selectedStatuses));
+
+    //         $effectiveStatsStatuses = empty($selectedStatuses)
+    //             ? $statsAllowedStatuses
+    //             : array_values(array_intersect($statsAllowedStatuses, $selectedStatuses));
+
+    //         // Pass a separate request without status to the old filter helper.
+    //         // Otherwise a single-status where() in that helper can conflict with whereIn().
+    //         $filterRequest = $request->duplicate();
+    //         $filterRequest->query->remove('status');
+    //         $filterRequest->request->remove('status');
+    //         $filterRequest->query->remove('filter');
+    //         $filterRequest->request->remove('filter');
+    //         if ($request->isJson()) {
+    //             $filterRequest->setJson(clone $request->json());
+    //             $filterRequest->json()->remove('status');
+    //             $filterRequest->json()->remove('filter');
+    //         }
+
+    //         // Do not send the status clause to the legacy single-status helper.
+    //         // Other filter clauses and standalone parameters are retained.
+    //         if ($remainingFilter !== '') {
+    //             $filterRequest->query->set('filter', $remainingFilter);
+    //         }
+
+    //         // Apply the same non-status request filters as the listing, without pagination.
     //         $statsQuery = Order::query();
-    //         $this->applyOrderFilters($statsQuery, $request); // Helper to apply all filters
 
-    //         $totalItems = $statsQuery->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
-    //             ->sum('order_lines.quantity');
+    //         if (!$exportAllItems) {
+    //             $this->applyOrderFilters($statsQuery, $filterRequest);
+    //         }
 
-    //         $confirmedCount = (clone $statsQuery)->where('status', 'confirmed')->count();
-    //         $deliveredCount = (clone $statsQuery)->where('status', 'delivered')->count();
-    //         $netCollections = (clone $statsQuery)->sum('amount_paid');
+    //         // Use distinct parent IDs to avoid inflating stats if filters join tables.
+    //         $filteredOrderIds = (clone $statsQuery)
+    //             ->select('orders.id')
+    //             ->distinct()
+    //             ->reorder()
+    //             ->toBase();
+
+    //         // Enforce the stats-only status set independently of request filters.
+    //         $eligibleOrdersQuery = DB::table('orders')
+    //             ->whereIn('orders.status', $effectiveStatsStatuses)
+    //             ->whereNull('orders.deleted_at')
+    //             ->whereIn('orders.id', $filteredOrderIds);
+
+    //         $totalOrders = (clone $eligibleOrdersQuery)->count('orders.id');
+
+    //         // Count all order lines belonging to matching orders, not quantities.
+    //         $eligibleLinesQuery = DB::table('order_lines')
+    //             ->whereIn('order_lines.order_id', (clone $eligibleOrdersQuery)
+    //                 ->select('orders.id'));
+
+    //         $totalOrderLines = (clone $eligibleLinesQuery)->count('order_lines.id');
+
+    //         $confirmedCount = (clone $eligibleOrdersQuery)
+    //             ->where('orders.status', 'confirmed')
+    //             ->count('orders.id');
+
+    //         $deliveredCount = (clone $eligibleOrdersQuery)
+    //             ->where('orders.status', 'delivered')
+    //             ->count('orders.id');
+
+    //         $netCollections = (clone $eligibleOrdersQuery)
+    //             ->sum('orders.total_payable');
+
+    //         // Export membership is independent of the stats dataset.
+    //         $expectedLineIds = null;
+    //         $expectedExportItems = 0;
+
+    //         if ($exportAllItems) {
+    //             $expectedLineIds = DB::table('order_lines')
+    //                 ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //                 ->whereIn('orders.status', $listingStatuses)
+    //                 ->whereNull('orders.deleted_at')
+    //                 ->pluck('order_lines.id')
+    //                 ->mapWithKeys(fn ($id) => [(string) $id => true])
+    //                 ->all();
+
+    //             $expectedExportItems = count($expectedLineIds);
+    //         }
 
     //         $stats = [
-    //             'total_items'     => (int) $totalItems,
+    //             'total_items'     => (int) $totalOrderLines,
+    //             'total_orders'     => (int) $totalOrders,
     //             'confirmed'       => $confirmedCount,
     //             'delivered'       => $deliveredCount,
     //             'net_collections' => (float) $netCollections,
@@ -1919,16 +2106,52 @@ class OrderController extends Controller
     //             'lines.shippingDetails',
     //             'lines.invoice',
     //         ]);
+    //         // Listing uses its own status set, including undelivered.
+    //         $ordersQuery->whereIn('orders.status', $listingStatuses)
+    //             ->whereNull('orders.deleted_at');
 
-    //         // Apply all filters to the listing query
-    //         $this->applyOrderFilters($ordersQuery, $request);
+    //         if ($exportAllItems) {
+    //             // Match raw order_lines membership for export only, including
+    //             // soft-deleted lines if present; keep other model scopes intact.
+    //             $ordersQuery->with([
+    //                 'lines' => function ($query) {
+    //                     $query->withoutGlobalScope(\Illuminate\Database\Eloquent\SoftDeletingScope::class);
+    //                 },
+    //             ]);
+    //         } else {
+    //             $this->applyOrderFilters($ordersQuery, $filterRequest);
+    //         }
 
-    //         // ── PAGINATE ──
-    //         $orders = $ordersQuery->latest('id')->paginate($perPage);
+    //         // ── Paginate OR fetch all (legacy) ──
+    //         if ($usePagination) {
+    //             $paginator = $ordersQuery->latest('id')->paginate($perPage, ['*'], 'page', $page);
 
-    //         // Work on the paginated collection
-    //         $ordersCollection = collect($orders->items());
+    //             $ordersCollection = collect($paginator->items());
 
+    //             $paginationMeta = [
+    //                 'current_page' => $paginator->currentPage(),
+    //                 'per_page'     => $paginator->perPage(),
+    //                 'total'        => $paginator->total(),
+    //                 'last_page'    => $paginator->lastPage(),
+    //                 'from'         => $paginator->firstItem(),
+    //                 'to'           => $paginator->lastItem(),
+    //             ];
+    //         } else {
+    //             $ordersCollection = $ordersQuery->latest('id')->get();
+
+    //             $paginationMeta = [
+    //                 'current_page' => 1,
+    //                 'per_page'     => $ordersCollection->count(),
+    //                 'total'        => $ordersCollection->count(),
+    //                 'last_page'    => 1,
+    //                 'from'         => $ordersCollection->isEmpty() ? null : 1,
+    //                 'to'           => $ordersCollection->isEmpty() ? null : $ordersCollection->count(),
+    //             ];
+    //         }
+
+    //         // ============================================================
+    //         // FETCH COMBO MAP
+    //         // ============================================================
     //         $allOrderProducts = $ordersCollection
     //             ->flatMap(fn($order) => $order->lines->pluck('product'))
     //             ->filter()
@@ -1939,7 +2162,6 @@ class OrderController extends Controller
 
     //         $returnWindowDays = (int) setting('return_window_days', 30);
 
-    //         // Helper to safely format any date value
     //         $formatDate = function ($date) {
     //             if (!$date) return null;
     //             if ($date instanceof \Carbon\Carbon) return $date->toDateTimeString();
@@ -1954,12 +2176,13 @@ class OrderController extends Controller
     //         };
 
     //         $formattedOrders = [];
+    //         $exportedLineIds = [];
     //         $searchLower = strtolower($search);
 
     //         foreach ($ordersCollection as $order) {
     //             $formattedItems = [];
 
-    //             // ── 1. CHECK IF SEARCH MATCHED ORDER-LEVEL FIELDS ──
+    //             // ── 1. ORDER-LEVEL SEARCH MATCH ──
     //             $isOrderLevelMatch = false;
     //             if ($search !== '') {
     //                 if (str_contains(strtolower($order->order_reference ?? ''), $searchLower)) $isOrderLevelMatch = true;
@@ -1972,9 +2195,21 @@ class OrderController extends Controller
     //             }
 
     //             foreach ($order->lines as $line) {
+    //                 if ($exportAllItems) {
+    //                     $lineKey = (string) $line->id;
+
+    //                     // Exclude any row outside the export dataset and prevent
+    //                     // duplicate rows for the same order_line_id.
+    //                     if (!isset($expectedLineIds[$lineKey]) || isset($exportedLineIds[$lineKey])) {
+    //                         continue;
+    //                     }
+
+    //                     $exportedLineIds[$lineKey] = true;
+    //                 }
+
     //                 $product = $line->product;
 
-    //                 // ── 2. IF IT'S NOT AN ORDER-LEVEL MATCH, CHECK IF ITEM MATCHES SEARCH ──
+    //                 // ── 2. ITEM-LEVEL SEARCH MATCH ──
     //                 if ($search !== '' && !$isOrderLevelMatch) {
     //                     $matchesItem = false;
 
@@ -1984,7 +2219,6 @@ class OrderController extends Controller
     //                         if (str_contains(strtolower($line->shippingDetails->courier_tracking_number ?? ''), $searchLower)) $matchesItem = true;
     //                         if (str_contains(strtolower($line->shippingDetails->courier_company ?? ''), $searchLower)) $matchesItem = true;
     //                     }
-
     //                     if ($product) {
     //                         if (str_contains(strtolower($product->name ?? ''), $searchLower)) $matchesItem = true;
     //                         if (str_contains(strtolower($product->product_code ?? ''), $searchLower)) $matchesItem = true;
@@ -1992,10 +2226,9 @@ class OrderController extends Controller
     //                         if (str_contains(strtolower($product->category?->title ?? ''), $searchLower)) $matchesItem = true;
     //                     }
 
-    //                     if (!$matchesItem) continue; // Skip this line if it doesn't match
+    //                     if (!$matchesItem) continue;
     //                 }
 
-    //                 // Get product images
     //                 $images = [];
     //                 $primaryImage = null;
 
@@ -2014,11 +2247,11 @@ class OrderController extends Controller
     //                     }
     //                 }
 
-    //                 // ── SERVICE CHARGE + SHIPPING + LINE TOTAL ──
     //                 $serviceChargePerUnit = $product && $product->service_charge !== null ? (float) $product->service_charge : null;
     //                 $totalServiceCharge = $serviceChargePerUnit !== null ? round($serviceChargePerUnit * (int) $line->quantity, 2) : 0.0;
     //                 $totalShippingCharge = (float) $line->shipping_charge * (int) $line->quantity;
-    //                 $lineTotalWithCharges = (float) $line->line_total + $totalShippingCharge + $totalServiceCharge;
+    //                 $lineTotalWithCharges = (float) $line->line_total + $totalServiceCharge;
+    //                 // $lineTotalWithCharges = (float) $line->line_total + $totalShippingCharge + $totalServiceCharge;
 
     //                 $isReviewed = \App\Models\ProductReview::where('user_id', auth()->id())
     //                     ->where('product_id', $line->product_id)
@@ -2080,39 +2313,99 @@ class OrderController extends Controller
     //                 ];
     //             }
 
-    //             // ── Skip orders that have no matching lines ──
-    //             if (($categoryId || $brandId || $search !== '') && empty($formattedItems)) {
+    //             // Never return an order without an actual item (including legacy CSV requests).
+    //             if (empty($formattedItems)) {
     //                 continue;
     //             }
 
-    //             // Format returns with full image URLs (order-level)
+    //             // ============================================================
+    //             // RETURNS — safe normalization of items + general_images
+    //             // ============================================================
     //             $returns = $order->returns->map(function ($return) {
-    //                 $returnItems = [];
-    //                 if ($return->items) {
-    //                     $items = is_string($return->items) ? json_decode($return->items, true) : $return->items;
-    //                     foreach ($items as $item) {
-    //                         $imagePaths = $item['image_paths'] ?? [];
-    //                         $fullImageUrls = [];
-    //                         foreach ($imagePaths as $path) {
-    //                             $fullImageUrls[] = asset('storage/' . $path);
-    //                         }
-    //                         $returnItems[] = [
-    //                             'order_line_id' => $item['order_line_id'] ?? null,
-    //                             'product_id'    => $item['product_id'] ?? null,
-    //                             'product_name'  => $item['product_name'] ?? 'Unknown',
-    //                             'quantity'      => $item['quantity'] ?? 0,
-    //                             'unit_price'    => (float) ($item['unit_price'] ?? 0),
-    //                             'gst_rate'      => (float) ($item['gst_rate'] ?? 0),
-    //                             'subtotal'      => (float) ($item['subtotal'] ?? 0),
-    //                             'tax'           => (float) ($item['tax'] ?? 0),
-    //                             'line_total'    => (float) ($item['line_total'] ?? 0),
-    //                             'reason'        => $item['reason'] ?? null,
-    //                             'image_paths'   => $imagePaths,
-    //                             'image_urls'    => $fullImageUrls,
-    //                             'return_status' => $item['return_status'] ?? 'pending',
-    //                         ];
-    //                     }
+    //                 // ── items ──
+    //                 $rawItems = $return->items;
+    //                 if (is_string($rawItems)) {
+    //                     $decoded = json_decode($rawItems, true);
+    //                     $rawItems = is_array($decoded) ? $decoded : [];
     //                 }
+    //                 if (!is_array($rawItems)) {
+    //                     $rawItems = [];
+    //                 }
+
+    //                 $returnItems = [];
+    //                 foreach ($rawItems as $item) {
+    //                     if (!is_array($item)) continue;
+
+    //                     $imagePaths = $item['image_paths'] ?? [];
+    //                     if (!is_array($imagePaths)) $imagePaths = [];
+    //                     $imagePaths = array_values(array_filter(
+    //                         $imagePaths,
+    //                         fn($p) => is_string($p) && $p !== ''
+    //                     ));
+
+    //                     $fullImageUrls = array_map(
+    //                         fn($p) => asset('storage/' . $p),
+    //                         $imagePaths
+    //                     );
+
+    //                     $returnItems[] = [
+    //                         'order_line_id' => $item['order_line_id'] ?? null,
+    //                         'product_id'    => $item['product_id'] ?? null,
+    //                         'product_name'  => $item['product_name'] ?? 'Unknown',
+    //                         'quantity'      => $item['quantity'] ?? 0,
+    //                         'unit_price'    => (float) ($item['unit_price'] ?? 0),
+    //                         'gst_rate'      => (float) ($item['gst_rate'] ?? 0),
+    //                         'subtotal'      => (float) ($item['subtotal'] ?? 0),
+    //                         'tax'           => (float) ($item['tax'] ?? 0),
+    //                         'line_total'    => (float) ($item['line_total'] ?? 0),
+    //                         'reason'        => $item['reason'] ?? null,
+    //                         'image_paths'   => $imagePaths,
+    //                         'image_urls'    => $fullImageUrls,
+    //                         'return_status' => $item['return_status'] ?? 'pending',
+    //                     ];
+    //                 }
+
+    //                 // ── general_images (structured OR legacy flat) ──
+    //                 $rawGeneral = $return->general_images;
+    //                 if (is_string($rawGeneral)) {
+    //                     $decoded = json_decode($rawGeneral, true);
+    //                     $rawGeneral = is_array($decoded) ? $decoded : [];
+    //                 }
+    //                 if (!is_array($rawGeneral)) {
+    //                     $rawGeneral = [];
+    //                 }
+
+    //                 $generalImagePaths = [];
+    //                 $generalItems      = [];
+    //                 $orderReference    = null;
+
+    //                 if (
+    //                     array_key_exists('general_image_paths', $rawGeneral)
+    //                     || array_key_exists('items', $rawGeneral)
+    //                     || array_key_exists('order_reference', $rawGeneral)
+    //                 ) {
+    //                     $orderReference = $rawGeneral['order_reference'] ?? null;
+
+    //                     $paths = $rawGeneral['general_image_paths'] ?? [];
+    //                     if (!is_array($paths)) $paths = [];
+    //                     $generalImagePaths = array_values(array_filter(
+    //                         $paths,
+    //                         fn($p) => is_string($p) && $p !== ''
+    //                     ));
+
+    //                     $generalItems = is_array($rawGeneral['items'] ?? null) ? $rawGeneral['items'] : [];
+    //                 } else {
+    //                     // legacy flat array of strings
+    //                     $generalImagePaths = array_values(array_filter(
+    //                         $rawGeneral,
+    //                         fn($p) => is_string($p) && $p !== ''
+    //                     ));
+    //                 }
+
+    //                 $generalImageUrls = array_map(
+    //                     fn($p) => asset('storage/' . $p),
+    //                     $generalImagePaths
+    //                 );
 
     //                 return [
     //                     'id'                  => $return->id,
@@ -2130,10 +2423,17 @@ class OrderController extends Controller
     //                     'refund_processed_at' => $return->refund_processed_at?->toDateTimeString(),
     //                     'admin_notes'         => $return->admin_notes,
     //                     'rejection_reason'    => $return->rejection_reason,
+
+    //                     // ── NEW / safe general images ──
+    //                     'general_images' => [
+    //                         'order_reference'     => $orderReference,
+    //                         'general_image_paths' => $generalImagePaths,
+    //                         'general_image_urls'  => $generalImageUrls,
+    //                         'items'               => $generalItems,
+    //                     ],
     //                 ];
     //             })->values()->toArray();
 
-    //             // ── ORDER block ──
     //             $formattedOrders[] = [
     //                 'id'                     => $order->id,
     //                 'order_reference'        => $order->order_reference,
@@ -2168,7 +2468,7 @@ class OrderController extends Controller
     //                     'address_line_2' => $order->deliveryAddress->address_line_2,
     //                     'city'           => $order->deliveryAddress->city,
     //                     'state'          => $order->deliveryAddress->state,
-    //                     'postal_code'    => $order->deliveryAddress->postal_code,
+    //                     'postal_code'    => $order->deliveryAddress->postcode,
     //                     'country'        => $order->deliveryAddress->country ?? 'India',
     //                     'full_address'   => $this->formatAddress($order->deliveryAddress),
     //                 ] : null,
@@ -2180,22 +2480,27 @@ class OrderController extends Controller
     //             ];
     //         }
 
-    //         // ── Response with pagination meta ──
+    //         if ($exportAllItems) {
+    //             $actualExportItems = (int) collect($formattedOrders)
+    //                 ->sum(fn ($order) => count($order['items']));
+
+    //             // Never silently export an incomplete or duplicated dataset.
+    //             if ($actualExportItems !== $expectedExportItems || count($exportedLineIds) !== $expectedExportItems) {
+    //                 return response()->json([
+    //                     'success' => false,
+    //                     'message' => 'Export items do not match the eligible listing dataset. Please retry or check order model scopes.',
+    //                     'stats' => $stats,
+    //                     'exported_items' => $actualExportItems,
+    //                 ], 409);
+    //             }
+    //         }
+
     //         return response()->json([
-    //             'success' => true,
-    //             'stats'   => $stats, // TOP CARDS DATA
-    //             'data'    => $formattedOrders,
-    //             'pagination' => [
-    //                 'current_page' => $orders->currentPage(),
-    //                 'per_page'     => $orders->perPage(),
-    //                 'total'        => $orders->total(),
-    //                 'last_page'    => $orders->lastPage(),
-    //                 'from'         => $orders->firstItem(),
-    //                 'to'           => $orders->lastItem(),
-    //                 'has_more'     => $orders->hasMorePages(),
-    //                 'next_page_url' => $orders->nextPageUrl(),
-    //                 'prev_page_url' => $orders->previousPageUrl(),
-    //             ],
+    //             'success'     => true,
+    //             'stats'       => $stats,
+    //             'data'        => $formattedOrders,
+    //             'total'       => count($formattedOrders), // count on current page (backwards compat)
+    //             'pagination'  => $paginationMeta,         // full pagination meta
     //         ]);
     //     } catch (\Exception $e) {
     //         return response()->json([
@@ -2204,19 +2509,22 @@ class OrderController extends Controller
     //         ], 500);
     //     }
     // }
-    public function allOrder(Request $request)
+      public function allOrder(Request $request)
     {
         try {
+            // Export all matching statuses without pagination or other request filters.
+            $exportAllItems = $request->boolean('export');
+
             // ── Read filters from request ──────────────────────
             $categoryId  = $request->get('category_id');
             $brandId     = $request->get('brand_id');
-            $status      = $request->get('status');
-            $accountType = $request->get('account_type');
+            $status      = $request->input('status');
+            $accountType    = $request->get('account_type');
             $fromDate    = $request->get('from_date');
             $toDate      = $request->get('to_date');
 
             // Single search parameter
-            $search = trim((string) $request->query('search', ''));
+            $search = $exportAllItems ? '' : trim((string) $request->query('search', ''));
 
             // ── Pagination params ──────────────────────────────
             // Agar frontend ne page ya per_page bheja hai to paginate karo,
@@ -2224,7 +2532,7 @@ class OrderController extends Controller
             $page    = $request->query('page');
             $perPage = $request->query('per_page');
 
-            $usePagination = ($page !== null || $perPage !== null);
+            $usePagination = !$exportAllItems && ($page !== null || $perPage !== null);
 
             $page    = $page !== null ? max(1, (int) $page) : 1;
             $perPage = $perPage !== null ? (int) $perPage : 20;
@@ -2238,21 +2546,190 @@ class OrderController extends Controller
             }
 
             // ============================================================
-            // TOP CARDS STATS (Calculated before listing — NOT paginated)
+            // TOP CARDS STATS (request-filtered and not paginated)
             // ============================================================
+            $statsAllowedStatuses = [
+                'confirmed',
+                'delivered',
+                'dispatched',
+                'partial_delivered',
+                'partial_dispatched',
+                'partial_shipped',
+                'shipped',
+                'undelivered',
+            ];
+
+            // Same allowed statuses for stats, listing and export.
+            $allowedStatuses = $statsAllowedStatuses;
+
+            // Preferred format: filter=status:confirmed|dispatched.
+            // Also accept existing direct status and array formats.
+            $rawFilter = $request->input('filter');
+            $filterStatuses = [];
+            $remainingFilter = '';
+
+            if ($rawFilter !== null && !is_string($rawFilter)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Filter must be a string.',
+                ], 422);
+            }
+
+            if (is_string($rawFilter) && trim($rawFilter) !== '') {
+                // A separator followed by a new key: starts a new filter clause.
+                // Pipes between status values remain part of the status clause.
+                $clauses = preg_split(
+                    '/([,|])(?=\s*[a-zA-Z_][a-zA-Z0-9_]*\s*:)/',
+                    $rawFilter,
+                    -1,
+                    PREG_SPLIT_DELIM_CAPTURE
+                );
+
+                foreach ($clauses as $index => $clause) {
+                    if ($index % 2 !== 0) {
+                        continue;
+                    }
+
+                    $parts = explode(':', $clause, 2);
+                    if (count($parts) === 2 && strtolower(trim($parts[0])) === 'status') {
+                        $filterStatuses[] = $parts[1];
+                        continue;
+                    }
+
+                    // Preserve non-status clauses and their original separator.
+                    if (trim($clause) !== '') {
+                        $remainingFilter .= ($remainingFilter === '' ? '' : ($clauses[$index - 1] ?? '|')) . $clause;
+                    }
+                }
+            }
+
+            // The explicit filter=status: syntax takes precedence over status=.
+            $rawStatuses = !empty($filterStatuses)
+                ? $filterStatuses
+                : (is_array($status) ? $status : [$status]);
+            $selectedStatuses = [];
+
+            foreach ($rawStatuses as $value) {
+                if ($value === null) {
+                    continue;
+                }
+
+                if (!is_string($value)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Status must be a string or an array of strings.',
+                    ], 422);
+                }
+
+                foreach (preg_split('/[|,]/', $value) as $part) {
+                    $part = strtolower(trim($part));
+                    if ($part !== '') {
+                        $selectedStatuses[] = $part;
+                    }
+                }
+            }
+
+            $selectedStatuses = array_values(array_unique($selectedStatuses));
+            if ($selectedStatuses === ['all']) {
+                $selectedStatuses = [];
+            }
+
+            $invalidStatuses = array_values(array_diff($selectedStatuses, $allowedStatuses));
+            if (!empty($invalidStatuses)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Invalid order status: ' . implode(', ', $invalidStatuses),
+                ], 422);
+            }
+
+            // Intersect the selected statuses with each existing allowed status set.
+            // An empty stats intersection must return zero.
+            $listingStatuses = empty($selectedStatuses)
+                ? $allowedStatuses
+                : array_values(array_intersect($allowedStatuses, $selectedStatuses));
+
+            $effectiveStatsStatuses = empty($selectedStatuses)
+                ? $statsAllowedStatuses
+                : array_values(array_intersect($statsAllowedStatuses, $selectedStatuses));
+
+            // Pass a separate request without status to the old filter helper.
+            // Otherwise a single-status where() in that helper can conflict with whereIn().
+            $filterRequest = $request->duplicate();
+            $filterRequest->query->remove('status');
+            $filterRequest->request->remove('status');
+            $filterRequest->query->remove('filter');
+            $filterRequest->request->remove('filter');
+            if ($request->isJson()) {
+                $filterRequest->setJson(clone $request->json());
+                $filterRequest->json()->remove('status');
+                $filterRequest->json()->remove('filter');
+            }
+
+            // Do not send the status clause to the legacy single-status helper.
+            // Other filter clauses and standalone parameters are retained.
+            if ($remainingFilter !== '') {
+                $filterRequest->query->set('filter', $remainingFilter);
+            }
+
+            // Apply the same non-status request filters as the listing, without pagination.
             $statsQuery = Order::query();
-            $this->applyOrderFilters($statsQuery, $request);
 
-            // $totalItems = (clone $statsQuery)
-            //     ->join('order_lines', 'orders.id', '=', 'order_lines.order_id')
-            //     ->sum('order_lines.quantity');
-            $totalOrders = DB::table('orders')->count();
+            if (!$exportAllItems) {
+                $this->applyOrderFilters($statsQuery, $filterRequest);
+            }
 
-            $totalOrderLines = DB::table('order_lines')->count();
+            // Use distinct parent IDs to avoid inflating stats if filters join tables.
+            $filteredOrderIds = (clone $statsQuery)
+                ->select('orders.id')
+                ->distinct()
+                ->reorder()
+                ->toBase();
 
-            $confirmedCount = (clone $statsQuery)->where('status', 'confirmed')->count();
-            $deliveredCount = (clone $statsQuery)->where('status', 'delivered')->count();
-            $netCollections = (clone $statsQuery)->sum('amount_paid');
+            // Enforce the stats-only status set independently of request filters.
+            $eligibleOrdersQuery = DB::table('orders')
+                ->whereIn('orders.status', $effectiveStatsStatuses)
+                ->whereNull('orders.deleted_at')
+                ->whereIn('orders.id', $filteredOrderIds);
+
+            $totalOrders = (clone $eligibleOrdersQuery)->count('orders.id');
+
+            // Count all order lines belonging to matching orders, not quantities.
+            $eligibleLinesQuery = DB::table('order_lines')
+                ->whereIn('order_lines.order_id', (clone $eligibleOrdersQuery)
+                    ->select('orders.id'));
+
+            $totalOrderLines = (clone $eligibleLinesQuery)->count('order_lines.id');
+
+            $confirmedCount = (clone $eligibleOrdersQuery)
+                ->where('orders.status', 'confirmed')
+                ->count('orders.id');
+
+            $deliveredCount = (clone $eligibleOrdersQuery)
+                ->where('orders.status', 'delivered')
+                ->count('orders.id');
+
+            $undeliveredCount = (clone $eligibleOrdersQuery)
+                ->where('orders.status', 'undelivered')
+                ->count('orders.id');
+
+            $netCollections = (clone $eligibleOrdersQuery)
+                ->sum('orders.total_payable');
+
+            // Export membership is independent of the stats dataset.
+            $expectedLineIds = null;
+            $expectedExportItems = 0;
+
+            if ($exportAllItems) {
+                $expectedLineIds = DB::table('order_lines')
+                    ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+                    ->whereIn('orders.status', $listingStatuses)
+                    ->whereNull('orders.deleted_at')
+                    ->pluck('order_lines.id')
+                    ->mapWithKeys(fn ($id) => [(string) $id => true])
+                    ->all();
+
+                $expectedExportItems = count($expectedLineIds);
+            }
 
             $stats = [
                 'total_items'     => (int) $totalOrderLines,
@@ -2260,6 +2737,7 @@ class OrderController extends Controller
                 'confirmed'       => $confirmedCount,
                 'delivered'       => $deliveredCount,
                 'net_collections' => (float) $netCollections,
+                'undelivered'     => (int) $undeliveredCount,
             ];
 
             // ============================================================
@@ -2280,8 +2758,21 @@ class OrderController extends Controller
                 'lines.shippingDetails',
                 'lines.invoice',
             ]);
+            // Listing uses its own status set, including undelivered.
+            $ordersQuery->whereIn('orders.status', $listingStatuses)
+                ->whereNull('orders.deleted_at');
 
-            $this->applyOrderFilters($ordersQuery, $request);
+            if ($exportAllItems) {
+                // Match raw order_lines membership for export only, including
+                // soft-deleted lines if present; keep other model scopes intact.
+                $ordersQuery->with([
+                    'lines' => function ($query) {
+                        $query->withoutGlobalScope(\Illuminate\Database\Eloquent\SoftDeletingScope::class);
+                    },
+                ]);
+            } else {
+                $this->applyOrderFilters($ordersQuery, $filterRequest);
+            }
 
             // ── Paginate OR fetch all (legacy) ──
             if ($usePagination) {
@@ -2337,6 +2828,7 @@ class OrderController extends Controller
             };
 
             $formattedOrders = [];
+            $exportedLineIds = [];
             $searchLower = strtolower($search);
 
             foreach ($ordersCollection as $order) {
@@ -2355,6 +2847,18 @@ class OrderController extends Controller
                 }
 
                 foreach ($order->lines as $line) {
+                    if ($exportAllItems) {
+                        $lineKey = (string) $line->id;
+
+                        // Exclude any row outside the export dataset and prevent
+                        // duplicate rows for the same order_line_id.
+                        if (!isset($expectedLineIds[$lineKey]) || isset($exportedLineIds[$lineKey])) {
+                            continue;
+                        }
+
+                        $exportedLineIds[$lineKey] = true;
+                    }
+
                     $product = $line->product;
 
                     // ── 2. ITEM-LEVEL SEARCH MATCH ──
@@ -2461,7 +2965,8 @@ class OrderController extends Controller
                     ];
                 }
 
-                if (($categoryId || $brandId || $search !== '') && empty($formattedItems)) {
+                // Never return an order without an actual item (including legacy CSV requests).
+                if (empty($formattedItems)) {
                     continue;
                 }
 
@@ -2615,7 +3120,7 @@ class OrderController extends Controller
                         'address_line_2' => $order->deliveryAddress->address_line_2,
                         'city'           => $order->deliveryAddress->city,
                         'state'          => $order->deliveryAddress->state,
-                        'postal_code'    => $order->deliveryAddress->postal_code,
+                        'postal_code'    => $order->deliveryAddress->postcode,
                         'country'        => $order->deliveryAddress->country ?? 'India',
                         'full_address'   => $this->formatAddress($order->deliveryAddress),
                     ] : null,
@@ -2625,6 +3130,21 @@ class OrderController extends Controller
                     'items' => $formattedItems,
                     'returns' => $returns,
                 ];
+            }
+
+            if ($exportAllItems) {
+                $actualExportItems = (int) collect($formattedOrders)
+                    ->sum(fn ($order) => count($order['items']));
+
+                // Never silently export an incomplete or duplicated dataset.
+                if ($actualExportItems !== $expectedExportItems || count($exportedLineIds) !== $expectedExportItems) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Export items do not match the eligible listing dataset. Please retry or check order model scopes.',
+                        'stats' => $stats,
+                        'exported_items' => $actualExportItems,
+                    ], 409);
+                }
             }
 
             return response()->json([
@@ -2799,6 +3319,193 @@ class OrderController extends Controller
     //     }
     // }
 
+    // public function getOrderDetails(int $id)
+    // {
+    //     try {
+    //         $order = Order::with([
+    //             'user',
+    //             'billingAddress',
+    //             'deliveryAddress',
+    //             'shippingMethod',
+    //             'invoice',
+    //             'returns',
+    //             'lines.product',
+    //             'lines.product.images',
+    //         ])->find($id);
+
+    //         if (!$order) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Order not found.',
+    //             ], 404);
+    //         }
+
+    //         $formatDate = function ($date) {
+    //             if (!$date) {
+    //                 return null;
+    //             }
+
+    //             return \Carbon\Carbon::parse($date)->toDateTimeString();
+    //         };
+
+    //         $items = $order->lines->map(function ($line) use ($formatDate) {
+    //             $product = $line->product;
+
+    //             $images = $product?->images?->map(function ($image) {
+    //                 return [
+    //                     'id' => $image->id,
+    //                     'image_url' => asset('storage/' . $image->image),
+    //                     'is_primary' => (bool) $image->is_primary,
+    //                 ];
+    //             })->values()->toArray() ?? [];
+
+    //             $primaryImage = collect($images)
+    //                 ->firstWhere('is_primary', true)['image_url']
+    //                 ?? ($images[0]['image_url'] ?? null);
+
+    //             return [
+    //                 'line_id' => $line->id,
+    //                 'product_id' => $line->product_id,
+    //                 'product_name' => $product?->name ?? 'Product Not Found',
+    //                 'product_code' => $product?->product_code ?? 'N/A',
+
+    //                 'quantity' => (int) $line->quantity,
+    //                 'unit_price' => (float) $line->unit_price,
+    //                 'gst_rate' => (float) $line->gst_rate,
+    //                 'gst_amount' => (float) $line->gst_amount,
+    //                 'line_total' => (float) $line->line_total,
+    //                 'commissionable_volume' => (float) $line->commissionable_volume,
+
+    //                 'delivery_status' => $line->delivery_status ?? 'pending',
+    //                 'return_status' => $line->return_status ?? 'none',
+    //                 'returned_quantity' => (int) ($line->returned_quantity ?? 0),
+    //                 'available_for_return' => $line->getAvailableForReturnAttribute(),
+    //                 'is_returnable' => (bool) ($line->is_returnable ?? true),
+
+    //                 'timeline' => [
+    //                     'shipped_at' => $formatDate($line->shipped_at),
+    //                     'delivered_at' => $formatDate($line->delivered_at),
+    //                     'return_requested_at' => $formatDate($line->return_requested_at),
+    //                     'return_approved_at' => $formatDate($line->return_approved_at),
+    //                     'return_rejected_at' => $formatDate($line->return_rejected_at),
+    //                     'return_completed_at' => $formatDate($line->return_completed_at),
+    //                 ],
+
+    //                 'images' => $images,
+    //                 'primary_image' => $primaryImage,
+    //             ];
+    //         })->values();
+
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Order details retrieved successfully.',
+    //             'data' => [
+
+    //                 // Order
+    //                 'id' => $order->id,
+    //                 'order_reference' => $order->order_reference,
+    //                 'order_status' => $order->status,
+    //                 'order_type' => $order->order_type,
+    //                 'order_date' => $formatDate($order->created_at),
+    //                 'confirmed_date' => $formatDate($order->confirmed_at),
+
+    //                 // Customer
+    //                 'user' => $order->user ? [
+    //                     'id' => $order->user->id,
+    //                     'name' => $order->user->full_name ?? $order->user->name,
+    //                     'email' => $order->user->email,
+    //                     'phone' => $order->user->phone ?? null,
+    //                     'account_type' => $order->user->account_type ?? null,
+    //                     'is_distributor' => $order->user->isDistributor(),
+    //                 ] : null,
+
+    //                 // Products
+    //                 'items' => $items,
+
+    //                 // Payment
+    //                 'payment' => [
+    //                     'payment_gateway' => $order->payment_gateway,
+    //                     'gateway_transaction_id' => $order->gateway_transaction_id,
+    //                     'amount_paid' => (float) $order->amount_paid,
+    //                     'payment_status' => $order->amount_paid > 0 ? 'paid' : 'unpaid',
+    //                 ],
+
+    //                 // Financial Summary
+    //                 'summary' => [
+    //                     'subtotal' => (float) $order->subtotal,
+    //                     'total_gst' => (float) $order->total_gst,
+    //                     'shipping_charge' => (float) $order->shipping_charge,
+    //                     'coupon_code' => $order->coupon_code ?? null,
+    //                     'coupon_discount' => (float) ($order->coupon_discount ?? 0),
+    //                     'coin_redeemed' => (int) ($order->coin_redeemed ?? 0),
+    //                     'coin_redeemed_amount' => (float) ($order->coin_redeemed_amount ?? 0),
+    //                     'total_payable' => (float) $order->total_payable,
+    //                 ],
+
+    //                 // Tax
+    //                 'tax_breakdown' => !empty($order->tax_breakdown)
+    //                     ? (is_string($order->tax_breakdown)
+    //                         ? json_decode($order->tax_breakdown, true)
+    //                         : $order->tax_breakdown)
+    //                     : [],
+
+    //                 // Shipping
+    //                 'shipping_method' => $order->shippingMethod ? [
+    //                     'id' => $order->shippingMethod->id,
+    //                     'name' => $order->shippingMethod->name,
+    //                     'code' => $order->shippingMethod->code,
+    //                     'description' => $order->shippingMethod->description,
+    //                     'estimated_days' => $order->shippingMethod->estimated_days,
+    //                 ] : null,
+
+    //                 // Billing Address
+    //                 'billing_address' => $order->billingAddress ? [
+    //                     'id' => $order->billingAddress->id,
+    //                     'full_name' => $order->billingAddress->full_name,
+    //                     'phone' => $order->billingAddress->phone,
+    //                     'address_line_1' => $order->billingAddress->address_line_1,
+    //                     'address_line_2' => $order->billingAddress->address_line_2,
+    //                     'city' => $order->billingAddress->city,
+    //                     'state' => $order->billingAddress->state,
+    //                     'postal_code' => $order->billingAddress->postal_code,
+    //                     'country' => $order->billingAddress->country ?? 'India',
+    //                     'full_address' => $this->formatAddress($order->billingAddress),
+    //                 ] : null,
+
+    //                 // Delivery Address
+    //                 'delivery_address' => $order->deliveryAddress ? [
+    //                     'id' => $order->deliveryAddress->id,
+    //                     'full_name' => $order->deliveryAddress->full_name,
+    //                     'phone' => $order->deliveryAddress->phone,
+    //                     'address_line_1' => $order->deliveryAddress->address_line_1,
+    //                     'address_line_2' => $order->deliveryAddress->address_line_2,
+    //                     'city' => $order->deliveryAddress->city,
+    //                     'state' => $order->deliveryAddress->state,
+    //                     'postal_code' => $order->deliveryAddress->postal_code,
+    //                     'country' => $order->deliveryAddress->country ?? 'India',
+    //                     'full_address' => $this->formatAddress($order->deliveryAddress),
+    //                 ] : null,
+
+    //                 // Invoice
+    //                 'invoice' => $order->invoice ? [
+    //                     'id' => $order->invoice->id,
+    //                     'invoice_number' => $order->invoice->invoice_number,
+    //                     'generated_at' => $formatDate($order->invoice->created_at),
+    //                 ] : null,
+
+    //                 // Returns
+    //                 'returns' => $order->returns,
+    //             ],
+    //         ]);
+    //     } catch (\Exception $e) {
+
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
+    
     public function getOrderDetails(int $id)
     {
         try {
@@ -2812,25 +3519,100 @@ class OrderController extends Controller
                 'lines.product',
                 'lines.product.images',
             ])->find($id);
-
+    
             if (!$order) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Order not found.',
                 ], 404);
             }
-
+    
             $formatDate = function ($date) {
                 if (!$date) {
                     return null;
                 }
-
+    
                 return \Carbon\Carbon::parse($date)->toDateTimeString();
             };
-
+    
+            // Format billing and delivery addresses
+            $formatOrderAddress = function ($address, bool $isBilling = false) {
+                if (!$address) {
+                    return null;
+                }
+    
+                // Check whether a separate billing address is available
+                $useBilling = $isBilling
+                    && !empty($address->billing_address_line_1);
+    
+                $fullName = $isBilling
+                    ? ($address->billing_recipient_name
+                        ?: $address->recipient_name)
+                    : $address->recipient_name;
+    
+                $phone = $isBilling
+                    ? ($address->billing_contact_number
+                        ?: $address->contact_number)
+                    : $address->contact_number;
+    
+                $addressLine1 = $useBilling
+                    ? $address->billing_address_line_1
+                    : $address->address_line_1;
+    
+                $addressLine2 = $useBilling
+                    ? $address->billing_address_line_2
+                    : $address->address_line_2;
+    
+                $city = $useBilling
+                    ? $address->billing_city
+                    : $address->city;
+    
+                $state = $useBilling
+                    ? $address->billing_state
+                    : $address->state;
+    
+                $postalCode = $useBilling
+                    ? $address->billing_postcode
+                    : $address->postcode;
+    
+                $country = $useBilling
+                    ? ($address->billing_country
+                        ?: $address->country
+                        ?: 'India')
+                    : ($address->country ?: 'India');
+    
+                // Include postcode in full address
+                $fullAddress = implode(', ', array_filter([
+                    $addressLine1,
+                    $addressLine2,
+                    $city,
+                    $state,
+                    $postalCode,
+                    $country,
+                ], static function ($value) {
+                    return $value !== null
+                        && trim((string) $value) !== '';
+                }));
+    
+                // Keep existing frontend response keys
+                return [
+                    'id' => $address->id,
+                    'full_name' => $fullName,
+                    'phone' => $phone,
+                    'address_line_1' => $addressLine1,
+                    'address_line_2' => $addressLine2,
+                    'city' => $city,
+                    'state' => $state,
+                    'postal_code' => $postalCode,
+                    'country' => $country,
+                    'full_address' => $fullAddress,
+                ];
+            };
+    
+            // Order items
             $items = $order->lines->map(function ($line) use ($formatDate) {
                 $product = $line->product;
-
+    
                 $images = $product?->images?->map(function ($image) {
                     return [
                         'id' => $image->id,
@@ -2838,30 +3620,30 @@ class OrderController extends Controller
                         'is_primary' => (bool) $image->is_primary,
                     ];
                 })->values()->toArray() ?? [];
-
+    
                 $primaryImage = collect($images)
                     ->firstWhere('is_primary', true)['image_url']
                     ?? ($images[0]['image_url'] ?? null);
-
+    
                 return [
                     'line_id' => $line->id,
                     'product_id' => $line->product_id,
                     'product_name' => $product?->name ?? 'Product Not Found',
                     'product_code' => $product?->product_code ?? 'N/A',
-
+    
                     'quantity' => (int) $line->quantity,
                     'unit_price' => (float) $line->unit_price,
                     'gst_rate' => (float) $line->gst_rate,
                     'gst_amount' => (float) $line->gst_amount,
                     'line_total' => (float) $line->line_total,
                     'commissionable_volume' => (float) $line->commissionable_volume,
-
+    
                     'delivery_status' => $line->delivery_status ?? 'pending',
                     'return_status' => $line->return_status ?? 'none',
                     'returned_quantity' => (int) ($line->returned_quantity ?? 0),
                     'available_for_return' => $line->getAvailableForReturnAttribute(),
                     'is_returnable' => (bool) ($line->is_returnable ?? true),
-
+    
                     'timeline' => [
                         'shipped_at' => $formatDate($line->shipped_at),
                         'delivered_at' => $formatDate($line->delivered_at),
@@ -2870,17 +3652,18 @@ class OrderController extends Controller
                         'return_rejected_at' => $formatDate($line->return_rejected_at),
                         'return_completed_at' => $formatDate($line->return_completed_at),
                     ],
-
+    
                     'images' => $images,
                     'primary_image' => $primaryImage,
                 ];
             })->values();
-
+    
             return response()->json([
                 'success' => true,
                 'message' => 'Order details retrieved successfully.',
+    
                 'data' => [
-
+    
                     // Order
                     'id' => $order->id,
                     'order_reference' => $order->order_reference,
@@ -2888,7 +3671,7 @@ class OrderController extends Controller
                     'order_type' => $order->order_type,
                     'order_date' => $formatDate($order->created_at),
                     'confirmed_date' => $formatDate($order->confirmed_at),
-
+    
                     // Customer
                     'user' => $order->user ? [
                         'id' => $order->user->id,
@@ -2898,18 +3681,20 @@ class OrderController extends Controller
                         'account_type' => $order->user->account_type ?? null,
                         'is_distributor' => $order->user->isDistributor(),
                     ] : null,
-
+    
                     // Products
                     'items' => $items,
-
+    
                     // Payment
                     'payment' => [
                         'payment_gateway' => $order->payment_gateway,
                         'gateway_transaction_id' => $order->gateway_transaction_id,
                         'amount_paid' => (float) $order->amount_paid,
-                        'payment_status' => $order->amount_paid > 0 ? 'paid' : 'unpaid',
+                        'payment_status' => $order->amount_paid > 0
+                            ? 'paid'
+                            : 'unpaid',
                     ],
-
+    
                     // Financial Summary
                     'summary' => [
                         'subtotal' => (float) $order->subtotal,
@@ -2921,14 +3706,14 @@ class OrderController extends Controller
                         'coin_redeemed_amount' => (float) ($order->coin_redeemed_amount ?? 0),
                         'total_payable' => (float) $order->total_payable,
                     ],
-
+    
                     // Tax
                     'tax_breakdown' => !empty($order->tax_breakdown)
                         ? (is_string($order->tax_breakdown)
                             ? json_decode($order->tax_breakdown, true)
                             : $order->tax_breakdown)
                         : [],
-
+    
                     // Shipping
                     'shipping_method' => $order->shippingMethod ? [
                         'id' => $order->shippingMethod->id,
@@ -2937,48 +3722,33 @@ class OrderController extends Controller
                         'description' => $order->shippingMethod->description,
                         'estimated_days' => $order->shippingMethod->estimated_days,
                     ] : null,
-
-                    // Billing Address
-                    'billing_address' => $order->billingAddress ? [
-                        'id' => $order->billingAddress->id,
-                        'full_name' => $order->billingAddress->full_name,
-                        'phone' => $order->billingAddress->phone,
-                        'address_line_1' => $order->billingAddress->address_line_1,
-                        'address_line_2' => $order->billingAddress->address_line_2,
-                        'city' => $order->billingAddress->city,
-                        'state' => $order->billingAddress->state,
-                        'postal_code' => $order->billingAddress->postal_code,
-                        'country' => $order->billingAddress->country ?? 'India',
-                        'full_address' => $this->formatAddress($order->billingAddress),
-                    ] : null,
-
-                    // Delivery Address
-                    'delivery_address' => $order->deliveryAddress ? [
-                        'id' => $order->deliveryAddress->id,
-                        'full_name' => $order->deliveryAddress->full_name,
-                        'phone' => $order->deliveryAddress->phone,
-                        'address_line_1' => $order->deliveryAddress->address_line_1,
-                        'address_line_2' => $order->deliveryAddress->address_line_2,
-                        'city' => $order->deliveryAddress->city,
-                        'state' => $order->deliveryAddress->state,
-                        'postal_code' => $order->deliveryAddress->postal_code,
-                        'country' => $order->deliveryAddress->country ?? 'India',
-                        'full_address' => $this->formatAddress($order->deliveryAddress),
-                    ] : null,
-
+    
+                    // Billing Address - Updated
+                    'billing_address' => $formatOrderAddress(
+                        $order->billingAddress,
+                        true
+                    ),
+    
+                    // Delivery Address - Updated
+                    'delivery_address' => $formatOrderAddress(
+                        $order->deliveryAddress,
+                        false
+                    ),
+    
                     // Invoice
                     'invoice' => $order->invoice ? [
                         'id' => $order->invoice->id,
                         'invoice_number' => $order->invoice->invoice_number,
                         'generated_at' => $formatDate($order->invoice->created_at),
                     ] : null,
-
+    
                     // Returns
                     'returns' => $order->returns,
                 ],
             ]);
+    
         } catch (\Exception $e) {
-
+    
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage(),
@@ -3143,84 +3913,424 @@ class OrderController extends Controller
         ]);
     }
 
+    // public function orderstatuses(): JsonResponse
+    // {
+    //     try {
+    //         $orderResult = DB::select("
+    //         SHOW COLUMNS FROM orders WHERE Field = 'status'
+    //     ");
+
+    //         $orderLineResult = DB::select("
+    //         SHOW COLUMNS FROM order_lines WHERE Field = 'delivery_status'
+    //     ");
+
+    //         if (empty($orderResult) || empty($orderLineResult)) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Status column not found.',
+    //             ], 404);
+    //         }
+
+    //         // Order statuses
+    //         preg_match('/^enum\((.*)\)$/', $orderResult[0]->Type, $orderMatches);
+
+    //         $orderStatuses = isset($orderMatches[1])
+    //             ? str_getcsv($orderMatches[1], ',', "'")
+    //             : [];
+
+    //         // Order line delivery statuses
+    //         preg_match('/^enum\((.*)\)$/', $orderLineResult[0]->Type, $orderLineMatches);
+
+    //         $orderLineStatuses = isset($orderLineMatches[1])
+    //             ? str_getcsv($orderLineMatches[1], ',', "'")
+    //             : [];
+
+    //         // Excluded statuses
+    //         $excludedStatuses = [
+    //             'processing',
+    //             'failed',
+    //             'n/a',
+    //             '',
+    //             'return_initiated',
+    //             'undefined',
+    //             'undelivered',
+    //             'buyback_pending',
+    //             'buyback_approved',
+    //             'buyback_rejected',
+    //             'buyback_refunded',
+    //             'buyback_cancelled',
+    //         ];
+
+    //         // Merge both statuses, remove duplicates and excluded statuses
+    //         $statuses = array_values(array_filter(
+    //             array_unique([
+    //                 ...$orderStatuses,
+    //                 ...$orderLineStatuses,
+    //             ]),
+    //             function ($status) use ($excludedStatuses) {
+    //                 return stripos($status, 'partial') === false
+    //                     && !in_array(strtolower(trim($status)), $excludedStatuses, true);
+    //             }
+    //         ));
+
+    //         return response()->json([
+    //             'success' => true,
+    //             'data' => $statuses,
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => $e->getMessage(),
+    //         ], 500);
+    //     }
+    // }
     public function orderstatuses(): JsonResponse
-    {
-        try {
-            $orderResult = DB::select("
+{
+    try {
+        $orderResult = DB::select("
             SHOW COLUMNS FROM orders WHERE Field = 'status'
         ");
 
-            $orderLineResult = DB::select("
+        $orderLineResult = DB::select("
             SHOW COLUMNS FROM order_lines WHERE Field = 'delivery_status'
         ");
 
-            if (empty($orderResult) || empty($orderLineResult)) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Status column not found.',
-                ], 404);
-            }
-
-            // Order statuses
-            preg_match('/^enum\((.*)\)$/', $orderResult[0]->Type, $orderMatches);
-
-            $orderStatuses = isset($orderMatches[1])
-                ? str_getcsv($orderMatches[1], ',', "'")
-                : [];
-
-            // Order line delivery statuses
-            preg_match('/^enum\((.*)\)$/', $orderLineResult[0]->Type, $orderLineMatches);
-
-            $orderLineStatuses = isset($orderLineMatches[1])
-                ? str_getcsv($orderLineMatches[1], ',', "'")
-                : [];
-
-            // Excluded statuses
-            $excludedStatuses = [
-                'processing',
-                'failed',
-                'n/a',
-                '',
-                'return_initiated',
-                'undefined',
-                'undelivered',
-                'buyback_pending',
-                'buyback_approved',
-                'buyback_rejected',
-                'buyback_refunded',
-                'buyback_cancelled',
-            ];
-
-            // Merge both statuses, remove duplicates and excluded statuses
-            $statuses = array_values(array_filter(
-                array_unique([
-                    ...$orderStatuses,
-                    ...$orderLineStatuses,
-                ]),
-                function ($status) use ($excludedStatuses) {
-                    return stripos($status, 'partial') === false
-                        && !in_array(strtolower(trim($status)), $excludedStatuses, true);
-                }
-            ));
-
-            return response()->json([
-                'success' => true,
-                'data' => $statuses,
-            ]);
-        } catch (\Exception $e) {
+        if (empty($orderResult) || empty($orderLineResult)) {
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage(),
-            ], 500);
+                'message' => 'Status column not found.',
+            ], 404);
         }
+
+        // Order statuses
+        preg_match('/^enum\((.*)\)$/', $orderResult[0]->Type, $orderMatches);
+
+        $orderStatuses = isset($orderMatches[1])
+            ? str_getcsv($orderMatches[1], ',', "'")
+            : [];
+
+        // Order line delivery statuses
+        preg_match('/^enum\((.*)\)$/', $orderLineResult[0]->Type, $orderLineMatches);
+
+        $orderLineStatuses = isset($orderLineMatches[1])
+            ? str_getcsv($orderLineMatches[1], ',', "'")
+            : [];
+
+        // Excluded statuses
+        // $excludedStatuses = [
+        //     'processing',
+        //     'failed',
+        //     'n/a',
+        //     '',
+        //     'return_initiated',
+        //     'returned',
+        //     'refunded',
+        //     'return_initiated',
+        //     'undefined',
+        //     'buyback_pending',
+        //     'buyback_approved',
+        //     'buyback_rejected',
+        //     'buyback_refunded',
+        //     'buyback_cancelled',
+        // ];
+        $excludedStatuses = [
+            'return_rejected',
+            'return_approved',
+            'return_received',
+            'pending',
+            'processing',
+            'cancelled',
+            'cancel_pending',
+            'cancel_rejected',
+            'replaced',
+            'return_pending',
+            'partial_return_pending',
+            'returned',
+            'partial_returned',
+            'refunded',
+            'failed',
+            'payment_failed',
+            '',
+            'n/a',
+            'return_initiated',
+            'undefined',
+            'buyback_pending',
+            'buyback_approved',
+            'buyback_rejected',
+            'buyback_refunded',
+            'buyback_cancelled',
+        ];
+
+        // Merge both statuses, remove duplicates and excluded statuses
+        // $statuses = array_values(array_filter(
+        //     array_unique([
+        //         ...$orderStatuses,
+        //         ...$orderLineStatuses,
+        //     ]),
+        //     function ($status) use ($excludedStatuses) {
+        //         return !in_array(strtolower(trim($status)), $excludedStatuses, true);
+        //     }
+        // ));
+        $statuses = array_values(array_filter(
+            array_unique([
+                ...$orderStatuses,
+                ...$orderLineStatuses,
+            ]),
+            function ($status) use ($excludedStatuses) {
+                $status = strtolower(trim($status));
+        
+                return !in_array($status, $excludedStatuses, true)
+                    && !str_starts_with($status, 'replacement');
+            }
+        ));
+
+        return response()->json([
+            'success' => true,
+            'data' => $statuses,
+        ]);
+    } catch (\Exception $e) {
+        return response()->json([
+            'success' => false,
+            'message' => $e->getMessage(),
+        ], 500);
     }
+}
 
 
     /**
      * Dispatch order items or entire order
      */
 
-     public function updateCourierDetails(Request $request)
+    //  public function updateCourierDetails(Request $request)
+    // {
+    //     $validator = Validator::make($request->all(), [
+    //         'order_reference' => 'required|string|exists:orders,order_reference',
+    //         'order_line_id'   => 'required|integer|exists:order_lines,id',
+    //         'new_tracking_id' => 'nullable|string|max:100',
+    //         'courier_company' => 'nullable|string|max:100',
+    //         'delivery_notes'  => 'nullable|string|max:500',
+    //     ]);
+
+    //     if ($validator->fails()) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'error'   => $validator->errors()->first()
+    //         ], 422);
+    //     }
+
+    //     try {
+    //         DB::beginTransaction();
+
+    //         $order = Order::where('order_reference', $request->order_reference)
+    //             ->lockForUpdate()
+    //             ->firstOrFail();
+
+    //         // $orderLine = OrderLine::where('id', $request->order_line_id)
+    //         //     ->where('order_id', $order->id)
+    //         //     ->where('delivery_status', 'undelivered')
+    //         //     ->lockForUpdate()
+    //         //     ->first();
+    //         $orderLine = OrderLine::where('id', $request->order_line_id)
+    //                 ->where('order_id', $order->id)
+    //                 ->whereIn('delivery_status', ['dispatched', 'undelivered','delivered','shipped'])
+    //                 ->lockForUpdate()
+    //                 ->first();
+
+    //         if (!$orderLine) {
+    //             throw new Exception(
+    //                 'Order line not found or order line is not in undelivered status.'
+    //             );
+    //         }
+
+    //         $shippingDetails = OrderShippingDetail::where('order_id', $order->id)
+    //             ->where('order_line_id', $orderLine->id)
+    //             ->lockForUpdate()
+    //             ->first();
+
+    //         if (!$shippingDetails) {
+    //             throw new Exception('Shipping details not found.');
+    //         }
+
+    //         $updateData = [];
+
+    //         if ($request->filled('new_tracking_id')) {
+    //             $updateData['courier_tracking_number'] = $request->new_tracking_id;
+    //         }
+
+    //         if ($request->has('courier_company')) {
+    //             $updateData['courier_company'] = $request->courier_company;
+    //         }
+
+    //         if ($request->has('delivery_notes')) {
+    //             $updateData['delivery_notes'] = $request->delivery_notes;
+    //         }
+
+    //         if (empty($updateData)) {
+    //             throw new Exception('No courier details provided for update.');
+    //         }
+
+    //         $shippingDetails->update($updateData);
+    //         // Update order line delivery status
+    //         $orderLine->update([
+    //             'delivery_status' => 'dispatched',
+    //             'dispatched_at'   => now(),
+    //         ]);
+
+    //         $processedItems = [[
+    //             'order_line_id' => $orderLine->id,
+    //             'product_name'  => $orderLine->product->name ?? 'Unknown',
+    //             'status'        => 'dispatched',
+    //         ]];
+
+    //         $dispatchedLines = [$orderLine];
+
+    //         $order->updateOrderStatus();
+
+    //         // InvoiceService will generate an invoice for each line.
+    //         // We filter out lines that already have an invoice.
+    //         $linesNeedingInvoice = collect($dispatchedLines)->filter(function ($line) {
+    //             return !Invoice::where('order_line_id', $line->id)->exists();
+    //         })->values();
+
+    //         if ($linesNeedingInvoice->isNotEmpty()) {
+    //             $this->invoiceService->generateInvoice($order, $linesNeedingInvoice);
+    //         }
+
+    //         // ============================================================
+    //         // E-WAY BILL PART A GENERATION (per invoice, no vehicle number)
+    //         // Non-blocking: failure here will NOT roll back invoice generation.
+    //         // ============================================================
+    //         $ewayBillErrors = [];   // collect per-line errors for response
+
+    //         // try {
+    //         //     $ewayBillService = app(\App\Services\EwayBillService::class);
+    //         //     $transporterId   = config('services.india_post.transporter_id'); // TRANSIN
+
+    //         //     // Validate transporter ID once — before looping
+    //         //     if (empty($transporterId) || strlen($transporterId) !== 15) {
+    //         //         throw new Exception(
+    //         //             'Transporter ID (TRANSIN) not configured or invalid. Expected 15 chars.'
+    //         //         );
+    //         //     }
+
+    //         //     foreach ($linesNeedingInvoice as $line) {
+    //         //         $invoice = Invoice::where('order_line_id', $line->id)->first();
+
+    //         //         if (!$invoice) {
+    //         //             Log::warning('Invoice missing for E-Way Bill', [
+    //         //                 'order_line_id' => $line->id,
+    //         //                 'order_ref'     => $order->order_reference,
+    //         //             ]);
+    //         //             $ewayBillErrors[] = "Invoice missing for order line {$line->id}";
+    //         //             continue;
+    //         //         }
+
+    //         //         // Idempotency: skip if EWB already generated for this invoice
+    //         //         if (!empty($invoice->eway_bill_no)) {
+    //         //             continue;
+    //         //         }
+
+    //         //         // Optional threshold — uncomment if you only want EWB >= ₹50,000
+    //         //         // if ((float) $invoice->total_value < 50000) {
+    //         //         //     Log::info('E-Way Bill skipped (below ₹50,000)', [
+    //         //         //         'invoice' => $invoice->invoice_number,
+    //         //         //         'value'   => $invoice->total_value,
+    //         //         //     ]);
+    //         //         //     continue;
+    //         //         // }
+
+    //         //         try {
+    //         //             $result = $ewayBillService->generatePartA($invoice, $transporterId);
+
+    //         //             if (empty($result['eway_bill_no'])) {
+    //         //                 Log::error('E-Way Bill returned empty EBN', [
+    //         //                     'invoice' => $invoice->invoice_number,
+    //         //                     'alert'   => $result['alert'] ?? null,
+    //         //                 ]);
+    //         //                 $ewayBillErrors[] = "No EBN for invoice {$invoice->invoice_number}";
+    //         //                 continue;
+    //         //             }
+
+    //         //             if (!empty($result['alert'])) {
+    //         //                 Log::warning('E-Way Bill alert', [
+    //         //                     'invoice' => $invoice->invoice_number,
+    //         //                     'alert'   => $result['alert'],
+    //         //                 ]);
+    //         //             }
+
+    //         //             $invoice->update([
+    //         //                 'eway_bill_no'     => $result['eway_bill_no'],
+    //         //                 'eway_bill_date'   => $result['eway_bill_date'],
+    //         //                 'eway_valid_upto'  => $result['valid_upto'],
+    //         //                 'eway_bill_status' => 'part_a_generated',
+    //         //             ]);
+
+    //         //             Log::info('E-Way Bill Part A generated', [
+    //         //                 'invoice_number' => $invoice->invoice_number,
+    //         //                 'eway_bill_no'   => $result['eway_bill_no'],
+    //         //             ]);
+    //         //         } catch (Exception $lineEx) {
+    //         //             // Per-line failure should NOT stop other lines
+    //         //             Log::error('E-Way Bill failed for single invoice', [
+    //         //                 'invoice'         => $invoice->invoice_number ?? null,
+    //         //                 'order_line_id'   => $line->id,
+    //         //                 'order_reference' => $order->order_reference,
+    //         //                 'error'           => $lineEx->getMessage(),
+    //         //             ]);
+    //         //             $ewayBillErrors[] = "Invoice {$invoice->invoice_number}: {$lineEx->getMessage()}";
+    //         //             continue;
+    //         //         }
+    //         //     }
+    //         // } catch (Exception $e) {
+    //         //     // Config/global failure (transporter ID missing, service init failed, etc.)
+    //         //     Log::error('E-Way Bill Part A generation failed during courier redispatch', [
+    //         //         'order_reference' => $order->order_reference,
+    //         //         'error'           => $e->getMessage(),
+    //         //     ]);
+    //         //     $ewayBillErrors[] = $e->getMessage();
+    //         // }
+
+    //         DB::commit();
+
+    //         // Use the existing shipping record's final values for dispatch notification.
+    //         $notificationRequest = clone $request;
+    //         $notificationRequest->merge([
+    //             'courier_tracking_id' => $shippingDetails->courier_tracking_number,
+    //             'courier_company'     => $shippingDetails->courier_company,
+    //             'delivery_notes'      => $shippingDetails->delivery_notes,
+    //         ]);
+
+    //         $this->sendOrderDispatchedNotification(
+    //             $order,
+    //             $processedItems,
+    //             $notificationRequest
+    //         );
+
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Courier details updated successfully.',
+    //             'order_status' => $order->fresh()->status,
+    //             'processed_items' => $processedItems,
+    //             'eway_bill_errors' => $ewayBillErrors ?: null,
+    //             'data' => [
+    //                 'order_reference'     => $order->order_reference,
+    //                 'order_line_id'       => $orderLine->id,
+    //                 'courier_tracking_id' => $shippingDetails->courier_tracking_number,
+    //                 'courier_company'     => $shippingDetails->courier_company,
+    //                 'delivery_notes'      => $shippingDetails->delivery_notes,
+    //             ]
+    //         ]);
+    //     } catch (Exception $e) {
+    //         DB::rollBack();
+
+    //         return response()->json([
+    //             'success' => false,
+    //             'error'   => $e->getMessage()
+    //         ], 400);
+    //     }
+    // }
+
+    public function updateCourierDetails(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'order_reference' => 'required|string|exists:orders,order_reference',
@@ -3244,11 +4354,16 @@ class OrderController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            // $orderLine = OrderLine::where('id', $request->order_line_id)
+            //     ->where('order_id', $order->id)
+            //     ->where('delivery_status', 'undelivered')
+            //     ->lockForUpdate()
+            //     ->first();
             $orderLine = OrderLine::where('id', $request->order_line_id)
-                ->where('order_id', $order->id)
-                ->where('delivery_status', 'undelivered')
-                ->lockForUpdate()
-                ->first();
+                    ->where('order_id', $order->id)
+                    ->whereIn('delivery_status', ['dispatched', 'undelivered','delivered','shipped'])
+                    ->lockForUpdate()
+                    ->first();
 
             if (!$orderLine) {
                 throw new Exception(
@@ -3283,22 +4398,28 @@ class OrderController extends Controller
                 throw new Exception('No courier details provided for update.');
             }
 
+            // Capture the existing delivery status before any update.
+            $wasUndelivered = $orderLine->delivery_status === 'undelivered';
+
             $shippingDetails->update($updateData);
-            // Update order line delivery status
-            $orderLine->update([
-                'delivery_status' => 'dispatched',
-                'dispatched_at'   => now(),
-            ]);
+
+            // Only transition an originally undelivered line to dispatched.
+            if ($wasUndelivered) {
+                $orderLine->update([
+                    'delivery_status' => 'dispatched',
+                    'dispatched_at'   => now(),
+                ]);
+
+                $order->updateOrderStatus();
+            }
 
             $processedItems = [[
                 'order_line_id' => $orderLine->id,
                 'product_name'  => $orderLine->product->name ?? 'Unknown',
-                'status'        => 'dispatched',
+                'status'        => $orderLine->delivery_status,
             ]];
 
             $dispatchedLines = [$orderLine];
-
-            $order->updateOrderStatus();
 
             // InvoiceService will generate an invoice for each line.
             // We filter out lines that already have an invoice.
@@ -3443,7 +4564,6 @@ class OrderController extends Controller
             ], 400);
         }
     }
-
 
     public function dispatch(Request $request)
     {

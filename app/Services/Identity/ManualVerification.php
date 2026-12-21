@@ -24,6 +24,59 @@ final class ManualVerification
         abort_unless($admin->hasPermission((string) config('digilocker.approval_permission', 'kyc.approve')), 403);
     }
 
+    /** A legacy BA may resubmit documents, never inherit verification from flags alone. */
+    public const LEGACY_REUPLOAD_SCOPE = 'existing_ba_legacy_identity_match';
+    public const LEGACY_RECONCILIATION_SCOPE = 'existing_ba_legacy_reconcile';
+
+    public static function isLegacyReuploadScope(?string $scope): bool
+    {
+        return in_array($scope, [self::LEGACY_REUPLOAD_SCOPE, self::LEGACY_RECONCILIATION_SCOPE], true);
+    }
+
+
+    public static function legacyBaReuploadEligible(User $u): bool
+    {
+        if (config('registration_kyc.mode') !== 'manual_review' ||
+            $u->account_type !== 'distributor' || !$u->is_active || $u->is_registered ||
+            !in_array((int) $u->registration_step, [2, 3, 4, 5, 6, 7], true) ||
+            !$u->phone_verified || !$u->phone_verified_at || !$u->email_verified_at ||
+            empty($u->phone) || empty($u->email) || empty($u->full_name) ||
+            in_array($u->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+            return false;
+        }
+        $ba = preg_replace('/-001$/', '', strtoupper(trim((string) $u->distributor_id)));
+        if (!preg_match('/^[A-Z0-9]+$/D', $ba) || !config('app.key')) return false;
+        $state = DB::table('ignite_registration_states')->useWritePdo()->where('user_id', $u->id)->first();
+        $identity = hash_hmac('sha256', json_encode([
+            'user_id' => (int) $u->id,
+            'phone' => trim((string) $u->phone),
+            'email' => strtolower(trim((string) $u->email)),
+            'full_name' => mb_strtoupper(trim((string) $u->full_name), 'UTF-8'),
+        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), (string) config('app.key'));
+        if (!$state || (string) $state->approved_ba_id !== $ba ||
+            !hash_equals((string) $state->approved_identity_hash, $identity) ||
+            !empty($state->issued_ba_id) || in_array($state->attempt_status, ['pending', 'issued'], true)) return false;
+        $aliases = [$ba, $ba . '-001'];
+        if (DB::table('users')->useWritePdo()->where('id', '<>', $u->id)
+                ->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), $aliases)->exists() ||
+            DB::table('ignite_registration_states')->useWritePdo()->where('user_id', '<>', $u->id)
+                ->where(function ($q) use ($aliases) {
+                    $q->whereIn(DB::raw('UPPER(TRIM(approved_ba_id))'), $aliases)
+                      ->orWhereIn(DB::raw('UPPER(TRIM(issued_ba_id))'), $aliases);
+                })->exists()) return false;
+        $profiles = \App\Models\DistributorProfile::query()->useWritePdo()->where('user_id', $u->id)->limit(2)->get();
+        if ($profiles->count() !== 1) return false;
+        $p = $profiles->first();
+        return (bool) $p->aadhaar_verified && (bool) $p->pan_verified && !$p->bank_verified &&
+            empty($p->getRawOriginal('encrypted_bank_account')) && empty($p->getRawOriginal('complete_bank_account')) &&
+            !in_array($p->application_status, ['rejected', 'returned'], true) &&
+            preg_match('/^[a-f0-9]{64}$/iD', trim((string) $p->getRawOriginal('aadhaar_hash'))) &&
+            preg_match('/^[a-f0-9]{64}$/iD', trim((string) $p->getRawOriginal('pan_hash'))) &&
+            !DB::table('idk_kyc_claims')->useWritePdo()->where('user_id', $u->id)->exists() &&
+            !DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id', $u->id)->exists() &&
+            VerifiedKyc::manualEvidence($u) === null;
+    }
+
     /** Configuration readiness only; never attests to a person's identity. */
     public static function configurationReady(): bool
     {
@@ -267,8 +320,16 @@ final class ManualVerification
     */
 
     $baId = trim((string) $u->distributor_id);
+    $legacyReupload = self::isLegacyReuploadScope($r->check_scope) && self::legacyBaReuploadEligible($u);
+    if (self::isLegacyReuploadScope($r->check_scope) && !$legacyReupload) {
+        self::fail('Existing BA ownership or legacy identity has changed.');
+    }
+    if ($legacyReupload && ((int) $u->registration_step !== 7 ||
+        !$u->accept_terms || !$u->accept_agreement || !$u->accept_code_of_conduct)) {
+        self::fail('Complete the existing BA application and agreements first.');
+    }
 
-    if ($baId !== '') {
+    if ($baId !== '' && !$legacyReupload) {
 
         if (
             (int) $u->registration_step !== 7
@@ -324,7 +385,7 @@ final class ManualVerification
         self::fail('Registered profile requires a different authorized review workflow.');
     }
 
-    if (
+    if (!$legacyReupload && (
         $p->aadhaar_verified
         || $p->pan_verified
         || $p->bank_verified
@@ -340,7 +401,7 @@ final class ManualVerification
             ->where('user_id', $userId)->exists()
         || DB::table('idk_kyc_evidence')
             ->where('user_id', $userId)->exists()
-    ) {
+    )) {
         self::fail(
             'Existing identity requires separate ownership review.'
         );
@@ -382,6 +443,17 @@ final class ManualVerification
             (string) $receipt->acknowledgement_version,
         ], JSON_THROW_ON_ERROR)
     );
+
+    if ($legacyReupload) {
+        // Bind independent evidence to this BA, the preserved legacy hashes and the exact submitted draft.
+        return VerifiedKyc::fingerprint(
+            $r->check_scope === self::LEGACY_RECONCILIATION_SCOPE
+                ? 'manual-legacy-ba-reconciliation-v1' : 'manual-legacy-ba-reupload-v1', json_encode([
+            $reference, $userId, $baId,
+            (string) $p->getRawOriginal('aadhaar_hash'), (string) $p->getRawOriginal('pan_hash'),
+            (bool) $u->accept_terms, (bool) $u->accept_agreement, (bool) $u->accept_code_of_conduct,
+        ], JSON_THROW_ON_ERROR));
+    }
 
     // Existing applications without a BA retain their original reference.
     if ($baId === '') {
@@ -504,6 +576,16 @@ private function assertIssuedBaOwnership(
         }
         if (!hash_equals($this->applicationReference($userId, $admin), $e['application_ref'])) {
             self::fail('Application changed after review. Independent verification must be repeated.');
+        }
+        // An unresolved legacy hash is NOT a successful match. The independent issuer
+        // must establish the same original BA identity and uniqueness against legacy data.
+        $scope = DB::table('registration_manual_kyc_reviews')->useWritePdo()
+            ->where('user_id', $userId)->value('check_scope');
+        if ($scope === self::LEGACY_RECONCILIATION_SCOPE && (
+            ($e['checks']['legacy_ba_identity_match'] ?? null) !== true ||
+            ($e['checks']['legacy_identity_uniqueness'] ?? null) !== true
+        )) {
+            self::fail('Independent legacy BA identity reconciliation and uniqueness evidence is required.');
         }
         return [
             'user_id' => $userId,

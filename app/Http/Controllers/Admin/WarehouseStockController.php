@@ -308,10 +308,10 @@ class WarehouseStockController extends Controller
         // PAGINATION
         // ============================================================
 
-        $perPage = (int) $request->get('per_page', 25);
+        $perPage = (int) $request->get('per_page', 40);
 
         if ($perPage < 1) {
-            $perPage = 25;
+            $perPage = 40;
         }
 
         if ($perPage > 100) {
@@ -1077,10 +1077,10 @@ class WarehouseStockController extends Controller
      */
     protected function resolvePerPage(Request $request): int
     {
-        $perPage = (int) $request->get('per_page', 25);
+        $perPage = (int) $request->get('per_page', 40);
 
         if ($perPage < 1) {
-            $perPage = 25;
+            $perPage = 40;
         }
 
         if ($perPage > 100) {

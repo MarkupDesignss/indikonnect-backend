@@ -66,8 +66,8 @@ Schedule::command('hdfc:reconcile --limit=10')
         config('services.hdfc.reconcile_enabled', false)
     );
 
-// Cleanup incomplete registrations after 30 minutes
-Schedule::command('registration:cleanup --minutes=30 --dry-run')
+// Cleanup incomplete distributor registrations
+Schedule::command('registration:cleanup --minutes=30 --apply')
     ->everyFiveMinutes()
     ->withoutOverlapping(10)
     ->runInBackground()

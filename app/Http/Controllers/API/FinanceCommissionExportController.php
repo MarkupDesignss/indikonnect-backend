@@ -133,7 +133,30 @@ class FinanceCommissionExportController extends Controller
                 $state = $this->advanceCommissionIndex($ctx, $request->boolean('refresh'));
             }
             if (!$state || $state['status'] !== 'complete') {
-                return response()->json($this->commissionPending($ctx, $state, 'building', 'Commission index is not ready. The backend scheduler or CLI must prepare the weekly report.'), 202, ['Retry-After' => '30']);
+                // Open weekly reports may display provisional, already scanned rows.
+                // Closed periods and final-report requests retain the existing guard.
+                $allowPartial = $state
+                    && ($state['status'] ?? null) === 'building'
+                    && !empty($state['records'])
+                    && $ctx['filters']['week'] !== null
+                    && $ctx['ba'] === null
+                    && !$ctx['filters']['from_date']
+                    && $ctx['settlement'] === 'open'
+                    && !$request->boolean('require_complete');
+
+                if (!$allowPartial) {
+                    return response()->json($this->commissionPending($ctx, $state, 'building', 'Commission index is not ready. The backend scheduler or CLI must prepare the weekly report.'), 202, ['Retry-After' => '30']);
+                }
+
+                // Pin an immutable provisional view for consistent pagination.
+                // Never overwrite the running index or the published final snapshot.
+                if (!$request->filled('snapshot_id')) {
+                    $state['building_snapshot_id'] = $state['snapshot_id'];
+                    $state['snapshot_id'] = (string) \Illuminate\Support\Str::uuid();
+                    if (!$store->put($ctx['key'] . ':snapshot:' . $state['snapshot_id'], $state, 900)) {
+                        throw new \RuntimeException('Cannot persist provisional commission view.');
+                    }
+                }
             }
             return $this->commissionIndexResponse($ctx, $state, $request);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -194,27 +217,118 @@ class FinanceCommissionExportController extends Controller
     }
 
     /** Resume an in-progress index; refresh completed snapshots only when necessary. */
-    public function syncWeeklyCommission(int $year, int $week, int $batches = 3, bool $force = false): array
-    {
-        if (!app()->runningInConsole()) throw new \RuntimeException('Console only.');
-        $filters = ['year' => $year, 'week' => $week];
-        validator($filters, $this->commissionRules())->validate();
-        $ctx = $this->commissionContext(Request::create('/', 'GET', $filters));
-        $state = Cache::store('file')->get($ctx['key']);
-        $refresh = false;
-        if (($state['status'] ?? null) === 'complete') {
-            $now = now('Asia/Kolkata');
-            $started = Carbon::parse($state['started_at'], 'Asia/Kolkata');
-            $finished = Carbon::parse($state['completed_at'] ?? $state['started_at'], 'Asia/Kolkata');
-            $closed = $ctx['end']->lt($now);
-            $errors = count(array_filter($state['records'] ?? [], fn($r) => !in_array($r['status'], ['available', 'no_commission'], true)));
-            $refresh = $force
-                || (!$closed && $finished->lte($now->copy()->subHour()))
-                || ($closed && $started->lte($ctx['end']))
-                || ($closed && $ctx['settlement'] === 'exports_published' && ($state['settlement_at_start'] ?? null) !== 'exports_published')
-                || ($closed && $errors > 0 && $finished->lte($now->copy()->subDay()));
+    // public function syncWeeklyCommission(int $year, int $week, int $batches = 3, bool $force = false): array
+    // {
+    //     if (!app()->runningInConsole()) throw new \RuntimeException('Console only.');
+    //     $filters = ['year' => $year, 'week' => $week];
+    //     validator($filters, $this->commissionRules())->validate();
+    //     $ctx = $this->commissionContext(Request::create('/', 'GET', $filters));
+    //     $state = Cache::store('file')->get($ctx['key']);
+    //     $refresh = false;
+    //     if (($state['status'] ?? null) === 'complete') {
+    //         $now = now('Asia/Kolkata');
+    //         $started = Carbon::parse($state['started_at'], 'Asia/Kolkata');
+    //         $finished = Carbon::parse($state['completed_at'] ?? $state['started_at'], 'Asia/Kolkata');
+    //         $closed = $ctx['end']->lt($now);
+    //         $errors = count(array_filter($state['records'] ?? [], fn($r) => !in_array($r['status'], ['available', 'no_commission'], true)));
+    //         $refresh = $force
+    //             || (!$closed && $finished->lte($now->copy()->subHour()))
+    //             || ($closed && $started->lte($ctx['end']))
+    //             || ($closed && $ctx['settlement'] === 'exports_published' && ($state['settlement_at_start'] ?? null) !== 'exports_published')
+    //             || ($closed && $errors > 0 && $finished->lte($now->copy()->subDay()));
+    //     }
+    //     return $this->warmCommissionReport($filters, $batches, $refresh);
+    // }
+    
+     public function syncWeeklyCommission(
+        int $year,
+        int $week,
+        int $batches = 3,
+        bool $force = false
+    ): array {
+        if (!app()->runningInConsole()) {
+            throw new \RuntimeException('Console only.');
         }
-        return $this->warmCommissionReport($filters, $batches, $refresh);
+    
+        $filters = [
+            'year' => $year,
+            'week' => $week,
+        ];
+    
+        validator(
+            $filters,
+            $this->commissionRules()
+        )->validate();
+    
+        $ctx = $this->commissionContext(
+            Request::create('/', 'GET', $filters)
+        );
+    
+        $state = Cache::store('file')->get($ctx['key']);
+    
+        // FIX: Allow explicit refresh of incomplete snapshots.
+        $refresh = $force;
+    
+        if (($state['status'] ?? null) === 'complete') {
+    
+            $now = now('Asia/Kolkata');
+    
+            $started = Carbon::parse(
+                $state['started_at'],
+                'Asia/Kolkata'
+            );
+    
+            $finished = Carbon::parse(
+                $state['completed_at'] ?? $state['started_at'],
+                'Asia/Kolkata'
+            );
+    
+            $closed = $ctx['end']->lt($now);
+    
+            $errors = count(array_filter(
+                $state['records'] ?? [],
+                fn ($r) => !in_array(
+                    $r['status'],
+                    ['available', 'no_commission'],
+                    true
+                )
+            ));
+    
+            $refresh = $force
+    
+                // Refresh ongoing week snapshots.
+                || (
+                    !$closed
+                    && $finished->lte($now->copy()->subHour())
+                )
+    
+                // Refresh snapshots created before period closure.
+                || (
+                    $closed
+                    && $started->lte($ctx['end'])
+                )
+    
+                // Refresh after Ignite publishes settlement exports.
+                || (
+                    $closed
+                    && $ctx['settlement'] === 'exports_published'
+                    && ($state['settlement_at_start'] ?? null)
+                        !== 'exports_published'
+                )
+    
+                // Retry unresolved records in closed periods.
+                || (
+                    $closed
+                    && $errors > 0
+                    && $finished->lte($now->copy()->subDay())
+                );
+        }
+    
+        return $this->warmCommissionReport(
+            $filters,
+            $batches,
+            $refresh
+        );
     }
 
     private function commissionCalendar(int $year): array
@@ -318,7 +432,8 @@ class FinanceCommissionExportController extends Controller
         try {
             $state = $store->get($key);
             if ($state && $state['status'] === 'complete' && !$refresh) return $state;
-            if (!$state || ($state['status'] === 'complete' && $refresh)) {
+            // if (!$state || ($state['status'] === 'complete' && $refresh)) {
+               if (!$state || $refresh) {
                 if (($state['status'] ?? null) === 'complete') {
                     // Keep the last completed snapshot readable during a refresh.
                     if (!$store->put($key . ':snapshot:' . $state['snapshot_id'], $state, self::COMMISSION_INDEX_TTL)
@@ -481,128 +596,988 @@ class FinanceCommissionExportController extends Controller
         ]];
     }
 
-    private function commissionIndexResponse(array $ctx, array $state, Request $request)
-    {
-        $records = $state['records'];
-        $current = $this->commissionCohort($ctx)->where('id', '<=', $state['max_id'])->pluck('distributor_id', 'id')->all();
-        $newDistributors = $this->commissionCohort($ctx)->where('id', '>', $state['max_id'])->count();
-        $snapshotBaIds = array_column($records, 'ba_id');
-        $cohortMatches = count($records) === $state['total'] && count($current) === $state['total'] && count(array_unique(array_map('strtoupper', $snapshotBaIds))) === count($snapshotBaIds);
-        if ($cohortMatches) {
-            foreach ($records as $id => $r) {
-                if (!isset($current[$id]) || (string) $current[$id] !== $r['ba_id']) { $cohortMatches = false; break; }
-            }
+    // private function commissionIndexResponse(array $ctx, array $state, Request $request)
+    // {
+    //     $records = $state['records'];
+    //     $current = $this->commissionCohort($ctx)->where('id', '<=', $state['max_id'])->pluck('distributor_id', 'id')->all();
+    //     $newDistributors = $this->commissionCohort($ctx)->where('id', '>', $state['max_id'])->count();
+    //     $snapshotBaIds = array_column($records, 'ba_id');
+    //     $cohortMatches = count($records) === $state['total'] && count($current) === $state['total'] && count(array_unique(array_map('strtoupper', $snapshotBaIds))) === count($snapshotBaIds);
+    //     if ($cohortMatches) {
+    //         foreach ($records as $id => $r) {
+    //             if (!isset($current[$id]) || (string) $current[$id] !== $r['ba_id']) { $cohortMatches = false; break; }
+    //         }
+    //     }
+    //     if (!$cohortMatches) {
+    //         return response()->json(array_merge($this->commissionMeta($ctx, $state), [
+    //             'success' => false, 'report_complete' => false, 'scan_complete' => true, 'report_status' => 'identity_reconciliation_required',
+    //             'message' => 'Local distributor cohort changed during/after the scan, or contains duplicate BA IDs. Reconcile identities and refresh the report.',
+    //             'data' => [], 'purchase_not' => [], 'failed' => [],
+    //         ]), 409);
+    //     }
+    //     // Recalculate tax from current local PAN data, including existing cached snapshots.
+    //     // Use the same rates for page rows and report totals; do not rewrite the cache.
+    //     $earnerIds = array_keys(array_filter($records, fn($r) => $r['status'] === 'available'));
+    //     foreach (array_chunk($earnerIds, 500) as $ids) {
+    //         $taxUsers = $this->commissionCohort($ctx)->with('distributorProfile')
+    //             ->whereIn('id', $ids)->get(['id', 'distributor_id', 'complete_pan_card'])->keyBy('id');
+    //         foreach ($ids as $id) {
+    //             $taxUser = $taxUsers->get($id);
+    //             if (!$taxUser || (string) $taxUser->distributor_id !== $records[$id]['ba_id']) {
+    //                 throw new \RuntimeException('Local identity changed during tax calculation.');
+    //             }
+    //             $hasPan = $this->hasPanForTds($taxUser);
+    //             $records[$id]['tds_rate'] = $hasPan ? 0.02 : 0.20;
+    //             $records[$id]['tds_section'] = $hasPan ? '194-O' : '194J';
+    //         }
+    //     }
+    //     $earners = array_filter($records, fn($r) => $r['status'] === 'available');
+    //     $other = array_filter($records, fn($r) => $r['status'] !== 'available');
+    //     $failed = array_filter($other, fn($r) => $r['status'] !== 'no_commission');
+    //     $pageNo = (int) ($request->input('page') ?? 1);
+    //     $size = (int) ($request->input('per_page') ?? 25);
+    //     [$page, $pagination] = $this->commissionSlice($earners, $pageNo, $size, 'commission_earners');
+    //     $pagination['total_eligible'] = count($earners);
+    //     $pagination['total_source_distributors'] = $state['total'];
+    //     [$otherPage, $otherPagination] = $this->commissionSlice($other, (int) ($request->input('purchase_not_page') ?? $pageNo), (int) ($request->input('purchase_not_per_page') ?? $size), 'non_earners_and_unresolved');
+    //     $users = User::query()->with('distributorProfile')->whereIn('id', array_merge(array_keys($page), array_keys($otherPage)))->get(['id', 'full_name', 'email', 'distributor_id', 'account_type', 'complete_pan_card'])->keyBy('id');
+    //     $data = []; $purchaseNot = []; $pageFailed = [];
+    //     foreach ([$page, $otherPage] as $group) {
+    //         foreach ($group as $id => $r) {
+    //             $user = $users->get($id);
+    //             if (!$user || $user->account_type !== 'distributor' || (string) $user->distributor_id !== $r['ba_id']) {
+    //                 $r['status'] = 'identity_changed'; $r['gross'] = null; $r['error'] = 'Local identity changed; refresh report.'; $user = null;
+    //             }
+    //             $row = $this->commissionRenderRow($ctx, $r, $user);
+    //             if ($r['status'] === 'available') $data[] = $row;
+    //             else $purchaseNot[] = $row;
+    //             if (!in_array($r['status'], ['available', 'no_commission'], true)) $pageFailed[$id] = ['distributor_id' => $r['ba_id'], 'error' => $r['error']];
+    //         }
+    //     }
+    //     $now = now('Asia/Kolkata');
+    //     $asOf = Carbon::parse($state['started_at'], 'Asia/Kolkata');
+    //     $periodEnded = $ctx['end']->lt($now);
+    //     $snapshotAfterEnd = $ctx['end']->lt($asOf);
+    //     $settled = in_array($ctx['settlement'], ['exports_published', 'not_applicable'], true);
+    //     $settledAtStart = in_array($state['settlement_at_start'] ?? null, ['exports_published', 'not_applicable'], true);
+    //     $identityChanges = count(array_diff_key($pageFailed, $failed));
+    //     $coverage = !$failed && !$identityChanges && $cohortMatches;
+    //     $complete = $coverage && $periodEnded && $snapshotAfterEnd && $settled && $settledAtStart && $newDistributors === 0 && !isset($state['refresh_progress']);
+    //     $status = !$coverage ? 'partial' : (!$periodEnded ? 'period_open' : (!$settled ? 'awaiting_settlement' : ((!$snapshotAfterEnd || !$settledAtStart || $newDistributors > 0) ? 'refresh_required' : 'complete')));
+    //     if (isset($state['refresh_progress']) && $status === 'complete') $status = 'refresh_required';
+    //     $message = match ($status) {
+    //         'partial' => 'Partial commission report. Some members or local identities could not be resolved.',
+    //         'period_open' => 'Provisional earned commission. The requested period is still open.',
+    //         'refresh_required' => 'Refresh the index: settlement or distributor cohort changed after the snapshot started.',
+    //         'awaiting_settlement' => 'The period ended but Ignite has not confirmed settlement.',
+    //         default => $earners ? 'Commission data fetched successfully.' : 'No earned commission for this period.',
+    //     };
+    //     $allGross = 0.0; $allTds = 0.0;
+    //     foreach ($earners as $r) { $allGross += $r['gross']; $allTds += round($r['gross'] * $r['tds_rate'], 2); }
+    //     $response = array_merge($this->commissionMeta($ctx, $state), [
+    //         'success' => !$request->boolean('require_complete') || $complete,
+    //         'report_complete' => $complete, 'scan_complete' => true, 'coverage_complete' => $coverage,
+    //         'report_status' => $status, 'message' => $message, 'snapshot_stale' => isset($state['refresh_progress']) || ($periodEnded && (!$snapshotAfterEnd || ($settled && !$settledAtStart) || $newDistributors > 0)) || (!$periodEnded && $asOf->lt($now->copy()->subMinutes(15))),
+    //         'pagination' => $pagination, 'purchase_not_pagination' => $otherPagination,
+    //         'summary' => [
+    //             'scope' => 'page', 'total_distributors' => count($page), 'total_eligible' => count($data),
+    //             'processed_distributors' => count($data), 'skipped_count' => count($pageFailed), 'failed_count' => count($pageFailed),
+    //             'total_gross' => round(array_sum(array_column($data, 'gross_commission')), 2),
+    //             'total_tds' => round(array_sum(array_column($data, 'tds_amount')), 2), 'total_net' => round(array_sum(array_column($data, 'net_commission')), 2),
+    //         ],
+    //         'report_summary' => [
+    //             'scope' => 'snapshot', 'total_distributors' => $state['total'], 'scanned_distributors' => count($records), 'new_distributors_since_snapshot' => $newDistributors,
+    //             'total_eligible' => count($earners), 'no_commission_count' => count($other) - count($failed),
+    //             'failed_count' => count($failed) + $identityChanges, 'total_gross' => round($allGross, 2), 'total_tds' => round($allTds, 2), 'total_net' => round($allGross - $allTds, 2),
+    //         ],
+    //         'data' => $data, 'purchase_not' => $purchaseNot, 'failed' => array_values($pageFailed),
+    //     ]);
+    //     return response()->json($response, $request->boolean('require_complete') && !$complete ? ($coverage ? 409 : 503) : 200);
+    // }
+    
+    private function commissionIndexResponse(
+    array $ctx,
+    array $state,
+    Request $request
+) {
+    $records = $state['records'];
+    $scanComplete = ($state['status'] ?? null) === 'complete';
+
+    /*
+    |--------------------------------------------------------------------------
+    | Current Distributor Cohort
+    |--------------------------------------------------------------------------
+    */
+
+    $current = $this->commissionCohort($ctx)
+        ->useWritePdo()
+        ->where('id', '<=', $state['max_id'])
+        ->pluck('distributor_id', 'id')
+        ->all();
+
+    $newDistributors = $this->commissionCohort($ctx)
+        ->useWritePdo()
+        ->where('id', '>', $state['max_id'])
+        ->count();
+
+    /*
+    |--------------------------------------------------------------------------
+    | Normalize BA IDs
+    |--------------------------------------------------------------------------
+    */
+
+    $normalizeBa = static function ($ba) {
+        return preg_replace(
+            '/-001$/',
+            '',
+            strtoupper(trim((string) $ba))
+        );
+    };
+
+    /*
+    |--------------------------------------------------------------------------
+    | Check Duplicate BA IDs
+    |--------------------------------------------------------------------------
+    */
+
+    $snapshotBaIds = array_column($records, 'ba_id');
+
+    $snapshotDuplicates = collect($snapshotBaIds)
+        ->map($normalizeBa)
+        ->filter(fn ($ba) => $ba !== '')
+        ->countBy()
+        ->filter(fn ($count) => $count > 1)
+        ->keys()
+        ->all();
+
+    $databaseDuplicates = User::query()
+        ->useWritePdo()
+        ->whereNotNull('distributor_id')
+        ->where('distributor_id', '!=', '')
+        ->pluck('distributor_id')
+        ->map($normalizeBa)
+        ->filter(fn ($ba) => $ba !== '')
+        ->countBy()
+        ->filter(fn ($count) => $count > 1)
+        ->keys()
+        ->all();
+
+    $duplicateBaIds = array_unique(array_merge(
+        $snapshotDuplicates,
+        $databaseDuplicates
+    ));
+
+    $duplicateLookup = array_fill_keys(
+        $duplicateBaIds,
+        true
+    );
+
+    /*
+    |--------------------------------------------------------------------------
+    | Identify Conflicting Distributors
+    |--------------------------------------------------------------------------
+    */
+
+    $identityConflicts = [];
+
+    foreach ($records as $id => &$record) {
+
+        $baId = $normalizeBa($record['ba_id'] ?? '');
+
+        $reason = null;
+
+        if ($baId === '') {
+
+            $reason = 'Invalid or missing BA ID.';
+
+        } elseif (isset($duplicateLookup[$baId])) {
+
+            $reason = 'Duplicate BA ID detected.';
+
+        } elseif (!isset($current[$id])) {
+
+            $reason = 'Distributor no longer exists in report cohort.';
+
+        } elseif (
+            (string) $current[$id] !==
+            (string) $record['ba_id']
+        ) {
+
+            $reason = 'Distributor BA ID changed after snapshot.';
+
+        } elseif (
+            ($record['status'] ?? null) === 'identity_changed'
+        ) {
+
+            $reason = $record['error']
+                ?? 'Distributor identity requires reconciliation.';
         }
-        if (!$cohortMatches) {
-            return response()->json(array_merge($this->commissionMeta($ctx, $state), [
-                'success' => false, 'report_complete' => false, 'scan_complete' => true, 'report_status' => 'identity_reconciliation_required',
-                'message' => 'Local distributor cohort changed during/after the scan, or contains duplicate BA IDs. Reconcile identities and refresh the report.',
-                'data' => [], 'purchase_not' => [], 'failed' => [],
-            ]), 409);
+
+        if ($reason !== null) {
+
+            $identityConflicts[$id] = [
+                'user_id' => $id,
+                'snapshot_ba_id' => $record['ba_id'],
+                'current_ba_id' => $current[$id] ?? null,
+                'reason' => $reason,
+            ];
+
+            // Exclude only the conflicting distributor.
+            $record['status'] = 'identity_changed';
+            $record['gross'] = null;
+            $record['period_gross'] = [];
+            $record['tds_rate'] = null;
+            $record['tds_section'] = null;
+            $record['error'] = $reason;
         }
-        // Recalculate tax from current local PAN data, including existing cached snapshots.
-        // Use the same rates for page rows and report totals; do not rewrite the cache.
-        $earnerIds = array_keys(array_filter($records, fn($r) => $r['status'] === 'available'));
-        foreach (array_chunk($earnerIds, 500) as $ids) {
-            $taxUsers = $this->commissionCohort($ctx)->with('distributorProfile')
-                ->whereIn('id', $ids)->get(['id', 'distributor_id', 'complete_pan_card'])->keyBy('id');
-            foreach ($ids as $id) {
-                $taxUser = $taxUsers->get($id);
-                if (!$taxUser || (string) $taxUser->distributor_id !== $records[$id]['ba_id']) {
-                    throw new \RuntimeException('Local identity changed during tax calculation.');
-                }
-                $hasPan = $this->hasPanForTds($taxUser);
-                $records[$id]['tds_rate'] = $hasPan ? 0.02 : 0.20;
-                $records[$id]['tds_section'] = $hasPan ? '194-O' : '194J';
-            }
-        }
-        $earners = array_filter($records, fn($r) => $r['status'] === 'available');
-        $other = array_filter($records, fn($r) => $r['status'] !== 'available');
-        $failed = array_filter($other, fn($r) => $r['status'] !== 'no_commission');
-        $pageNo = (int) ($request->input('page') ?? 1);
-        $size = (int) ($request->input('per_page') ?? 25);
-        [$page, $pagination] = $this->commissionSlice($earners, $pageNo, $size, 'commission_earners');
-        $pagination['total_eligible'] = count($earners);
-        $pagination['total_source_distributors'] = $state['total'];
-        [$otherPage, $otherPagination] = $this->commissionSlice($other, (int) ($request->input('purchase_not_page') ?? $pageNo), (int) ($request->input('purchase_not_per_page') ?? $size), 'non_earners_and_unresolved');
-        $users = User::query()->with('distributorProfile')->whereIn('id', array_merge(array_keys($page), array_keys($otherPage)))->get(['id', 'full_name', 'email', 'distributor_id', 'account_type', 'complete_pan_card'])->keyBy('id');
-        $data = []; $purchaseNot = []; $pageFailed = [];
-        foreach ([$page, $otherPage] as $group) {
-            foreach ($group as $id => $r) {
-                $user = $users->get($id);
-                if (!$user || $user->account_type !== 'distributor' || (string) $user->distributor_id !== $r['ba_id']) {
-                    $r['status'] = 'identity_changed'; $r['gross'] = null; $r['error'] = 'Local identity changed; refresh report.'; $user = null;
-                }
-                $row = $this->commissionRenderRow($ctx, $r, $user);
-                if ($r['status'] === 'available') $data[] = $row;
-                else $purchaseNot[] = $row;
-                if (!in_array($r['status'], ['available', 'no_commission'], true)) $pageFailed[$id] = ['distributor_id' => $r['ba_id'], 'error' => $r['error']];
-            }
-        }
-        $now = now('Asia/Kolkata');
-        $asOf = Carbon::parse($state['started_at'], 'Asia/Kolkata');
-        $periodEnded = $ctx['end']->lt($now);
-        $snapshotAfterEnd = $ctx['end']->lt($asOf);
-        $settled = in_array($ctx['settlement'], ['exports_published', 'not_applicable'], true);
-        $settledAtStart = in_array($state['settlement_at_start'] ?? null, ['exports_published', 'not_applicable'], true);
-        $identityChanges = count(array_diff_key($pageFailed, $failed));
-        $coverage = !$failed && !$identityChanges && $cohortMatches;
-        $complete = $coverage && $periodEnded && $snapshotAfterEnd && $settled && $settledAtStart && $newDistributors === 0 && !isset($state['refresh_progress']);
-        $status = !$coverage ? 'partial' : (!$periodEnded ? 'period_open' : (!$settled ? 'awaiting_settlement' : ((!$snapshotAfterEnd || !$settledAtStart || $newDistributors > 0) ? 'refresh_required' : 'complete')));
-        if (isset($state['refresh_progress']) && $status === 'complete') $status = 'refresh_required';
-        $message = match ($status) {
-            'partial' => 'Partial commission report. Some members or local identities could not be resolved.',
-            'period_open' => 'Provisional earned commission. The requested period is still open.',
-            'refresh_required' => 'Refresh the index: settlement or distributor cohort changed after the snapshot started.',
-            'awaiting_settlement' => 'The period ended but Ignite has not confirmed settlement.',
-            default => $earners ? 'Commission data fetched successfully.' : 'No earned commission for this period.',
-        };
-        $allGross = 0.0; $allTds = 0.0;
-        foreach ($earners as $r) { $allGross += $r['gross']; $allTds += round($r['gross'] * $r['tds_rate'], 2); }
-        $response = array_merge($this->commissionMeta($ctx, $state), [
-            'success' => !$request->boolean('require_complete') || $complete,
-            'report_complete' => $complete, 'scan_complete' => true, 'coverage_complete' => $coverage,
-            'report_status' => $status, 'message' => $message, 'snapshot_stale' => isset($state['refresh_progress']) || ($periodEnded && (!$snapshotAfterEnd || ($settled && !$settledAtStart) || $newDistributors > 0)) || (!$periodEnded && $asOf->lt($now->copy()->subMinutes(15))),
-            'pagination' => $pagination, 'purchase_not_pagination' => $otherPagination,
-            'summary' => [
-                'scope' => 'page', 'total_distributors' => count($page), 'total_eligible' => count($data),
-                'processed_distributors' => count($data), 'skipped_count' => count($pageFailed), 'failed_count' => count($pageFailed),
-                'total_gross' => round(array_sum(array_column($data, 'gross_commission')), 2),
-                'total_tds' => round(array_sum(array_column($data, 'tds_amount')), 2), 'total_net' => round(array_sum(array_column($data, 'net_commission')), 2),
-            ],
-            'report_summary' => [
-                'scope' => 'snapshot', 'total_distributors' => $state['total'], 'scanned_distributors' => count($records), 'new_distributors_since_snapshot' => $newDistributors,
-                'total_eligible' => count($earners), 'no_commission_count' => count($other) - count($failed),
-                'failed_count' => count($failed) + $identityChanges, 'total_gross' => round($allGross, 2), 'total_tds' => round($allTds, 2), 'total_net' => round($allGross - $allTds, 2),
-            ],
-            'data' => $data, 'purchase_not' => $purchaseNot, 'failed' => array_values($pageFailed),
-        ]);
-        return response()->json($response, $request->boolean('require_complete') && !$complete ? ($coverage ? 409 : 503) : 200);
     }
 
-    private function commissionRenderRow(array $ctx, array $r, $user): array
-    {
-        $profile = $user?->distributorProfile;
-        $known = in_array($r['status'], ['available', 'no_commission'], true);
-        $gross = $known ? (float) $r['gross'] : null;
-        $rate = $r['status'] === 'available' ? (float) $r['tds_rate'] : null;
-        $tds = $known ? round($gross * ($rate ?? 0), 2) : null;
-        $breakdown = [];
-        foreach ($ctx['publicPeriods'] as $i => $p) {
-            $g = $known ? (float) ($r['period_gross'][$i] ?? 0) : null;
-            $t = $known ? round($g * ($rate ?? 0), 2) : null;
-            $breakdown[] = array_merge($p, ['gross_commission' => $g, 'tds_amount' => $t, 'net_commission' => $known ? round($g - $t, 2) : null]);
+    unset($record);
+
+    /*
+    |--------------------------------------------------------------------------
+    | Recalculate Existing TDS
+    |--------------------------------------------------------------------------
+    */
+
+    $earnerIds = array_keys(array_filter(
+        $records,
+        fn ($r) => $r['status'] === 'available'
+    ));
+
+    foreach (array_chunk($earnerIds, 500) as $ids) {
+
+        $taxUsers = $this->commissionCohort($ctx)
+            ->useWritePdo()
+            ->with('distributorProfile')
+            ->whereIn('id', $ids)
+            ->get([
+                'id',
+                'distributor_id',
+                'complete_pan_card',
+            ])
+            ->keyBy('id');
+
+        foreach ($ids as $id) {
+
+            $taxUser = $taxUsers->get($id);
+
+            if (
+                !$taxUser ||
+                (string) $taxUser->distributor_id !==
+                (string) $records[$id]['ba_id']
+            ) {
+
+                // Do not block the complete report.
+                $records[$id]['status'] = 'identity_changed';
+                $records[$id]['gross'] = null;
+                $records[$id]['period_gross'] = [];
+                $records[$id]['tds_rate'] = null;
+                $records[$id]['tds_section'] = null;
+
+                $records[$id]['error'] =
+                    'Local identity changed during tax calculation.';
+
+                $identityConflicts[$id] = [
+                    'user_id' => $id,
+                    'snapshot_ba_id' => $records[$id]['ba_id'],
+                    'current_ba_id' => $taxUser?->distributor_id,
+                    'reason' => $records[$id]['error'],
+                ];
+
+                continue;
+            }
+
+            // Preserve existing TDS calculation
+            $hasPan = $this->hasPanForTds($taxUser);
+
+            $records[$id]['tds_rate'] = $hasPan
+                ? 0.02
+                : 0.20;
+
+            $records[$id]['tds_section'] = $hasPan
+                ? '194-O'
+                : '194J';
         }
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Report Cohort Validation
+    |--------------------------------------------------------------------------
+    */
+
+    $cohortMatches =
+        count($records) === (int) $state['total']
+        && count($current) === (int) $state['total']
+        && empty($identityConflicts)
+        && empty(array_diff_key($current, $records));
+
+    if (($scanComplete && !$cohortMatches) || !empty($identityConflicts)) {
+
+        Log::warning(
+            '[COMMISSION][IDENTITY_RECONCILIATION]',
+            [
+                'week' => $ctx['filters']['week'] ?? null,
+                'year' => $ctx['filters']['year'] ?? null,
+
+                'snapshot_total' => $state['total'],
+                'snapshot_records' => count($records),
+                'current_total' => count($current),
+                'new_distributors' => $newDistributors,
+
+                'conflict_count' => count($identityConflicts),
+
+                'conflicts' => array_slice(
+                    array_values($identityConflicts),
+                    0,
+                    100
+                ),
+            ]
+        );
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Separate Commission Earners
+    |--------------------------------------------------------------------------
+    */
+
+    $earners = array_filter(
+        $records,
+        fn ($r) => $r['status'] === 'available'
+    );
+
+    $other = array_filter(
+        $records,
+        fn ($r) => $r['status'] !== 'available'
+    );
+
+    $failed = array_filter(
+        $other,
+        fn ($r) => $r['status'] !== 'no_commission'
+    );
+
+    /*
+    |--------------------------------------------------------------------------
+    | Pagination
+    |--------------------------------------------------------------------------
+    */
+
+    $pageNo = (int) ($request->input('page') ?? 1);
+
+    $size = (int) ($request->input('per_page') ?? 25);
+
+    [$page, $pagination] = $this->commissionSlice(
+        $earners,
+        $pageNo,
+        $size,
+        'commission_earners'
+    );
+
+    $pagination['total_eligible'] = count($earners);
+
+    $pagination['total_source_distributors'] =
+        $state['total'];
+
+    [$otherPage, $otherPagination] =
+        $this->commissionSlice(
+            $other,
+            (int) (
+                $request->input('purchase_not_page')
+                ?? $pageNo
+            ),
+            (int) (
+                $request->input('purchase_not_per_page')
+                ?? $size
+            ),
+            'non_earners_and_unresolved'
+        );
+
+    /*
+    |--------------------------------------------------------------------------
+    | Fetch Distributor Details
+    |--------------------------------------------------------------------------
+    */
+
+    $users = User::query()
+        ->useWritePdo()
+        ->with('distributorProfile')
+        ->whereIn(
+            'id',
+            array_merge(
+                array_keys($page),
+                array_keys($otherPage)
+            )
+        )
+        ->get([
+            'id',
+            'full_name',
+            'email',
+            'distributor_id',
+            'account_type',
+            'complete_pan_card',
+        ])
+        ->keyBy('id');
+
+    $data = [];
+    $purchaseNot = [];
+    $pageFailed = [];
+
+    /*
+    |--------------------------------------------------------------------------
+    | Prepare Response Rows
+    |--------------------------------------------------------------------------
+    */
+
+    foreach ([$page, $otherPage] as $group) {
+
+        foreach ($group as $id => $r) {
+
+            $user = $users->get($id);
+
+            if (
+                !$user ||
+                $user->account_type !== 'distributor' ||
+                (string) $user->distributor_id !==
+                (string) $r['ba_id']
+            ) {
+
+                $r['status'] = 'identity_changed';
+                $r['gross'] = null;
+                $r['period_gross'] = [];
+                $r['tds_rate'] = null;
+                $r['tds_section'] = null;
+                $r['error'] =
+                    'Local identity changed; refresh report.';
+
+                $user = null;
+            }
+
+            // Never attach personal or bank details
+            // to an unresolved BA identity.
+            if ($r['status'] === 'identity_changed') {
+
+                $user = null;
+            }
+
+            $row = $this->commissionRenderRow(
+                $ctx,
+                $r,
+                $user
+            );
+
+            if ($r['status'] === 'available') {
+
+                $data[] = $row;
+
+            } else {
+
+                $purchaseNot[] = $row;
+            }
+
+            if (!in_array(
+                $r['status'],
+                ['available', 'no_commission'],
+                true
+            )) {
+
+                $pageFailed[$id] = [
+                    'distributor_id' => $r['ba_id'],
+                    'error' => $r['error'],
+                ];
+
+                // Keep overall commission totals consistent
+                // if identity changed during response rendering.
+                if (isset($earners[$id])) {
+
+                    unset($earners[$id]);
+
+                    $other[$id] = $r;
+                    $failed[$id] = $r;
+
+                    $cohortMatches = false;
+
+                } elseif (!isset($failed[$id])) {
+
+                    $other[$id] = $r;
+                    $failed[$id] = $r;
+
+                    $cohortMatches = false;
+                }
+            }
+        }
+    }
+
+    $pagination['total_eligible'] = count($earners);
+
+    /*
+    |--------------------------------------------------------------------------
+    | Report Completion Status
+    |--------------------------------------------------------------------------
+    */
+
+    $now = now('Asia/Kolkata');
+
+    $asOf = Carbon::parse(
+        $state['started_at'],
+        'Asia/Kolkata'
+    );
+
+    $periodEnded = $ctx['end']->lt($now);
+
+    $snapshotAfterEnd = $ctx['end']->lt($asOf);
+
+    $settled = in_array(
+        $ctx['settlement'],
+        ['exports_published', 'not_applicable'],
+        true
+    );
+
+    $settledAtStart = in_array(
+        $state['settlement_at_start'] ?? null,
+        ['exports_published', 'not_applicable'],
+        true
+    );
+
+    $identityChanges = count(
+        array_diff_key($pageFailed, $failed)
+    );
+
+    $coverage =
+        $scanComplete
+        && !$failed
+        && !$identityChanges
+        && $cohortMatches;
+
+    $complete =
+        $coverage
+        && $periodEnded
+        && $snapshotAfterEnd
+        && $settled
+        && $settledAtStart
+        && $newDistributors === 0
+        && !isset($state['refresh_progress']);
+
+    /*
+    |--------------------------------------------------------------------------
+    | Report Status
+    |--------------------------------------------------------------------------
+    */
+
+    $status = !$coverage
+        ? 'partial'
+        : (
+            !$periodEnded
+                ? 'period_open'
+                : (
+                    !$settled
+                        ? 'awaiting_settlement'
+                        : (
+                            !$snapshotAfterEnd ||
+                            !$settledAtStart ||
+                            $newDistributors > 0
+                                ? 'refresh_required'
+                                : 'complete'
+                        )
+                )
+        );
+
+    if (
+        isset($state['refresh_progress']) &&
+        $status === 'complete'
+    ) {
+        $status = 'refresh_required';
+    }
+
+    $message = !$scanComplete
+        ? 'Provisional commission data from scanned distributors. Synchronization is in progress; totals are incomplete.'
+        : match ($status) {
+
+        'partial' =>
+            'Commission data fetched. Some distributor identities could not be resolved and have been excluded from commission totals.',
+
+        'period_open' =>
+            'Provisional earned commission. The requested period is still open.',
+
+        'refresh_required' =>
+            'Refresh the index: settlement or distributor cohort changed after the snapshot started.',
+
+        'awaiting_settlement' =>
+            'The period ended but Ignite has not confirmed settlement.',
+
+        default => $earners
+            ? 'Commission data fetched successfully.'
+            : 'No earned commission for this period.',
+    };
+
+    /*
+    |--------------------------------------------------------------------------
+    | Calculate Overall Commission Summary
+    |--------------------------------------------------------------------------
+    */
+
+    $allGross = 0.0;
+    $allTds = 0.0;
+
+    foreach ($earners as $r) {
+
+        $allGross += (float) $r['gross'];
+
+        $allTds += round(
+            (float) $r['gross'] *
+            (float) $r['tds_rate'],
+            2
+        );
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Final Response
+    |--------------------------------------------------------------------------
+    */
+
+    $response = array_merge(
+        $this->commissionMeta($ctx, $state),
+        [
+            'success' =>
+                !$request->boolean('require_complete')
+                || $complete,
+
+            'report_complete' => $complete,
+
+            'scan_complete' => $scanComplete,
+
+            'progress' => [
+                'total_distributors' => $state['total'],
+                'scanned' => count($records),
+                'commission_members_found' => count($earners),
+                'phase' => $state['phase'] ?? null,
+            ],
+
+            'building_snapshot_id' => $state['building_snapshot_id'] ?? null,
+            'provisional' => !$scanComplete,
+
+            'coverage_complete' => $coverage,
+
+            'report_status' => $status,
+
+            'message' => $message,
+
+            'snapshot_stale' =>
+                !$cohortMatches
+                || isset($state['refresh_progress'])
+                || (
+                    $periodEnded &&
+                    (
+                        !$snapshotAfterEnd
+                        || ($settled && !$settledAtStart)
+                        || $newDistributors > 0
+                    )
+                )
+                || (
+                    !$periodEnded &&
+                    $asOf->lt(
+                        $now->copy()->subMinutes(15)
+                    )
+                ),
+
+            'pagination' => $pagination,
+
+            'purchase_not_pagination' => $otherPagination,
+
+            'summary' => [
+
+                'scope' => 'page',
+
+                'total_distributors' => count($page),
+
+                'total_eligible' => count($data),
+
+                'processed_distributors' => count($data),
+
+                'skipped_count' => count($pageFailed),
+
+                'failed_count' => count($pageFailed),
+
+                'total_gross' => round(
+                    array_sum(
+                        array_column(
+                            $data,
+                            'gross_commission'
+                        )
+                    ),
+                    2
+                ),
+
+                'total_tds' => round(
+                    array_sum(
+                        array_column(
+                            $data,
+                            'tds_amount'
+                        )
+                    ),
+                    2
+                ),
+
+                'total_net' => round(
+                    array_sum(
+                        array_column(
+                            $data,
+                            'net_commission'
+                        )
+                    ),
+                    2
+                ),
+            ],
+
+            'report_summary' => [
+
+                'scope' => $scanComplete ? 'snapshot' : 'partial_snapshot',
+
+                'total_distributors' => $state['total'],
+
+                'scanned_distributors' => count($records),
+
+                'new_distributors_since_snapshot' =>
+                    $newDistributors,
+
+                'total_eligible' => count($earners),
+
+                'no_commission_count' =>
+                    count($other) - count($failed),
+
+                'failed_count' =>
+                    count($failed) + $identityChanges,
+
+                'total_gross' => round($allGross, 2),
+
+                'total_tds' => round($allTds, 2),
+
+                'total_net' => round(
+                    $allGross - $allTds,
+                    2
+                ),
+            ],
+
+            'data' => $data,
+
+            'purchase_not' => $purchaseNot,
+
+            'failed' => array_values($pageFailed),
+        ]
+    );
+
+    /*
+    |--------------------------------------------------------------------------
+    | Return Response
+    |--------------------------------------------------------------------------
+    */
+
+    return response()->json(
+        $response,
+        $request->boolean('require_complete') && !$complete
+            ? ($coverage ? 409 : 503)
+            : 200
+    );
+}
+
+    // private function commissionRenderRow(array $ctx, array $r, $user): array
+    // {
+    //     $profile = $user?->distributorProfile;
+    //     $known = in_array($r['status'], ['available', 'no_commission'], true);
+    //     $gross = $known ? (float) $r['gross'] : null;
+    //     $rate = $r['status'] === 'available' ? (float) $r['tds_rate'] : null;
+    //     $tds = $known ? round($gross * ($rate ?? 0), 2) : null;
+    //     $breakdown = [];
+    //     foreach ($ctx['publicPeriods'] as $i => $p) {
+    //         $g = $known ? (float) ($r['period_gross'][$i] ?? 0) : null;
+    //         $t = $known ? round($g * ($rate ?? 0), 2) : null;
+    //         $breakdown[] = array_merge($p, ['gross_commission' => $g, 'tds_amount' => $t, 'net_commission' => $known ? round($g - $t, 2) : null]);
+    //     }
+    //     return [
+    //         'ba_id' => $this->stripBaIdSuffix($r['ba_id']), 'distributor_name' => $user?->full_name, 'email' => $user?->email,
+    //         'week' => $ctx['filters']['week'], 'year' => $ctx['filters']['year'], 'commission_status' => $r['status'],
+    //         'period_type' => count($ctx['periods']) > 1 ? 'combined' : $ctx['periods'][0]['type'], 'breakdown' => $breakdown,
+    //         'gross_commission' => $gross, 'tds_section' => $rate !== null ? $r['tds_section'] : null,
+    //         'tds_rate_percent' => $rate !== null ? round($rate * 100, 2) : null, 'tds_amount' => $tds, 'net_commission' => $known ? round($gross - $tds, 2) : null,
+    //         'gst_in' => $profile?->gst_in ?: '-', 'pan_verified' => (bool) ($profile?->pan_verified ?? false),
+    //         'bank_holder_name' => $profile?->bank_holder_name ?? '-', 'bank_ifsc' => $profile?->bank_ifsc ?? '-',
+    //         'pan_number' => $user?->complete_pan_card ?? '-', 'bank_account_number' => $profile?->complete_bank_account ?? '-',
+    //         'transaction_count' => $known ? $r['tx_count'] : null,
+    //     ];
+    // }
+    
+    private function commissionRenderRow(
+        array $ctx,
+        array $r,
+        $user
+    ): array {
+        $profile = $user?->distributorProfile;
+    
+        // ==================================================
+        // BANK ACCOUNT: PRIMARY + LEGACY FALLBACK
+        // ==================================================
+    
+        $bankAccount = trim(
+            (string) ($profile?->complete_bank_account ?? '')
+        );
+    
+        // If bank account is missing in distributor_profiles
+        if (
+            $user &&
+            !empty($user->distributor_id) &&
+            in_array(
+                strtoupper($bankAccount),
+                ['', '-', 'NULL', 'NA', 'N/A'],
+                true
+            )
+        ) {
+            $legacyAccounts = \Illuminate\Support\Facades\DB::table(
+                'legacy_import_customers_bas'
+            )
+                ->where('user_id', $user->id)
+                ->whereRaw(
+                    "JSON_UNQUOTE(
+                        JSON_EXTRACT(source_data, '$.ba_id')
+                    ) = ?",
+                    [trim($user->distributor_id)]
+                )
+                ->selectRaw("
+                    JSON_UNQUOTE(
+                        JSON_EXTRACT(
+                            source_data,
+                            '$.bank_account_number_decrypted'
+                        )
+                    ) AS bank_account
+                ")
+                ->pluck('bank_account')
+                ->map(fn ($value) => trim((string) $value))
+                ->filter(fn ($value) => preg_match('/^[0-9]+$/D', $value))
+                ->uniqueStrict()
+                ->values();
+    
+            $bankAccount = $legacyAccounts->count() === 1
+                ? $legacyAccounts->first()
+                : '-';
+        }
+    
+        // Default value if bank account is unavailable
+        if (
+            in_array(
+                strtoupper($bankAccount),
+                ['', '-', 'NULL', 'NA', 'N/A'],
+                true
+            )
+        ) {
+            $bankAccount = '-';
+        }
+    
+        // ==================================================
+        // EXISTING COMMISSION CALCULATION
+        // ==================================================
+    
+        $known = in_array(
+            $r['status'],
+            ['available', 'no_commission'],
+            true
+        );
+    
+        $gross = $known
+            ? (float) $r['gross']
+            : null;
+    
+        $rate = $r['status'] === 'available'
+            ? (float) $r['tds_rate']
+            : null;
+    
+        $tds = $known
+            ? round($gross * ($rate ?? 0), 2)
+            : null;
+    
+        $breakdown = [];
+    
+        foreach ($ctx['publicPeriods'] as $i => $p) {
+    
+            $g = $known
+                ? (float) ($r['period_gross'][$i] ?? 0)
+                : null;
+    
+            $t = $known
+                ? round($g * ($rate ?? 0), 2)
+                : null;
+    
+            $breakdown[] = array_merge($p, [
+                'gross_commission' => $g,
+    
+                'tds_amount' => $t,
+    
+                'net_commission' => $known
+                    ? round($g - $t, 2)
+                    : null,
+            ]);
+        }
+    
+        // ==================================================
+        // RESPONSE - EXISTING KEYS UNCHANGED
+        // ==================================================
+    
         return [
-            'ba_id' => $this->stripBaIdSuffix($r['ba_id']), 'distributor_name' => $user?->full_name, 'email' => $user?->email,
-            'week' => $ctx['filters']['week'], 'year' => $ctx['filters']['year'], 'commission_status' => $r['status'],
-            'period_type' => count($ctx['periods']) > 1 ? 'combined' : $ctx['periods'][0]['type'], 'breakdown' => $breakdown,
-            'gross_commission' => $gross, 'tds_section' => $rate !== null ? $r['tds_section'] : null,
-            'tds_rate_percent' => $rate !== null ? round($rate * 100, 2) : null, 'tds_amount' => $tds, 'net_commission' => $known ? round($gross - $tds, 2) : null,
-            'gst_in' => $profile?->gst_in ?: '-', 'pan_verified' => (bool) ($profile?->pan_verified ?? false),
-            'bank_holder_name' => $profile?->bank_holder_name ?? '-', 'bank_ifsc' => $profile?->bank_ifsc ?? '-',
-            'pan_number' => $user?->complete_pan_card ?? '-', 'bank_account_number' => $profile?->complete_bank_account ?? '-',
-            'transaction_count' => $known ? $r['tx_count'] : null,
+            'ba_id' => $this->stripBaIdSuffix($r['ba_id']),
+    
+            'distributor_name' => $user?->full_name,
+    
+            'email' => $user?->email,
+    
+            'week' => $ctx['filters']['week'],
+    
+            'year' => $ctx['filters']['year'],
+    
+            'commission_status' => $r['status'],
+    
+            'period_type' => count($ctx['periods']) > 1
+                ? 'combined'
+                : $ctx['periods'][0]['type'],
+    
+            'breakdown' => $breakdown,
+    
+            'gross_commission' => $gross,
+    
+            'tds_section' => $rate !== null
+                ? $r['tds_section']
+                : null,
+    
+            'tds_rate_percent' => $rate !== null
+                ? round($rate * 100, 2)
+                : null,
+    
+            'tds_amount' => $tds,
+    
+            'net_commission' => $known
+                ? round($gross - $tds, 2)
+                : null,
+    
+            'gst_in' => $profile?->gst_in ?: '-',
+    
+            'pan_verified' => (bool) (
+                $profile?->pan_verified ?? false
+            ),
+    
+            'bank_holder_name' => 
+                $profile?->bank_holder_name ?? '-',
+    
+            'bank_ifsc' => 
+                $profile?->bank_ifsc ?? '-',
+    
+            'pan_number' => 
+                $user?->complete_pan_card ?? '-',
+    
+            // UPDATED: Bank account with legacy fallback
+            'bank_account_number' => $bankAccount,
+    
+            'transaction_count' => $known
+                ? $r['tx_count']
+                : null,
         ];
     }
 

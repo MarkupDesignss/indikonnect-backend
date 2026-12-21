@@ -112,12 +112,20 @@ class AdminController extends Controller
      */
     private function getAdminDashboard()
     {
-        $totalRevenue = Order::where('status', '!=', 'pending')
-            ->where('status', '!=', 'cancelled')
+        $allowedStatuses = [
+            'confirmed',
+            'delivered',
+            'dispatched',
+            'partial_delivered',
+            'partial_dispatched',
+            'partial_shipped',
+            'shipped',
+        ];
+        
+        $totalRevenue = Order::whereIn('status', $allowedStatuses)
             ->sum('total_payable');
-
-        $totalOrders = Order::where('status', '!=', 'pending')
-            ->where('status', '!=', 'cancelled')
+        
+        $totalOrders = Order::whereIn('status', $allowedStatuses)
             ->count();
 
         $totalCustomers = User::where('account_type', 'customer')
