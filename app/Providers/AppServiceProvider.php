@@ -11,9 +11,6 @@ use Illuminate\Support\ServiceProvider;
 
 use App\Sdks\Partner\IgniteClient;
 use App\Services\PaymentGateway\AxisPgService;
-// use App\Services\PaymentGateway\RazorpayService;   // ðŸ‘ˆ only if it also takes array $config
-// use App\Services\PaymentGateway\HdfcSgService;     // ðŸ‘ˆ when created
-// use App\Services\PaymentGateway\HdfcIeService;     // ðŸ‘ˆ when created
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -38,13 +35,7 @@ class AppServiceProvider extends ServiceProvider
         |------------------------------------------------------------------
         | Payment gateway services
         |------------------------------------------------------------------
-        | AxisPgService takes `array $config` in its constructor, which
-        | Laravel's container cannot auto-resolve. Bind it here so it can
-        | be injected anywhere (ReturnService, CheckoutController, etc.).
-        |
-        | Config key: services.axispg  (see config/services.php)
         */
-
         $this->app->singleton(AxisPgService::class, function ($app) {
             return new AxisPgService(
                 $app['config']->get('services.axispg', [])
@@ -53,28 +44,22 @@ class AppServiceProvider extends ServiceProvider
 
         /*
         |------------------------------------------------------------------
-        | If RazorpayService also accepts `array $config` in its
-        | constructor, bind it here too. Otherwise DO NOT add â€” the
-        | container will auto-resolve it fine.
+        | Placeholders for future gateways
         |------------------------------------------------------------------
         */
+
         // $this->app->singleton(RazorpayService::class, function ($app) {
         //     return new RazorpayService(
         //         $app['config']->get('services.razorpay', [])
         //     );
         // });
 
-        /*
-        |------------------------------------------------------------------
-        | Placeholders for future gateways
-        |------------------------------------------------------------------
-        */
         // $this->app->singleton(HdfcSgService::class, function ($app) {
         //     return new HdfcSgService(
         //         $app['config']->get('services.hdfc_sg', [])
         //     );
         // });
-        //
+
         // $this->app->singleton(HdfcIeService::class, function ($app) {
         //     return new HdfcIeService(
         //         $app['config']->get('services.hdfc_ie', [])
@@ -105,5 +90,15 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('distributor-login', function (Request $request) {
             return Limit::perMinute(10)->by('distributor-login');
         });
+
+        /*
+        |------------------------------------------------------------------
+        | Pending KYC Dashboard Token Guard
+        |------------------------------------------------------------------
+        | Restricts pending dashboard tokens to the authorized
+        | application-status endpoint without changing normal tokens.
+        |------------------------------------------------------------------
+        */
+        \App\Http\Controllers\API\AuthController::installPendingDashboardTokenGuard();
     }
 }

@@ -153,26 +153,168 @@ class UserDashboardController extends Controller
     /**
      * Display the user dashboard.
      */
+    // public function dashboard(Request $request)
+    // {
+    //     $user = $request->user();
+    //     $userId = $user->id;
+
+    //     $stats = $this->getUserStats($userId);
+    //     $latestOrder = $this->getLatestOrder($userId);
+    //     $recentActivity = $this->getRecentActivity($userId);
+    //     $wishlistItems = $this->getWishlistItems($userId);
+    //     $cartItems = $this->getCartItems($userId);
+
+    //     $igniteData = null;
+    //     $salesCalendar = null;
+
+    //     if ($user->isDistributor() && $user->distributor_id) {
+    //         // Weekly CV is selected by Ignite sales year and week, not by the live balance.
+    //         $validator = Validator::make($request->query(), [
+    //             'year' => 'sometimes|required|integer|min:2000|max:2100',
+    //             'week_no' => 'sometimes|required|integer|min:1|max:53',
+    //         ]);
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => $validator->errors()->first(),
+    //                 'errors' => $validator->errors(),
+    //             ], 422);
+    //         }
+
+    //         $selectedYear = (int) $request->query('year', now()->year);
+    //         $selectedWeekNo = $request->query('week_no') !== null
+    //             ? (int) $request->query('week_no') : null;
+    //         $salesCalendar = $this->getSalesCalendar($selectedYear);
+    //         $currentWeek = $this->findWeeklyCvPeriod($salesCalendar);
+
+    //         // Ignite sales years can extend into the next calendar year.
+    //         if ($request->query('year') === null && !$currentWeek) {
+    //             $previousCalendar = $this->getSalesCalendar($selectedYear - 1);
+    //             $previousCurrent = $this->findWeeklyCvPeriod($previousCalendar);
+    //             if ($previousCurrent) {
+    //                 $salesCalendar = $previousCalendar;
+    //                 $selectedYear = (int) ($previousCalendar['year'] ?? ($selectedYear - 1));
+    //                 $currentWeek = $previousCurrent;
+    //             }
+    //         }
+
+    //         $selectedWeek = $selectedWeekNo !== null
+    //             ? $this->findWeeklyCvPeriod($salesCalendar, $selectedWeekNo)
+    //             : $currentWeek;
+
+    //         if ($salesCalendar && $selectedWeekNo !== null && !$selectedWeek) {
+    //             return response()->json([
+    //                 'success' => false,
+    //                 'message' => 'Invalid Ignite sales week for the selected year.',
+    //             ], 422);
+    //         }
+
+    //         $selectedWeekNo = $selectedWeekNo ?? ($selectedWeek['week_no'] ?? null);
+    //         $igniteData = $this->getIgniteMemberDetails(
+    //             $user->distributor_id, $selectedYear, $selectedWeekNo, $selectedWeek
+    //         );
+    //         if ($igniteData === null) {
+    //             $unavailable = $this->emptyWeeklyDashboardEarnings(
+    //                 $selectedYear, $selectedWeekNo, 'member_unavailable'
+    //             );
+    //             $igniteData = [
+    //                 'retail_profit_usd' => null,
+    //                 'retail_profit_inr' => null,
+    //                 'weekly_pairing_usd' => null,
+    //                 'weekly_pairing_inr' => null,
+    //                 'weekly_earnings' => $unavailable,
+    //             ];
+    //         }
+    //         $weeklyBuckets = $selectedWeek
+    //             ? $this->getFloatingCvBySalesWeek($user->distributor_id) : null;
+    //         $weeklyCv = $this->buildWeeklyCvResult(
+    //             $selectedYear, $selectedWeekNo, $selectedWeek, $weeklyBuckets
+    //         );
+
+    //         // Additive fields: never replace the existing lifetime/floating balances.
+    //         $igniteData['weekly_cv'] = $weeklyCv;
+    //         $igniteData['weekly_left_cv'] = $weeklyCv['left_cv'];
+    //         $igniteData['weekly_right_cv'] = $weeklyCv['right_cv'];
+
+    //         // ----------  TDS summary ----------
+    //         $profile     = \App\Models\DistributorProfile::where('user_id', $user->id)->first();
+    //         $gstIn       = $profile?->gst_in;
+    //         $panVerified = (bool) ($profile?->pan_verified ?? false);
+
+    //         $normalizedGst = strtoupper(trim((string) $gstIn));
+
+    //         $isValidGst = !empty($normalizedGst)
+    //             && $normalizedGst !== 'URP'
+    //             && preg_match('/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/', $normalizedGst);
+
+    //         $tdsRate    = ($isValidGst && $panVerified) ? 0.02 : 0.20;
+    //         $tdsSection = $isValidGst ? '194-O' : '194J';
+
+    //         $igniteData['tds_summary'] = [
+    //             'gst_in'       => $gstIn,
+    //             'pan_verified' => $panVerified,
+    //             'section'      => $tdsSection,
+    //             'applied_rate' => round($tdsRate * 100, 2),
+    //             'reason'       => $isValidGst
+    //                 ? ($panVerified ? 'Valid GSTIN + verified PAN' : 'Valid GSTIN but PAN not verified')
+    //                 : 'GSTIN missing, invalid or URP',
+    //             'action_hint'  => $isValidGst
+    //                 ? null
+    //                 : 'Update your GSTIN to reduce TDS from 20% to 2%',
+    //         ];
+    //     }
+
+    //     return response()->json([
+    //         'success' => true,
+    //         'data' => [
+    //             'user' => [
+    //             'name' => $user->full_name,
+    //             'email' => $user->email,
+    //             'account_type' => $user->account_type,
+    //             'ba_id' => $user->distributor_id
+    //                 ? preg_replace('/-\d+$/', '', $user->distributor_id)
+    //                 : null,
+    //             'distributor_id' => $user->distributor_id
+    //                 ? preg_replace('/-\d+$/', '', $user->distributor_id)
+    //                 : null,
+    //             'member_since' => $user->created_at->format('Y'),
+    //         ],
+    //             'currency' => [
+    //                 'base'    => 'USD',
+    //                 'display' => 'INR',
+    //             ],
+    //             'stats' => $stats,
+    //             'latest_order' => $latestOrder,
+    //             'recent_activity' => $recentActivity,
+    //             'wishlist' => $wishlistItems,
+    //             'cart' => $cartItems,
+    //             'ignite' => $igniteData,
+    //             'sales_calendar' => $salesCalendar,
+    //         ]
+    //     ]);
+    // }
+    
     public function dashboard(Request $request)
     {
         $user = $request->user();
         $userId = $user->id;
-
+    
         $stats = $this->getUserStats($userId);
         $latestOrder = $this->getLatestOrder($userId);
         $recentActivity = $this->getRecentActivity($userId);
         $wishlistItems = $this->getWishlistItems($userId);
         $cartItems = $this->getCartItems($userId);
-
+    
         $igniteData = null;
         $salesCalendar = null;
-
+    
         if ($user->isDistributor() && $user->distributor_id) {
-            // Weekly CV is selected by Ignite sales year and week, not by the live balance.
+    
             $validator = Validator::make($request->query(), [
                 'year' => 'sometimes|required|integer|min:2000|max:2100',
                 'week_no' => 'sometimes|required|integer|min:1|max:53',
             ]);
+    
             if ($validator->fails()) {
                 return response()->json([
                     'success' => false,
@@ -180,109 +322,324 @@ class UserDashboardController extends Controller
                     'errors' => $validator->errors(),
                 ], 422);
             }
-
+    
             $selectedYear = (int) $request->query('year', now()->year);
+    
             $selectedWeekNo = $request->query('week_no') !== null
-                ? (int) $request->query('week_no') : null;
+                ? (int) $request->query('week_no')
+                : null;
+    
             $salesCalendar = $this->getSalesCalendar($selectedYear);
+    
             $currentWeek = $this->findWeeklyCvPeriod($salesCalendar);
-
+    
             // Ignite sales years can extend into the next calendar year.
             if ($request->query('year') === null && !$currentWeek) {
-                $previousCalendar = $this->getSalesCalendar($selectedYear - 1);
-                $previousCurrent = $this->findWeeklyCvPeriod($previousCalendar);
+    
+                $previousCalendar = $this->getSalesCalendar(
+                    $selectedYear - 1
+                );
+    
+                $previousCurrent = $this->findWeeklyCvPeriod(
+                    $previousCalendar
+                );
+    
                 if ($previousCurrent) {
                     $salesCalendar = $previousCalendar;
-                    $selectedYear = (int) ($previousCalendar['year'] ?? ($selectedYear - 1));
+    
+                    $selectedYear = (int) (
+                        $previousCalendar['year']
+                        ?? ($selectedYear - 1)
+                    );
+    
                     $currentWeek = $previousCurrent;
                 }
             }
-
+    
             $selectedWeek = $selectedWeekNo !== null
-                ? $this->findWeeklyCvPeriod($salesCalendar, $selectedWeekNo)
+                ? $this->findWeeklyCvPeriod(
+                    $salesCalendar,
+                    $selectedWeekNo
+                )
                 : $currentWeek;
-
-            if ($salesCalendar && $selectedWeekNo !== null && !$selectedWeek) {
+    
+            if (
+                $salesCalendar &&
+                $selectedWeekNo !== null &&
+                !$selectedWeek
+            ) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Invalid Ignite sales week for the selected year.',
                 ], 422);
             }
-
-            $selectedWeekNo = $selectedWeekNo ?? ($selectedWeek['week_no'] ?? null);
+    
+            $selectedWeekNo = $selectedWeekNo
+                ?? ($selectedWeek['week_no'] ?? null);
+    
+            // ==================================================
+            // IGNITE MEMBER DETAILS
+            // ==================================================
+    
             $igniteData = $this->getIgniteMemberDetails(
-                $user->distributor_id, $selectedYear, $selectedWeekNo, $selectedWeek
+                $user->distributor_id,
+                $selectedYear,
+                $selectedWeekNo,
+                $selectedWeek
             );
+    
             if ($igniteData === null) {
+    
                 $unavailable = $this->emptyWeeklyDashboardEarnings(
-                    $selectedYear, $selectedWeekNo, 'member_unavailable'
+                    $selectedYear,
+                    $selectedWeekNo,
+                    'member_unavailable'
                 );
+    
                 $igniteData = [
                     'retail_profit_usd' => null,
                     'retail_profit_inr' => null,
                     'weekly_pairing_usd' => null,
                     'weekly_pairing_inr' => null,
                     'weekly_earnings' => $unavailable,
+    
+                    'cash_bal' => null,
+                    'cash_bal_usd' => null,
+                    'cash_bal_inr' => null,
                 ];
             }
+    
+            // ==================================================
+            // WEEKLY CV
+            // ==================================================
+    
             $weeklyBuckets = $selectedWeek
-                ? $this->getFloatingCvBySalesWeek($user->distributor_id) : null;
+                ? $this->getFloatingCvBySalesWeek(
+                    $user->distributor_id
+                )
+                : null;
+    
             $weeklyCv = $this->buildWeeklyCvResult(
-                $selectedYear, $selectedWeekNo, $selectedWeek, $weeklyBuckets
+                $selectedYear,
+                $selectedWeekNo,
+                $selectedWeek,
+                $weeklyBuckets
             );
-
-            // Additive fields: never replace the existing lifetime/floating balances.
+    
             $igniteData['weekly_cv'] = $weeklyCv;
             $igniteData['weekly_left_cv'] = $weeklyCv['left_cv'];
             $igniteData['weekly_right_cv'] = $weeklyCv['right_cv'];
-
-            // ----------  TDS summary ----------
-            $profile     = \App\Models\DistributorProfile::where('user_id', $user->id)->first();
-            $gstIn       = $profile?->gst_in;
+    
+            // ==================================================
+            // TDS - SAME AS COMMISSION EXPORT
+            // ==================================================
+    
+            $profile = \App\Models\DistributorProfile::where(
+                'user_id',
+                $userId
+            )->first();
+    
+            $gstIn = $profile?->gst_in;
             $panVerified = (bool) ($profile?->pan_verified ?? false);
+    
+            $panNumber = trim(
+                (string) $user->complete_pan_card
+            );
+    
+            $panHash = trim(
+                (string) ($profile?->pan_hash ?? '')
+            );
+    
+            $hasPan = (
+                $panNumber !== '' &&
+                $panNumber !== '-'
+            ) || (
+                $panHash !== '' &&
+                $panHash !== '-'
+            );
+    
+            // Same deduction rates as commission export.
+            $tdsRate = $hasPan ? 0.02 : 0.20;
+            $tdsSection = $hasPan ? '194-O' : '194J';
+    
+            // ==================================================
+            // PRESERVE ACTUAL IGNITE WALLET BALANCE
+            // ==================================================
+    
+            $igniteData['wallet_cash_bal'] =
+                $igniteData['cash_bal'] ?? null;
+    
+            $igniteData['wallet_cash_bal_usd'] =
+                $igniteData['cash_bal_usd'] ?? null;
+    
+            $igniteData['wallet_cash_bal_inr'] =
+                $igniteData['cash_bal_inr'] ?? null;
+    
+            // ==================================================
+            // SELECTED WEEK CASH COMMISSION
+            // ==================================================
+    
+            $weeklyEarnings = $igniteData['weekly_earnings'] ?? [];
+    
+            // Existing frontend keys continue to work; cash earning widgets now
+            // show net selected-week commission. The gross ledger remains available.
+            $this->applyWeeklyEarningDeductions($igniteData, $tdsRate);
 
-            $normalizedGst = strtoupper(trim((string) $gstIn));
-
-            $isValidGst = !empty($normalizedGst)
-                && $normalizedGst !== 'URP'
-                && preg_match('/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/', $normalizedGst);
-
-            $tdsRate    = ($isValidGst && $panVerified) ? 0.02 : 0.20;
-            $tdsSection = $isValidGst ? '194-O' : '194J';
-
+            $rawCashUsd = $weeklyEarnings['weekly_cash_usd'] ?? null;
+            $rawCashInr = $weeklyEarnings['weekly_cash_inr'] ?? null;
+    
+            $grossCashUsd = null;
+            $grossCashInr = null;
+    
+            $tdsCashUsd = null;
+            $tdsCashInr = null;
+    
+            $netCashUsd = null;
+            $netCashInr = null;
+    
+            // ---------- Weekly USD cash ----------
+    
+            if (
+                is_numeric($rawCashUsd) &&
+                is_finite((float) $rawCashUsd)
+            ) {
+                $grossCashUsd = round((float) $rawCashUsd, 4);
+    
+                $tdsCashUsd = round(
+                    max(0, $grossCashUsd) * $tdsRate,
+                    4
+                );
+    
+                $netCashUsd = round(
+                    $grossCashUsd - $tdsCashUsd,
+                    4
+                );
+            }
+    
+            // ---------- Weekly INR cash ----------
+    
+            if (
+                is_numeric($rawCashInr) &&
+                is_finite((float) $rawCashInr)
+            ) {
+                $grossCashInr = round((float) $rawCashInr, 2);
+    
+                $tdsCashInr = round(
+                    max(0, $grossCashInr) * $tdsRate,
+                    2
+                );
+    
+                $netCashInr = round(
+                    $grossCashInr - $tdsCashInr,
+                    2
+                );
+            }
+    
+            // ==================================================
+            // EXISTING CASH KEYS - SELECTED WEEK NET COMMISSION
+            // ==================================================
+    
+            $igniteData['cash_bal'] = $netCashUsd;
+            $igniteData['cash_bal_usd'] = $netCashUsd;
+            $igniteData['cash_bal_inr'] = $netCashInr;
+    
+            // Gross weekly commission
+            $igniteData['cash_bal_gross_usd'] = $grossCashUsd;
+            $igniteData['cash_bal_gross_inr'] = $grossCashInr;
+    
+            // Weekly deduction
+            $igniteData['cash_bal_tds_usd'] = $tdsCashUsd;
+            $igniteData['cash_bal_tds_inr'] = $tdsCashInr;
+    
+            // Final net weekly commission
+            $igniteData['cash_bal_net_usd'] = $netCashUsd;
+            $igniteData['cash_bal_net_inr'] = $netCashInr;
+    
+            // ==================================================
+            // SELECTED WEEK INFORMATION
+            // ==================================================
+    
+            $igniteData['cash_balance_period'] = [
+                'year' => $selectedYear,
+                'week_no' => $selectedWeekNo,
+    
+                'week_label' => $selectedWeekNo !== null
+                    ? sprintf('%d-W%02d', $selectedYear, $selectedWeekNo)
+                    : null,
+    
+                'start' => $selectedWeek['start'] ?? null,
+                'end' => $selectedWeek['end'] ?? null,
+    
+                'transaction_count' =>
+                    $weeklyEarnings['weekly_cash_transaction_count'] ?? null,
+    
+                'status' =>
+                    $weeklyEarnings['status'] ?? 'unavailable',
+    
+                'calculation_basis' =>
+                    'gross_positive_cash_commission_by_transaction_date',
+            ];
+    
+            // ==================================================
+            // TDS SUMMARY
+            // ==================================================
+    
             $igniteData['tds_summary'] = [
-                'gst_in'       => $gstIn,
+                'gst_in' => $gstIn,
                 'pan_verified' => $panVerified,
-                'section'      => $tdsSection,
+                'has_pan' => $hasPan,
+    
+                'section' => $tdsSection,
                 'applied_rate' => round($tdsRate * 100, 2),
-                'reason'       => $isValidGst
-                    ? ($panVerified ? 'Valid GSTIN + verified PAN' : 'Valid GSTIN but PAN not verified')
-                    : 'GSTIN missing, invalid or URP',
-                'action_hint'  => $isValidGst
+    
+                'reason' => $hasPan
+                    ? 'PAN available'
+                    : 'PAN not available',
+    
+                'action_hint' => $hasPan
                     ? null
-                    : 'Update your GSTIN to reduce TDS from 20% to 2%',
+                    : 'Update your PAN to reduce TDS from 20% to 2%',
+    
+                'year' => $selectedYear,
+                'week_no' => $selectedWeekNo,
+    
+                'gross_cash_usd' => $grossCashUsd,
+                'gross_cash_inr' => $grossCashInr,
+    
+                'deduction_usd' => $tdsCashUsd,
+                'deduction_inr' => $tdsCashInr,
+    
+                'net_cash_usd' => $netCashUsd,
+                'net_cash_inr' => $netCashInr,
+    
+                'is_estimated' => true,
             ];
         }
-
+    
         return response()->json([
             'success' => true,
             'data' => [
                 'user' => [
-                'name' => $user->full_name,
-                'email' => $user->email,
-                'account_type' => $user->account_type,
-                'ba_id' => $user->distributor_id
-                    ? preg_replace('/-\d+$/', '', $user->distributor_id)
-                    : null,
-                'distributor_id' => $user->distributor_id
-                    ? preg_replace('/-\d+$/', '', $user->distributor_id)
-                    : null,
-                'member_since' => $user->created_at->format('Y'),
-            ],
+                    'name' => $user->full_name,
+                    'email' => $user->email,
+                    'account_type' => $user->account_type,
+    
+                    'ba_id' => $user->distributor_id
+                        ? preg_replace('/-\d+$/', '', $user->distributor_id)
+                        : null,
+    
+                    'distributor_id' => $user->distributor_id
+                        ? preg_replace('/-\d+$/', '', $user->distributor_id)
+                        : null,
+    
+                    'member_since' => $user->created_at->format('Y'),
+                ],
+    
                 'currency' => [
-                    'base'    => 'USD',
+                    'base' => 'USD',
                     'display' => 'INR',
                 ],
+    
                 'stats' => $stats,
                 'latest_order' => $latestOrder,
                 'recent_activity' => $recentActivity,
@@ -520,11 +877,11 @@ class UserDashboardController extends Controller
      *
      * Pairing cash for every TC lands on the main account. pointTxs and pairings
      * report the same payout: never add the two. Legacy payouts may exist only
-     * in the ledger. Match the scheduled payout day in Ignite's UTC+8 timezone.
-     * Retail profit is cash posted inside the sales-week interval, not order CV
-     * or the original order's sales week. Signed entries are retained.
-     * Null means unavailable, not a confirmed zero. All amounts are gross ledger
-     * credits, not the cash wallet balance or a net bank payout.
+     * in the ledger. The dashboard uses positive cash commission posted inside
+     * the selected sales-week interval, matching commission export. Scheduled
+     * payout-day pairing and signed retail totals are preserved separately.
+     * Null means unavailable, not a confirmed zero. All amounts here are gross
+     * ledger credits, not the cash wallet balance or a net bank payout.
      */
     private function getWeeklyDashboardEarnings(
         string $mainBaId,
@@ -555,16 +912,25 @@ class UserDashboardController extends Controller
             $result['payout_date'] = $week['payout_date'];
             $result['calendar_is_settled'] = (bool) ($week['is_settled'] ?? false);
             if ($now < $start) {
-                $result['status'] = $result['pairing_status'] = $result['retail_status'] = 'future_week';
+                $result['status'] = $result['pairing_status'] = $result['retail_status'] = $result['scheduled_pairing_status'] = 'future_week';
                 return $result;
             }
 
-            $result['status'] = $result['pairing_status'] = $result['retail_status'] = 'api_unavailable';
+            $result['status'] = $result['pairing_status'] = $result['retail_status'] = $result['scheduled_pairing_status'] = 'api_unavailable';
             $afterId = 0;
             $retailUsd = 0.0;
             $pairingUsd = 0.0;
             $retailCount = 0;
             $pairingCount = 0;
+            // Positive cash commission posted during the selected sales week.
+            $weeklyCashUsd = 0.0;
+            $weeklyCashInr = 0.0;
+            $weeklyCashCount = 0;
+            $cashBuckets = array_fill_keys(
+                ['retail_profit', 'weekly_pairing', 'matching_bonus', 'other_cash_commission'],
+                ['usd' => 0.0, 'inr' => 0.0, 'count' => 0]
+            );
+            $validRate = is_finite($usdRate) && $usdRate > 0;
             $complete = false;
 
             // The SDK sorts by ID, not transaction date. Scan all pages: imported
@@ -586,8 +952,11 @@ class UserDashboardController extends Controller
                     }
                     $lastId = $id;
                     if (($tx['point_type'] ?? null) !== 'cash_bal') continue;
-                    $desc = $tx['description'] ?? null;
-                    if (!in_array($desc, ['comm_retail', 'comm_pairing'], true)) continue;
+                    $desc = (string) ($tx['description'] ?? '');
+                    $isRetailOrPairing = in_array($desc, ['comm_retail', 'comm_pairing'], true);
+                    $isCashCommission = ($tx['tx_type'] ?? null) === 'comm'
+                        && !str_starts_with($desc, 'wd_');
+                    if (!$isRetailOrPairing && !$isCashCommission) continue;
 
                     $amount = $tx['amount'] ?? null;
                     $created = $tx['created_at'] ?? null;
@@ -599,6 +968,33 @@ class UserDashboardController extends Controller
                     $parseErrors = \DateTimeImmutable::getLastErrors();
                     if ($parseErrors !== false && ($parseErrors['warning_count'] || $parseErrors['error_count'])) {
                         throw new \RuntimeException('Invalid Ignite cash transaction date.');
+                    }
+
+                    // Match commission-export: positive cash commission by transaction date.
+                    // Exclude withdrawals, adjustments, coin redemptions and other weeks.
+                    if ($isCashCommission && (float) $amount > 0
+                        && $postedAt >= $start && $postedAt < $end) {
+                        $weeklyCashUsd += (float) $amount;
+                        if ($validRate) {
+                            $weeklyCashInr += round((float) $amount * $usdRate, 2);
+                        }
+                        $weeklyCashCount++;
+
+                        // Mutually exclusive breakdown of the same cash total.
+                        $descLower = strtolower($desc);
+                        $bucket = match (true) {
+                            $desc === 'comm_retail' => 'retail_profit',
+                            $desc === 'comm_pairing' => 'weekly_pairing',
+                            str_contains($descLower, 'matching'),
+                            str_contains($descLower, 'comm_match'),
+                            str_contains($descLower, 'team_bonus') => 'matching_bonus',
+                            default => 'other_cash_commission',
+                        };
+                        $cashBuckets[$bucket]['usd'] += (float) $amount;
+                        if ($validRate) {
+                            $cashBuckets[$bucket]['inr'] += round((float) $amount * $usdRate, 2);
+                        }
+                        $cashBuckets[$bucket]['count']++;
                     }
 
                     if ($desc === 'comm_retail' && $postedAt >= $start && $postedAt < $end) {
@@ -622,19 +1018,34 @@ class UserDashboardController extends Controller
 
             $retailUsd = round($retailUsd, 4);
             $pairingUsd = round($pairingUsd, 4);
-            $validRate = is_finite($usdRate) && $usdRate > 0;
-            $result['retail_profit_usd'] = round($retailUsd, 2);
-            $result['retail_profit_inr'] = $validRate ? round($retailUsd * $usdRate, 2) : null;
-            $result['weekly_pairing_usd'] = round($pairingUsd, 2);
-            $result['weekly_pairing_inr'] = $validRate ? round($pairingUsd * $usdRate, 2) : null;
-            $result['retail_transaction_count'] = $retailCount;
-            $result['pairing_transaction_count'] = $pairingCount;
+            $result['weekly_cash_usd'] = round($weeklyCashUsd, 4);
+            $result['weekly_cash_inr'] = $validRate ? round($weeklyCashInr, 2) : null;
+            $result['weekly_cash_transaction_count'] = $weeklyCashCount;
+            // Preserve the previous signed/payout-day diagnostics, but display
+            // posted commission for the selected week in the existing widgets.
+            $result['retail_signed_usd'] = round($retailUsd, 2);
+            $result['retail_signed_inr'] = $validRate ? round($retailUsd * $usdRate, 2) : null;
+            $result['retail_signed_transaction_count'] = $retailCount;
+            $result['scheduled_pairing_usd'] = round($pairingUsd, 2);
+            $result['scheduled_pairing_inr'] = $validRate ? round($pairingUsd * $usdRate, 2) : null;
+            $result['scheduled_pairing_transaction_count'] = $pairingCount;
+            foreach ($cashBuckets as $bucket => $totals) {
+                $result[$bucket . '_usd'] = round($totals['usd'], 4);
+                $result[$bucket . '_inr'] = $validRate ? round($totals['inr'], 2) : null;
+            }
+            $result['retail_transaction_count'] = $cashBuckets['retail_profit']['count'];
+            $result['pairing_transaction_count'] = $cashBuckets['weekly_pairing']['count'];
+            $result['matching_bonus_transaction_count'] = $cashBuckets['matching_bonus']['count'];
+            $result['other_cash_commission_transaction_count'] = $cashBuckets['other_cash_commission']['count'];
             $result['exchange_rate'] = $validRate ? $usdRate : null;
             $result['status'] = $validRate ? 'ok' : 'exchange_rate_unavailable';
             $result['retail_status'] = $now < $end ? 'current_to_date' : 'posted_in_sales_week';
-            $result['pairing_status'] = $pairingCount > 0 ? 'recorded_payout'
+            $result['scheduled_pairing_status'] = $pairingCount > 0 ? 'recorded_payout'
                 : ($now < $payout ? 'pending_settlement'
                     : ($result['calendar_is_settled'] ? 'no_recorded_payout' : 'settlement_unconfirmed'));
+            $result['pairing_status'] = $cashBuckets['weekly_pairing']['count'] > 0
+                ? 'posted_in_sales_week'
+                : ($now < $end ? 'current_to_date' : 'no_recorded_payout');
             // Keep the original Ignite flag visible rather than silently treating
             // the current week as settled when its scheduled payout is still ahead.
             $result['settlement_status'] = $now < $payout
@@ -649,9 +1060,43 @@ class UserDashboardController extends Controller
                 'error' => $e->getMessage(),
             ]);
             // Never return partial totals from a failed paginated fetch.
-            $result['status'] = $result['pairing_status'] = $result['retail_status'] = 'api_unavailable';
+            $result['status'] = $result['pairing_status'] = $result['retail_status'] = $result['scheduled_pairing_status'] = 'api_unavailable';
             return $result;
         }
+    }
+
+    /**
+     * Display-only TDS breakdown. Existing widget keys become net amounts.
+     * The total cash balance is calculated separately from gross cash, never
+     * from these net values. No transaction, wallet or payout is modified.
+     */
+    private function applyWeeklyEarningDeductions(array &$igniteData, float $tdsRate): void
+    {
+        $weekly = $igniteData['weekly_earnings'] ?? [];
+        foreach (['retail_profit', 'weekly_pairing', 'matching_bonus', 'other_cash_commission'] as $prefix) {
+            foreach (['usd' => 4, 'inr' => 2] as $currency => $precision) {
+                $key = $prefix . '_' . $currency;
+                $raw = $weekly[$key] ?? null;
+                $gross = $tds = $net = null;
+                if (is_numeric($raw) && is_finite((float) $raw)) {
+                    $gross = round((float) $raw, $precision);
+                    $tds = round(max(0, $gross) * $tdsRate, $precision);
+                    $net = round($gross - $tds, $precision);
+                }
+                foreach (['gross' => $gross, 'tds' => $tds, 'net' => $net] as $type => $value) {
+                    $breakdownKey = $prefix . '_' . $type . '_' . $currency;
+                    $igniteData[$breakdownKey] = $value;
+                    $weekly[$breakdownKey] = $value;
+                }
+                // No frontend key rename, including nested weekly earnings.
+                $igniteData[$key] = $net;
+                $weekly[$key] = $net;
+            }
+        }
+        $weekly['tds_rate_percent'] = round($tdsRate * 100, 2);
+        $weekly['commission_values_are_net'] = true;
+        $weekly['tds_is_estimated'] = true;
+        $igniteData['weekly_earnings'] = $weekly;
     }
 
     private function emptyWeeklyDashboardEarnings(int $year, ?int $weekNo, string $status): array
@@ -667,12 +1112,30 @@ class UserDashboardController extends Controller
             'retail_profit_inr' => null,
             'weekly_pairing_usd' => null,
             'weekly_pairing_inr' => null,
+            'weekly_cash_usd' => null,
+            'weekly_cash_inr' => null,
+            'matching_bonus_usd' => null,
+            'matching_bonus_inr' => null,
+            'matching_bonus_transaction_count' => null,
+            'other_cash_commission_usd' => null,
+            'other_cash_commission_inr' => null,
+            'other_cash_commission_transaction_count' => null,
+            'retail_signed_usd' => null,
+            'retail_signed_inr' => null,
+            'retail_signed_transaction_count' => null,
+            'scheduled_pairing_usd' => null,
+            'scheduled_pairing_inr' => null,
+            'scheduled_pairing_transaction_count' => null,
+            'scheduled_pairing_status' => $status,
+            'weekly_cash_transaction_count' => null,
             'retail_transaction_count' => null,
             'pairing_transaction_count' => null,
             'exchange_rate' => null,
             'source' => 'ignite_point_txs',
             'retail_scope' => 'cash_posted_in_sales_week',
-            'pairing_scope' => 'cash_posted_on_scheduled_payout_day_utc8',
+            'pairing_scope' => 'cash_posted_in_sales_week',
+            'scheduled_pairing_scope' => 'cash_posted_on_scheduled_payout_day_utc8',
+            'cash_scope' => 'gross_positive_cash_commission_by_transaction_date',
             'calendar_is_settled' => null,
             'settlement_status' => null,
             'status' => $status,
@@ -2671,275 +3134,1113 @@ class UserDashboardController extends Controller
      * @param  \Illuminate\Http\Request  $request
      * @return \Illuminate\Http\JsonResponse
      */
-    public function getWalletDetails(Request $request)
+    
+      public function getWalletDetails(Request $request)
     {
         $user = $request->user();
-
+    
         if (!$user || empty($user->distributor_id)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Not registered on Ignite'
             ], 422);
         }
-
-        $baId = $user->distributor_id;
-
-        // ---------- 1. Member details ----------
-        $memberResp = $this->ignite->memberDetails($baId);
-        if (($memberResp['code'] ?? null) !== ResultCode::OK->value) {
+    
+        // Optional pagination - existing frontend remains compatible.
+        $validator = Validator::make($request->query(), [
+            'after_id' => 'sometimes|integer|min:0',
+            'limit' => 'sometimes|integer|min:1|max:500',
+        ]);
+    
+        if ($validator->fails()) {
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to fetch wallet balances from Ignite'
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
             ], 422);
         }
-        $member = $memberResp['data'];
+    
+        $baId = $user->distributor_id;
+    
+        $requestedAfterId = (int) $request->query('after_id', 0);
+        $requestedLimit = (int) $request->query('limit', 100);
+    
+        try {
+    
+            // ==================================================
+            // 1. IGNITE MEMBER DETAILS
+            // ==================================================
+    
+            $memberResp = $this->ignite->memberDetails($baId);
+    
+            if (
+                ($memberResp['code'] ?? null) !== ResultCode::OK->value
+                || !is_array($memberResp['data'] ?? null)
+            ) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Failed to fetch wallet balances from Ignite'
+                ], 422);
+            }
+    
+            $member = $memberResp['data'];
+    
+            // ==================================================
+            // 2. DYNAMIC EXCHANGE RATE
+            // ==================================================
+    
+            $usdRate = (float) Cache::remember(
+                'usd_to_inr_rate',
+                3600,
+                function () {
+                    return \App\Models\Setting::where(
+                        'group',
+                        'exchange_rate'
+                    )
+                        ->where('key', 'usd_to_inr')
+                        ->value('value') ?: 0;
+                }
+            );
+    
+            if (!is_finite($usdRate) || $usdRate <= 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Exchange rate not configured. Contact admin.'
+                ], 500);
+            }
+    
+            // ==================================================
+            // 3. PAN BASED TDS - SAME AS COMMISSION EXPORT
+            // ==================================================
+    
+            $profile = \App\Models\DistributorProfile::where(
+                'user_id',
+                $user->id
+            )->first();
+    
+            $gstIn = $profile?->gst_in;
+    
+            $panVerified = (bool) (
+                $profile?->pan_verified ?? false
+            );
+    
+            $panNumber = trim(
+                (string) $user->complete_pan_card
+            );
+    
+            $panHash = trim(
+                (string) ($profile?->pan_hash ?? '')
+            );
+    
+            $hasPan = (
+                $panNumber !== '' &&
+                $panNumber !== '-'
+            ) || (
+                $panHash !== '' &&
+                $panHash !== '-'
+            );
+    
+            // Same business deduction rule as finance export.
+            $tdsRate = $hasPan ? 0.02 : 0.20;
+            $tdsSection = $hasPan ? '194-O' : '194J';
+    
+            $tdsRatePercent = round($tdsRate * 100, 2);
+    
+            // ==================================================
+            // COMMON TDS CALCULATOR
+            // ==================================================
+    
+            $calculateTds = static function (
+                float $grossUsd,
+                float $grossInr
+            ) use ($tdsRate): array {
+    
+                $grossUsd = round($grossUsd, 4);
+                $grossInr = round($grossInr, 2);
+    
+                $tdsUsd = round(
+                    max(0, $grossUsd) * $tdsRate,
+                    4
+                );
+    
+                $tdsInr = round(
+                    max(0, $grossInr) * $tdsRate,
+                    2
+                );
+    
+                return [
+                    'gross_usd' => $grossUsd,
+                    'gross_inr' => $grossInr,
+    
+                    'tds_usd' => $tdsUsd,
+                    'tds_inr' => $tdsInr,
+    
+                    'net_usd' => round($grossUsd - $tdsUsd, 4),
+                    'net_inr' => round($grossInr - $tdsInr, 2),
+                ];
+            };
+    
+            // Eligible positive cash commission only.
+            $isEligibleCommission = static function (array $tx): bool {
+    
+                $description = strtolower(
+                    trim((string) ($tx['description'] ?? ''))
+                );
+    
+                return (
+                    ($tx['point_type'] ?? null) === 'cash_bal'
+                    && ($tx['tx_type'] ?? null) === 'comm'
+                    && (float) ($tx['amount'] ?? 0) > 0
+                    && !str_starts_with($description, 'wd_')
+                );
+            };
+    
+            // Matching bonus detection - existing logic.
+            $isMatchingBonus = static function (array $tx): bool {
+    
+                $description = strtolower(
+                    (string) ($tx['description'] ?? '')
+                );
+    
+                return (
+                    ($tx['point_type'] ?? null) === 'cash_bal'
+                    && (
+                        str_contains($description, 'matching')
+                        || str_contains($description, 'comm_match')
+                        || str_contains($description, 'team_bonus')
+                    )
+                );
+            };
+    
+            // ==================================================
+            // 4. IGNITE PLAN RATES
+            // ==================================================
+    
+            $planResp = Cache::remember(
+                'ignite_plan_ranks',
+                3600,
+                function () {
+                    try {
+                        $resp = $this->ignite->planRanks();
+    
+                        return (
+                            ($resp['code'] ?? null) === ResultCode::OK->value
+                        )
+                            ? ($resp['data']['plan'] ?? [])
+                            : [];
+    
+                    } catch (\Throwable $e) {
+                        return [];
+                    }
+                }
+            );
+    
+            $yellowSmallRate = (float) (
+                $planResp['yellow_usd_small'] ?? 30
+            );
+    
+            $yellowLargeRate = (float) (
+                $planResp['yellow_usd_large'] ?? 40
+            );
+    
+            $blueRate = (float) (
+                $planResp['blue_usd'] ?? 12.5
+            );
+    
+            $greenRate = (float) (
+                $planResp['green_redeem_usd'] ?? 125
+            );
+    
+            // ==================================================
+            // 5. FETCH COMPLETE TRANSACTION TOTALS
+            // ==================================================
+    
+            $rawTxs = [];
+    
+            $afterId = 0;
+            $hasMore = false;
+            $scanComplete = false;
+    
+            $retailProfitUsd = 0.0;
+            $matchingBonusUsd = 0.0;
+    
+            // Eligible commission amounts for estimated TDS.
+            $retailEligibleUsd = 0.0;
+            $retailEligibleInr = 0.0;
+    
+            $matchingEligibleUsd = 0.0;
+            $matchingEligibleInr = 0.0;
+    
+            $matchingTotalCount = 0;
+            $totalTransactionCount = 0;
+    
+            // Pagination safety limit: 50,000 records.
+            for ($page = 0; $page < 100; $page++) {
+    
+                $txResp = $this->ignite->pointTxs(
+                    $baId,
+                    $afterId,
+                    500
+                );
+    
+                if (
+                    ($txResp['code'] ?? null) !== ResultCode::OK->value
+                ) {
+                    throw new \RuntimeException(
+                        'Failed to fetch Ignite transactions.'
+                    );
+                }
+    
+                $txData = $txResp['data'] ?? [];
+    
+                if (
+                    !is_array($txData['rows'] ?? null)
+                    || !is_bool($txData['has_more'] ?? null)
+                ) {
+                    throw new \RuntimeException(
+                        'Invalid Ignite transaction response.'
+                    );
+                }
+    
+                $rows = $txData['rows'];
+                $apiHasMore = $txData['has_more'];
+    
+                $lastId = $afterId;
+    
+                foreach ($rows as $tx) {
+    
+                    $txId = (int) ($tx['id'] ?? 0);
+    
+                    if ($txId <= $lastId) {
+                        throw new \RuntimeException(
+                            'Invalid or repeated Ignite transaction cursor.'
+                        );
+                    }
+    
+                    $lastId = $txId;
+    
+                    $rawAmount = $tx['amount'] ?? null;
+    
+                    if (
+                        !is_numeric($rawAmount)
+                        || !is_finite((float) $rawAmount)
+                    ) {
+                        throw new \RuntimeException(
+                            'Invalid Ignite transaction amount.'
+                        );
+                    }
+    
+                    $amount = (float) $rawAmount;
+    
+                    $ptype = $tx['point_type'] ?? '';
+    
+                    $desc = (string) (
+                        $tx['description'] ?? ''
+                    );
+    
+                    $eligible = $isEligibleCommission($tx);
+    
+                    $totalTransactionCount++;
+    
+                    // ------------------------------------------
+                    // Retail profit - complete ledger total
+                    // ------------------------------------------
+    
+                    if (
+                        $ptype === 'cash_bal'
+                        && $desc === 'comm_retail'
+                    ) {
+                        $retailProfitUsd += $amount;
+    
+                        if ($eligible) {
+                            $retailEligibleUsd += $amount;
+    
+                            $retailEligibleInr += round(
+                                $amount * $usdRate,
+                                2
+                            );
+                        }
+                    }
+    
+                    // ------------------------------------------
+                    // Matching bonus - complete ledger total
+                    // ------------------------------------------
+    
+                    if ($isMatchingBonus($tx)) {
+    
+                        $matchingBonusUsd += $amount;
+                        $matchingTotalCount++;
+    
+                        if ($eligible) {
+                            $matchingEligibleUsd += $amount;
+    
+                            $matchingEligibleInr += round(
+                                $amount * $usdRate,
+                                2
+                            );
+                        }
+                    }
+    
+                    // Collect all ledger rows; sort by date before pagination.
+                    $rawTxs[] = $tx;
+                }
+    
+                if (!$apiHasMore) {
+                    $scanComplete = true;
+                    break;
+                }
+    
+                if ($lastId <= $afterId) {
+                    throw new \RuntimeException(
+                        'Ignite transaction pagination did not advance.'
+                    );
+                }
+    
+                $afterId = $lastId;
+            }
+    
+            // Do not return incorrect totals on incomplete scans.
+            if (!$scanComplete) {
+                throw new \RuntimeException(
+                    'Ignite transaction pagination limit reached.'
+                );
+            }
+    
+            // Sort the complete ledger before applying frontend pagination.
+            // Ignite returns rows by ID, which is not necessarily transaction-date order.
+            $sortDates = [];
+            $sortIds = [];
 
-        // ---------- 2. Exchange rate (cached, zero-check) ----------
-        $usdRate = (float) Cache::remember('usd_to_inr_rate', 3600, function () {
-            return \App\Models\Setting::where('group', 'exchange_rate')
-                ->where('key', 'usd_to_inr')->value('value') ?: 0;
-        });
+            foreach ($rawTxs as $tx) {
+                $date = (string) ($tx['created_at'] ?? '');
 
-        if ($usdRate <= 0) {
+                // Ignite timestamps use UTC+8 with optional fractional seconds.
+                // Normalize fractional seconds; missing/invalid dates sort last.
+                if (preg_match(
+                    '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?$/D',
+                    $date,
+                    $parts
+                )) {
+                    $sortDates[] = $parts[1] . '.' .
+                        str_pad($parts[2] ?? '', 6, '0');
+                } else {
+                    $sortDates[] = '';
+                }
+
+                $sortIds[] = (int) $tx['id'];
+            }
+
+            // Latest transaction date first; higher ID breaks timestamp ties.
+            array_multisort(
+                $sortDates, SORT_DESC, SORT_STRING,
+                $sortIds, SORT_DESC, SORT_NUMERIC,
+                $rawTxs
+            );
+
+            // after_id is the ID of the last row on the previous sorted page.
+            $offset = 0;
+
+            if ($requestedAfterId > 0) {
+                $cursorIndex = array_search($requestedAfterId, $sortIds, true);
+
+                if ($cursorIndex === false) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Invalid transaction cursor. Reload the first page.',
+                    ], 422);
+                }
+
+                $offset = $cursorIndex + 1;
+            }
+
+            $hasMore = count($rawTxs) > ($offset + $requestedLimit);
+
+            $rawTxs = array_slice(
+                $rawTxs,
+                $offset,
+                $requestedLimit
+            );
+
+            // ==================================================
+            // 6. PREPARE TRANSACTION RESPONSE
+            // ==================================================
+    
+            $transactions = [];
+            $withdrawals = [];
+            $matchingbonus = [];
+    
+            foreach ($rawTxs as $tx) {
+    
+                $txType = $tx['tx_type'] ?? '';
+    
+                $category = match ($txType) {
+                    'comm' => 'Commission',
+                    'cr'   => 'RedeemCoin',
+                    'wd'   => 'Withdrawal',
+                    'adj'  => 'Adjustment',
+                    'pv'   => 'CV',
+                    default => ucfirst($txType ?: 'Other'),
+                };
+    
+                $pointType = $tx['point_type'] ?? '';
+    
+                $description = (string) (
+                    $tx['description'] ?? '-'
+                );
+    
+                $amt = (float) $tx['amount'];
+    
+                $isDebit = $amt < 0;
+                $absAmt = abs($amt);
+    
+                // Keep existing gross wallet transaction amounts.
+                $walletChangeUsd = $pointType === 'cash_bal'
+                    ? $absAmt
+                    : 0;
+    
+                $walletChangeInr = round(
+                    $walletChangeUsd * $usdRate,
+                    2
+                );
+    
+                // Coin quantities.
+                $greenCoin = $pointType === 'green_bal'
+                    ? $absAmt
+                    : 0;
+    
+                $yellowCoin = $pointType === 'yellow_bal'
+                    ? $absAmt
+                    : 0;
+    
+                $blueCoin = $pointType === 'blue_bal'
+                    ? $absAmt
+                    : 0;
+    
+                $pvCoin = in_array(
+                    $pointType,
+                    ['pv1_bal', 'pv2_bal'],
+                    true
+                )
+                    ? $absAmt
+                    : 0;
+    
+                // Existing coin value calculation.
+                $greenValueInr = round(
+                    floor($greenCoin / 6)
+                        * $greenRate
+                        * $usdRate,
+                    2
+                );
+    
+                $yellowValueInr = round(
+                    $yellowCoin
+                        * (
+                            $yellowCoin >= 3
+                                ? $yellowLargeRate
+                                : $yellowSmallRate
+                        )
+                        * $usdRate,
+                    2
+                );
+    
+                $blueValueInr = round(
+                    $blueCoin * $blueRate * $usdRate,
+                    2
+                );
+    
+                $isWithdrawal = $txType === 'wd';
+    
+                $eligibleCommission = $isEligibleCommission($tx);
+    
+                // ==================================================
+                // EXISTING TRANSACTION RESPONSE KEYS
+                // ==================================================
+    
+                $txRow = [
+                    'id' => $tx['id'],
+    
+                    'date' => $tx['created_at'] ?? null,
+    
+                    'category' => $category,
+                    'description' => $description,
+    
+                    'point_type' => $pointType,
+    
+                    'direction' => $isDebit
+                        ? 'debit'
+                        : 'credit',
+    
+                    'wallet_change_usd' => $walletChangeUsd,
+                    'wallet_change_inr' => $walletChangeInr,
+    
+                    'green_coin' => $greenCoin,
+                    'yellow_coin' => $yellowCoin,
+                    'blue_coin' => $blueCoin,
+                    'pv_coin' => $pvCoin,
+    
+                    'green_value_inr' => $greenValueInr,
+                    'yellow_value_inr' => $yellowValueInr,
+                    'blue_value_inr' => $blueValueInr,
+    
+                    'order_id' => $tx['order_no'] ?? null,
+    
+                    'related_member' =>
+                        $tx['rel_ba_id']
+                        ?? $tx['rel_member_id']
+                        ?? null,
+    
+                    // Additional fields.
+                    'is_tds_applicable' => false,
+                ];
+    
+                // ==================================================
+                // TDS ON ELIGIBLE POSITIVE CASH COMMISSIONS
+                // ==================================================
+    
+                if ($eligibleCommission) {
+    
+                    $commissionTax = $calculateTds(
+                        $amt,
+                        round($amt * $usdRate, 2)
+                    );
+    
+                    $txRow['is_tds_applicable'] = true;
+    
+                    $txRow['tds_section'] = $tdsSection;
+    
+                    $txRow['tds_rate_percent'] =
+                        $tdsRatePercent;
+    
+                    $txRow['gross_amount_usd'] =
+                        $commissionTax['gross_usd'];
+    
+                    $txRow['gross_amount_inr'] =
+                        $commissionTax['gross_inr'];
+    
+                    $txRow['tds_amount_usd'] =
+                        $commissionTax['tds_usd'];
+    
+                    $txRow['tds_amount_inr'] =
+                        $commissionTax['tds_inr'];
+    
+                    $txRow['net_amount_usd'] =
+                        $commissionTax['net_usd'];
+    
+                    $txRow['net_amount_inr'] =
+                        $commissionTax['net_inr'];
+    
+                    $txRow['is_estimated'] = true;
+                }
+    
+                // ==================================================
+                // WITHDRAWAL DETAILS
+                // ==================================================
+    
+                if (
+                    $isWithdrawal
+                    && $pointType === 'cash_bal'
+                    && $isDebit
+                ) {
+                    $withdrawalTax = $calculateTds(
+                        $absAmt,
+                        round($absAmt * $usdRate, 2)
+                    );
+    
+                    $grossInr = $withdrawalTax['gross_inr'];
+    
+                    $tdsAmountInr = $withdrawalTax['tds_inr'];
+    
+                    $netPayableInr = $withdrawalTax['net_inr'];
+    
+                    $txRow['is_tds_applicable'] = true;
+    
+                    $txRow['tds_section'] = $tdsSection;
+    
+                    $txRow['tds_rate_percent'] =
+                        $tdsRatePercent;
+    
+                    $txRow['tds_amount_usd'] =
+                        $withdrawalTax['tds_usd'];
+    
+                    $txRow['tds_amount_inr'] =
+                        $tdsAmountInr;
+    
+                    $txRow['net_payable_usd'] =
+                        $withdrawalTax['net_usd'];
+    
+                    $txRow['net_payable_inr'] =
+                        $netPayableInr;
+    
+                    $txRow['is_estimated'] = true;
+    
+                    $withdrawals[] = [
+                        'id' => $tx['id'],
+    
+                        'date' => $tx['created_at'] ?? null,
+    
+                        'amount_usd' => round($absAmt, 4),
+    
+                        'amount_inr' => $grossInr,
+    
+                        'tds_section' => $tdsSection,
+    
+                        'tds_rate_percent' =>
+                            $tdsRatePercent,
+    
+                        'tds_amount_inr' =>
+                            $tdsAmountInr,
+    
+                        'net_payable_inr' =>
+                            $netPayableInr,
+    
+                        'gst_in' => $gstIn,
+    
+                        // allow_withdraw does not confirm bank payment.
+                        'status' => 'Unconfirmed',
+    
+                        'allow_withdraw' =>
+                            $member['allow_withdraw'] ?? null,
+    
+                        'status_is_verified' => false,
+    
+                        'remark' =>
+                            $tx['description'] ?? 'Withdrawal',
+    
+                        'currency' => 'INR',
+    
+                        'is_estimated' => true,
+                    ];
+                }
+    
+                // ==================================================
+                // MATCHING BONUS TRANSACTION DETAILS
+                // ==================================================
+    
+                if ($isMatchingBonus($tx)) {
+    
+                    $matchingRow = [
+                        'id' => $tx['id'] ?? null,
+    
+                        'date' => $tx['created_at'] ?? null,
+    
+                        'description' => $description,
+    
+                        'amount_usd' => round($absAmt, 4),
+    
+                        'amount_inr' => round(
+                            $absAmt * $usdRate,
+                            2
+                        ),
+    
+                        'direction' => $isDebit
+                            ? 'debit'
+                            : 'credit',
+    
+                        'order_id' => $tx['order_no'] ?? null,
+    
+                        'related_member' =>
+                            $tx['rel_ba_id']
+                            ?? $tx['rel_member_id']
+                            ?? null,
+                    ];
+    
+                    if ($eligibleCommission) {
+    
+                        $matchingTax = $calculateTds(
+                            $amt,
+                            round($amt * $usdRate, 2)
+                        );
+    
+                        $matchingRow['tds_rate_percent'] =
+                            $tdsRatePercent;
+    
+                        $matchingRow['tds_amount_usd'] =
+                            $matchingTax['tds_usd'];
+    
+                        $matchingRow['tds_amount_inr'] =
+                            $matchingTax['tds_inr'];
+    
+                        $matchingRow['net_amount_usd'] =
+                            $matchingTax['net_usd'];
+    
+                        $matchingRow['net_amount_inr'] =
+                            $matchingTax['net_inr'];
+    
+                        $matchingRow['is_estimated'] = true;
+                    }
+    
+                    $matchingbonus[] = $matchingRow;
+                }
+    
+                $transactions[] = $txRow;
+            }
+    
+            // ==================================================
+            // 7. ACTUAL CASH WALLET BALANCE
+            // ==================================================
+    
+            $rawCashBalance = $member['cash_bal'] ?? null;
+    
+            if (
+                !is_numeric($rawCashBalance)
+                || !is_finite((float) $rawCashBalance)
+            ) {
+                throw new \RuntimeException(
+                    'Ignite cash wallet balance unavailable.'
+                );
+            }
+    
+            $cashUsd = round((float) $rawCashBalance, 4);
+    
+            $cashInr = round(
+                $cashUsd * $usdRate,
+                2
+            );
+    
+            // Hypothetical estimate if the full balance is taxable
+            // and no TDS has already been deducted.
+            $cashTax = $calculateTds(
+                $cashUsd,
+                $cashInr
+            );
+    
+            // ==================================================
+            // 8. RETAIL PROFIT AND MATCHING BONUS TDS
+            // ==================================================
+    
+            $retailGrossUsd = round($retailProfitUsd, 2);
+    
+            $retailGrossInr = round(
+                $retailProfitUsd * $usdRate,
+                2
+            );
+    
+            $retailTax = $calculateTds(
+                $retailEligibleUsd,
+                $retailEligibleInr
+            );
+    
+            $retailNetUsd = round(
+                $retailGrossUsd - $retailTax['tds_usd'],
+                4
+            );
+    
+            $retailNetInr = round(
+                $retailGrossInr - $retailTax['tds_inr'],
+                2
+            );
+    
+            $matchingGrossUsd = round($matchingBonusUsd, 2);
+    
+            $matchingGrossInr = round(
+                $matchingBonusUsd * $usdRate,
+                2
+            );
+    
+            $matchingTax = $calculateTds(
+                $matchingEligibleUsd,
+                $matchingEligibleInr
+            );
+    
+            $matchingNetUsd = round(
+                $matchingGrossUsd - $matchingTax['tds_usd'],
+                4
+            );
+    
+            $matchingNetInr = round(
+                $matchingGrossInr - $matchingTax['tds_inr'],
+                2
+            );
+    
+            // ==================================================
+            // 9. COIN BALANCES
+            // ==================================================
+    
+            // Preserve actual Ignite balances.
+            $greenQty = (float) ($member['green_bal'] ?? 0);
+            $yellowQty = (float) ($member['yellow_bal'] ?? 0);
+            $blueQty = (float) ($member['blue_bal'] ?? 0);
+    
+            // Prevent negative redeemable quantities.
+            $availableGreenQty = max(0, $greenQty);
+    
+            $greenRedeemable = floor(
+                $availableGreenQty / 6
+            ) * 6;
+    
+            $greenPending = max(
+                0,
+                $availableGreenQty - $greenRedeemable
+            );
+    
+            // Negative green coin balance cannot be redeemed.
+            $greenValUsd = floor(
+                $availableGreenQty / 6
+            ) * $greenRate;
+    
+            $yellowValUsd = $yellowQty * (
+                $yellowQty >= 3
+                    ? $yellowLargeRate
+                    : $yellowSmallRate
+            );
+    
+            $blueValUsd = $blueQty >= 4
+                ? $blueQty * $blueRate
+                : 0;
+    
+            // ==================================================
+            // 10. NEXT TRANSACTION CURSOR
+            // ==================================================
+    
+            $nextAfterId = null;
+    
+            if ($hasMore && !empty($rawTxs)) {
+    
+                $lastTransaction = end($rawTxs);
+    
+                $nextAfterId = (int) (
+                    $lastTransaction['id'] ?? 0
+                );
+            }
+    
+            // ==================================================
+            // 11. FINAL RESPONSE
+            // EXISTING FRONTEND KEYS PRESERVED
+            // ==================================================
+    
+            return response()->json([
+                'success' => true,
+    
+                'currency' => [
+                    'base' => 'USD',
+                    'display' => 'INR',
+                    'exchange_rate' => $usdRate,
+                ],
+    
+                'tds' => [
+                    'gst_in' => $gstIn,
+    
+                    'pan_verified' => $panVerified,
+    
+                    'has_pan' => $hasPan,
+    
+                    'section' => $tdsSection,
+    
+                    'applied_rate' => $tdsRatePercent,
+    
+                    'reason' => $hasPan
+                        ? 'PAN available'
+                        : 'PAN not available',
+    
+                    'action_hint' => $hasPan
+                        ? null
+                        : 'Update your PAN to reduce TDS from 20% to 2%',
+    
+                    'is_estimated' => true,
+                ],
+    
+                'data' => [
+    
+                    'balances' => [
+    
+                        // ==========================================
+                        // ACTUAL CASH WALLET - UNCHANGED
+                        // ==========================================
+    
+                        'cash_bal_usd' => $cashUsd,
+                        'cash_bal_inr' => $cashInr,
+    
+                        'cash_bal_display_currency' => 'INR',
+    
+                        // Original gross wallet amount.
+                        'cash_bal_gross_usd' => $cashUsd,
+                        'cash_bal_gross_inr' => $cashInr,
+    
+                        // Estimated deduction only.
+                        'cash_bal_estimated_tds_usd' =>
+                            $cashTax['tds_usd'],
+    
+                        'cash_bal_estimated_tds_inr' =>
+                            $cashTax['tds_inr'],
+    
+                        'cash_bal_estimated_net_usd' =>
+                            $cashTax['net_usd'],
+    
+                        'cash_bal_estimated_net_inr' =>
+                            $cashTax['net_inr'],
+    
+                        'cash_bal_estimate_basis' =>
+                            'assumes_full_wallet_is_taxable_and_tds_not_already_deducted',
+    
+                        'cash_bal_is_estimated' => true,
+    
+                        // ==========================================
+                        // RETAIL PROFIT - EXISTING GROSS KEYS
+                        // ==========================================
+    
+                        'retail_profit_usd' =>
+                            $retailGrossUsd,
+    
+                        'retail_profit_inr' =>
+                            $retailGrossInr,
+    
+                        'retail_profit_gross_usd' =>
+                            $retailGrossUsd,
+    
+                        'retail_profit_gross_inr' =>
+                            $retailGrossInr,
+    
+                        'retail_profit_tds_usd' =>
+                            $retailTax['tds_usd'],
+    
+                        'retail_profit_tds_inr' =>
+                            $retailTax['tds_inr'],
+    
+                        'retail_profit_net_usd' =>
+                            $retailNetUsd,
+    
+                        'retail_profit_net_inr' =>
+                            $retailNetInr,
+    
+                        // ==========================================
+                        // MATCHING BONUS - EXISTING GROSS KEYS
+                        // ==========================================
+    
+                        'matching_bonus_usd' =>
+                            $matchingGrossUsd,
+    
+                        'matching_bonus_inr' =>
+                            $matchingGrossInr,
+    
+                        'matching_bonus_gross_usd' =>
+                            $matchingGrossUsd,
+    
+                        'matching_bonus_gross_inr' =>
+                            $matchingGrossInr,
+    
+                        'matching_bonus_tds_usd' =>
+                            $matchingTax['tds_usd'],
+    
+                        'matching_bonus_tds_inr' =>
+                            $matchingTax['tds_inr'],
+    
+                        'matching_bonus_net_usd' =>
+                            $matchingNetUsd,
+    
+                        'matching_bonus_net_inr' =>
+                            $matchingNetInr,
+    
+                        // ==========================================
+                        // COINS - ACTUAL BALANCES PRESERVED
+                        // ==========================================
+    
+                        'green_bal' => $greenQty,
+    
+                        'green_bal_redeemable' =>
+                            $greenRedeemable,
+    
+                        'green_bal_pending' =>
+                            $greenPending,
+    
+                        'yellow_bal' => $yellowQty,
+    
+                        'blue_bal' => $blueQty,
+    
+                        'green_value_usd' =>
+                            round($greenValUsd, 2),
+    
+                        'yellow_value_usd' =>
+                            round($yellowValUsd, 2),
+    
+                        'blue_value_usd' =>
+                            round($blueValUsd, 2),
+    
+                        'green_value_inr' =>
+                            round($greenValUsd * $usdRate, 2),
+    
+                        'yellow_value_inr' =>
+                            round($yellowValUsd * $usdRate, 2),
+    
+                        'blue_value_inr' =>
+                            round($blueValUsd * $usdRate, 2),
+    
+                        'green_balance_requires_reconciliation' =>
+                            $greenQty < 0,
+    
+                        'exchange_rate' => $usdRate,
+                    ],
+    
+                    // Existing transaction response.
+                    'transactions' => $transactions,
+    
+                    'has_more_transactions' => $hasMore,
+    
+                    'withdrawals' => $withdrawals,
+    
+                    // Additional pagination information.
+                    'pagination' => [
+                        'after_id' => $requestedAfterId,
+    
+                        'limit' => $requestedLimit,
+    
+                        'returned_records' =>
+                            count($transactions),
+    
+                        'total_records' =>
+                            $totalTransactionCount,
+    
+                        'has_more' => $hasMore,
+    
+                        'next_after_id' => $nextAfterId,
+    
+                        'totals_complete' => $scanComplete,
+                    ],
+    
+                    // ==========================================
+                    // MATCHING BONUS SECTION
+                    // ==========================================
+    
+                    'matching_bonus' => [
+                        'total_usd' => $matchingGrossUsd,
+    
+                        'total_inr' => $matchingGrossInr,
+    
+                        'count' => count($matchingbonus),
+    
+                        'total_count' => $matchingTotalCount,
+    
+                        'rows' => $matchingbonus,
+    
+                        'gross_usd' => $matchingGrossUsd,
+    
+                        'gross_inr' => $matchingGrossInr,
+    
+                        'tds_usd' => $matchingTax['tds_usd'],
+    
+                        'tds_inr' => $matchingTax['tds_inr'],
+    
+                        'net_usd' => $matchingNetUsd,
+    
+                        'net_inr' => $matchingNetInr,
+    
+                        'is_estimated' => true,
+                    ],
+                ]
+            ]);
+    
+        } catch (\Throwable $e) {
+    
+            Log::error('Ignite wallet details failed', [
+                'user_id' => $user->id,
+                'ba_id' => $baId,
+                'error' => $e->getMessage(),
+            ]);
+    
             return response()->json([
                 'success' => false,
-                'message' => 'Exchange rate not configured. Contact admin.'
-            ], 500);
+                'message' => 'Unable to fetch complete wallet details. Please try again.',
+            ], 503);
         }
-
-        // ---------- 3. Distributor profile (GSTIN + PAN) ----------
-        $profile     = \App\Models\DistributorProfile::where('user_id', $user->id)->first();
-        $gstIn       = $profile?->gst_in;
-        $panVerified = (bool) ($profile?->pan_verified ?? false);
-
-        $normalizedGst = strtoupper(trim((string) $gstIn));
-
-        $isValidGst = !empty($normalizedGst)
-            && $normalizedGst !== 'URP'
-            && preg_match('/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/', $normalizedGst);
-
-        // Valid GSTIN + verified PAN => 2%, otherwise 20%
-        $tdsRate    = ($isValidGst && $panVerified) ? 0.02 : 0.20;
-        $tdsSection = $isValidGst ? '194-O' : '194J';
-
-        // ---------- 4. Plan rates ----------
-        $planResp = Cache::remember('ignite_plan_ranks', 3600, function () {
-            try {
-                $resp = $this->ignite->planRanks();
-                return ($resp['code'] ?? null) === ResultCode::OK->value
-                    ? ($resp['data']['plan'] ?? [])
-                    : [];
-            } catch (\Throwable $e) {
-                return [];
-            }
-        });
-
-        $yellowSmallRate = (float) ($planResp['yellow_usd_small'] ?? 30);
-        $yellowLargeRate = (float) ($planResp['yellow_usd_large'] ?? 40);
-        $blueRate        = (float) ($planResp['blue_usd']         ?? 12.5);
-        $greenRate       = (float) ($planResp['green_redeem_usd'] ?? 125);
-
-        // ---------- 5. Transactions ----------
-        $txResp  = $this->ignite->pointTxs($baId, 0, 100);
-        $rawTxs  = $txResp['data']['rows'] ?? [];
-        $hasMore = $txResp['data']['has_more'] ?? false;
-
-        // Retail profit + Matching bonus totals
-        $retailProfitUsd  = 0;
-        $matchingBonusUsd = 0;
-        $matchingbonus    = [];
-
-        foreach ($rawTxs as $tx) {
-            $ptype = $tx['point_type'] ?? '';
-            $desc  = $tx['description'] ?? '';
-            $descL = strtolower($desc);
-
-            // Retail profit
-            if ($ptype === 'cash_bal' && $desc === 'comm_retail') {
-                $retailProfitUsd += (float) $tx['amount'];
-            }
-
-            //  Matching bonus
-            if ($ptype === 'cash_bal' && (
-                str_contains($descL, 'matching') ||
-                str_contains($descL, 'comm_match') ||
-                str_contains($descL, 'team_bonus')
-            )) {
-                $amt = (float) $tx['amount'];
-                $matchingBonusUsd += $amt;
-
-                $matchingbonus[] = [
-                    'id'             => $tx['id'] ?? null,
-                    'date'           => $tx['created_at'] ?? null,
-                    'description'    => $desc ?: '-',
-                    'amount_usd'     => round(abs($amt), 4),
-                    'amount_inr'     => round(abs($amt) * $usdRate, 2),
-                    'direction'      => $amt < 0 ? 'debit' : 'credit',
-                    'order_id'       => $tx['order_no'] ?? null,
-                    'related_member' => $tx['rel_ba_id'] ?? $tx['rel_member_id'] ?? null,
-                ];
-            }
-        }
-
-        $transactions = [];
-        $withdrawals  = [];
-
-        foreach ($rawTxs as $tx) {
-            $category = match ($tx['tx_type']) {
-                'comm'  => 'Commission',
-                'cr'    => 'RedeemCoin',
-                'wd'    => 'Withdrawal',
-                'adj'   => 'Adjustment',
-                'pv'    => 'CV',
-                default => ucfirst($tx['tx_type'] ?? 'Other'),
-            };
-
-            $amt     = (float) $tx['amount'];
-            $isDebit = $amt < 0;
-
-            // All display values are positive; direction is conveyed via `direction`.
-            $absAmt = abs($amt);
-
-            $walletChangeUsd = ($tx['point_type'] ?? '') === 'cash_bal' ? $absAmt : 0;
-            $walletChangeInr = round($walletChangeUsd * $usdRate, 2);
-
-            $greenCoin  = ($tx['point_type'] ?? '') === 'green_bal'  ? $absAmt : 0;
-            $yellowCoin = ($tx['point_type'] ?? '') === 'yellow_bal' ? $absAmt : 0;
-            $blueCoin   = ($tx['point_type'] ?? '') === 'blue_bal'   ? $absAmt : 0;
-            $pvCoin     = in_array($tx['point_type'] ?? '', ['pv1_bal', 'pv2_bal']) ? $absAmt : 0;
-
-            $greenValueInr  = round((floor($greenCoin / 6) * $greenRate) * $usdRate, 2);
-            $yellowValueInr = round(($yellowCoin * ($yellowCoin >= 3 ? $yellowLargeRate : $yellowSmallRate)) * $usdRate, 2);
-            $blueValueInr   = round(($blueCoin * $blueRate) * $usdRate, 2);
-
-            $isWithdrawal = ($tx['tx_type'] ?? '') === 'wd';
-
-            // ---------- Base transaction row ----------
-            $txRow = [
-                'id'            => $tx['id'],
-                'date'          => $tx['created_at'],
-                'category'      => $category,
-                'description'   => $tx['description'] ?? '-',
-                'point_type'    => $tx['point_type'] ?? null,
-                'direction'     => $isDebit ? 'debit' : 'credit',
-
-                'wallet_change_usd' => $walletChangeUsd,
-                'wallet_change_inr' => $walletChangeInr,
-
-                'green_coin'    => $greenCoin,
-                'yellow_coin'   => $yellowCoin,
-                'blue_coin'     => $blueCoin,
-                'pv_coin'       => $pvCoin,
-
-                'green_value_inr'  => $greenValueInr,
-                'yellow_value_inr' => $yellowValueInr,
-                'blue_value_inr'   => $blueValueInr,
-
-                'order_id'       => $tx['order_no'] ?? null,
-                'related_member' => $tx['rel_ba_id'] ?? $tx['rel_member_id'] ?? null,
-            ];
-
-            // ---------- TDS fields only for withdrawals ----------
-            if ($isWithdrawal) {
-                $grossInr      = round($absAmt * $usdRate, 2);
-                $tdsAmountInr  = round($grossInr * $tdsRate, 2);
-                $netPayableInr = round($grossInr - $tdsAmountInr, 2);
-
-                $txRow['tds_section']      = $tdsSection;
-                $txRow['tds_rate_percent'] = round($tdsRate * 100, 2);
-                $txRow['tds_amount_inr']   = $tdsAmountInr;
-                $txRow['net_payable_inr']  = $netPayableInr;
-
-                $withdrawals[] = [
-                    'id'               => $tx['id'],
-                    'date'             => $tx['created_at'],
-                    'amount_usd'       => round($absAmt, 4),
-                    'amount_inr'       => $grossInr,
-                    'tds_section'      => $tdsSection,
-                    'tds_rate_percent' => round($tdsRate * 100, 2),
-                    'tds_amount_inr'   => $tdsAmountInr,
-                    'net_payable_inr'  => $netPayableInr,
-                    'gst_in'           => $gstIn,
-                    'status'           => ($member['allow_withdraw'] ?? true) ? 'Paid' : 'Held',
-                    'remark'           => $tx['description'] ?? 'Withdrawal',
-                    'currency'         => 'INR',
-                ];
-            }
-
-            $transactions[] = $txRow;
-        }
-
-        // ---------- 6. Balances ----------
-        $cashUsd     = (float) ($member['cash_bal'] ?? 0);
-        $greenQty    = (float) ($member['green_bal'] ?? 0);
-        $yellowQty   = (float) ($member['yellow_bal'] ?? 0);
-        $blueQty     = (float) ($member['blue_bal'] ?? 0);
-
-        $greenValUsd  = floor($greenQty / 6) * $greenRate;
-        $yellowValUsd = $yellowQty * ($yellowQty >= 3 ? $yellowLargeRate : $yellowSmallRate);
-        $blueValUsd   = $blueQty >= 4 ? $blueQty * $blueRate : 0;
-
-        $greenRedeemable = floor($greenQty / 6) * 6;
-        $greenPending    = $greenQty - $greenRedeemable;
-
-        return response()->json([
-            'success' => true,
-            'currency' => [
-                'base'    => 'USD',
-                'display' => 'INR',
-                'exchange_rate' => $usdRate,
-            ],
-            'tds' => [
-                'gst_in'         => $gstIn,
-                'pan_verified'   => $panVerified,
-                'section'        => $tdsSection,
-                'applied_rate'   => round($tdsRate * 100, 2),
-                'reason'         => $isValidGst
-                    ? ($panVerified ? 'Valid GSTIN + verified PAN' : 'Valid GSTIN but PAN not verified')
-                    : 'GSTIN missing, invalid or URP',
-            ],
-            'data' => [
-                'balances' => [
-                    'cash_bal_usd'      => round($cashUsd, 4),
-                    'cash_bal_inr'      => round($cashUsd * $usdRate, 2),
-                    'cash_bal_display_currency' => 'INR',
-
-                    'retail_profit_usd' => round($retailProfitUsd, 2),
-                    'retail_profit_inr' => round($retailProfitUsd * $usdRate, 2),
-
-                    //  NEW: matching bonus totals
-                    'matching_bonus_usd' => round($matchingBonusUsd, 2),
-                    'matching_bonus_inr' => round($matchingBonusUsd * $usdRate, 2),
-
-                    'green_bal'            => $greenQty,
-                    'green_bal_redeemable' => $greenRedeemable,
-                    'green_bal_pending'    => $greenPending,
-                    'yellow_bal'           => $yellowQty,
-                    'blue_bal'             => $blueQty,
-
-                    'green_value_usd'   => round($greenValUsd, 2),
-                    'yellow_value_usd'  => round($yellowValUsd, 2),
-                    'blue_value_usd'    => round($blueValUsd, 2),
-
-                    'green_value_inr'   => round($greenValUsd * $usdRate, 2),
-                    'yellow_value_inr'  => round($yellowValUsd * $usdRate, 2),
-                    'blue_value_inr'    => round($blueValUsd * $usdRate, 2),
-
-                    'exchange_rate'     => $usdRate,
-                ],
-                'transactions'          => $transactions,
-                'has_more_transactions' => $hasMore,
-                'withdrawals'           => $withdrawals,
-
-                //  NEW: matching bonus section
-                'matching_bonus' => [
-                    'total_usd' => round($matchingBonusUsd, 2),
-                    'total_inr' => round($matchingBonusUsd * $usdRate, 2),
-                    'count'     => count($matchingbonus),
-                    'rows'      => $matchingbonus,
-                ],
-            ]
-        ]);
     }
 
     public function checkAccount(Request $request)

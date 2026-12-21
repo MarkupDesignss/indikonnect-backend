@@ -3367,6 +3367,7 @@ class ReturnService
             'confirmed',
             'shipped',
             'dispatched',
+            'delivered',
         ];
 
         if (!in_array($orderLine->delivery_status, $allowedFrom, true)) {
@@ -3383,7 +3384,7 @@ class ReturnService
             $order = $orderLine->order;
 
             // Update main order status according to its order lines
-            // $this->updateOrderMainStatus($order);
+            $this->updateOrderMainStatus($order);
 
             return [
                 'order_line' => $orderLine->fresh(),

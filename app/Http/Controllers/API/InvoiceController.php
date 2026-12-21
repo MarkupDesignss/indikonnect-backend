@@ -22,97 +22,118 @@ class InvoiceController extends Controller
      * - GET /api/invoices/order/{orderId} - For full order invoice
      * - GET /api/invoices/order/{orderId}/{lineId} - For specific line item invoice
      */
-    public function getInvoiceByOrder(Request $request, int $orderId, ?int $lineId = null): JsonResponse
-    {
-        try {
-            // Find the order with necessary relationships
-            $order = Order::with([
-                'invoice',
-                'user',
-                'billingAddress',
-                'deliveryAddress'
-            ])->find($orderId);
+   
+public function getInvoiceByOrder(Request $request, int $orderId, ?int $lineId = null): JsonResponse
+{
+    try {
+        // Find the order with necessary relationships
+        $order = Order::with([
+            'invoice',
+            'user',
+            'billingAddress',
+            'deliveryAddress'
+        ])->find($orderId);
 
-            // Check if order exists
-            if (!$order) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Order not found'
-                ], 404);
-            }
-
-            // Check if invoice exists for this order
-            if (!$order->invoice) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Invoice not found for this order'
-                ], 404);
-            }
-
-            $invoice = $order->invoice;
-
-            // If lineId is provided, fetch specific line item
-            if ($lineId) {
-                // Find the specific order line
-                $orderLine = OrderLine::with([
-                    'product.images',
-                    'variant'
-                ])->where('order_id', $orderId)
-                    ->find($lineId);
-
-                if (!$orderLine) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Order line not found for this order'
-                    ], 404);
-                }
-
-                // Format single order line
-                $orderLines = $this->formatSingleOrderLine($orderLine);
-                $invoiceType = 'single_item';
-                $message = 'Invoice for single item retrieved successfully';
-            } else {
-                // Load all order lines for full order
-                $order->load(['lines.product.images', 'lines.variant']);
-
-                // Format all order lines
-                $orderLines = $this->formatOrderLines($order->lines);
-                $invoiceType = 'full_order';
-                $message = 'Invoice retrieved successfully';
-            }
-
-            // Decode JSON fields
-            $lineItems = json_decode($invoice->line_items, true) ?? [];
-            $summarySnapshot = json_decode($invoice->summary_snapshot, true) ?? [];
-            $taxBreakdown = json_decode($order->tax_breakdown, true) ?? [];
-            $summaryData = json_decode($order->summary_data, true) ?? [];
-
-            // Prepare complete response
-            $responseData = $this->prepareInvoiceResponse(
-                $invoice,
-                $order,
-                $lineItems,
-                $summarySnapshot,
-                $taxBreakdown,
-                $summaryData,
-                $orderLines,
-                $lineId
-            );
-
-            return response()->json([
-                'success' => true,
-                'message' => $message,
-                'data' => $responseData,
-                'invoice_type' => $invoiceType
-            ], 200);
-        } catch (\Exception $e) {
+        // Check if order exists
+        if (!$order) {
             return response()->json([
                 'success' => false,
-                'message' => 'An error occurred while fetching invoice details',
-                'error' => $e->getMessage()
-            ], 500);
+                'message' => 'Order not found'
+            ], 404);
         }
+
+        // Check if invoice exists for this order
+        if (!$order->invoice) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invoice not found for this order'
+            ], 404);
+        }
+
+        $invoice = $order->invoice;
+
+        // If lineId is provided, fetch specific line item
+        if ($lineId) {
+            $orderLine = OrderLine::with([
+                'product.images',
+                'variant'
+            ])->where('order_id', $orderId)
+                ->find($lineId);
+
+            if (!$orderLine) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Order line not found for this order'
+                ], 404);
+            }
+
+            // Format single order line
+            $orderLines = [$this->formatSingleOrderLine($orderLine)];
+            $invoiceType = 'single_item';
+            $message = 'Invoice for single item retrieved successfully';
+
+        } else {
+            // Load all order lines for full order
+            $order->load(['lines.product.images', 'lines.variant']);
+
+            // Format all order lines
+            $orderLines = $this->formatOrderLines($order->lines);
+            $invoiceType = 'full_order';
+            $message = 'Invoice retrieved successfully';
+        }
+
+        // Normalize JSON fields for all order statuses (including legacy records).
+        $lineItems = $this->normalizeInvoiceArray($invoice->line_items);
+        $summarySnapshot = $this->normalizeInvoiceArray($invoice->summary_snapshot);
+        $taxBreakdown = $this->normalizeInvoiceArray($order->tax_breakdown);
+        $summaryData = $this->normalizeInvoiceArray($order->summary_data);
+
+        // Prepare complete response
+        $responseData = $this->prepareInvoiceResponse(
+            $invoice,
+            $order,
+            $lineItems,
+            $summarySnapshot,
+            $taxBreakdown,
+            $summaryData,
+            $orderLines,
+            $lineId
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => $message,
+            'data' => $responseData,
+            'invoice_type' => $invoiceType
+        ], 200);
+
+    } catch (\Exception $e) {
+        return response()->json([
+            'success' => false,
+            'message' => 'An error occurred while fetching invoice details',
+            'error' => $e->getMessage()
+        ], 500);
     }
+}
+
+
+    /**
+     * Normalize existing arrays and JSON strings without changing their values.
+     */
+    private function normalizeInvoiceArray($value): array
+    {
+        // Legacy records may contain JSON encoded more than once.
+        while (is_string($value)) {
+            $value = json_decode($value, true);
+
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                return [];
+            }
+        }
+
+        return is_array($value) ? $value : [];
+    }
+
 
     // public function getInvoiceByOrder(Request $request, int $orderId, ?int $lineId = null): JsonResponse
     // // {
@@ -443,14 +464,16 @@ class InvoiceController extends Controller
     protected function buildInvoiceLineBreakdown(OrderLine $orderLine): array
     {
         $product = $orderLine->product;
-        $qty     = (int) $orderLine->quantity;
+        // Always use persisted numeric fields, not status-sensitive accessors.
+        $qty = (int) $orderLine->getRawOriginal('quantity');
+        $savedGstRate = $orderLine->getRawOriginal('gst_rate');
 
         // ------------------------------------------
         // Tax rate (from saved gst_rate on line, fallback tax category)
         // ------------------------------------------
-        $gstRate = (float) ($orderLine->gst_rate ?? 0);
+        $gstRate = (float) ($savedGstRate ?? 0);
 
-        if ($gstRate === 0 && $product) {
+        if ($savedGstRate === null && $product) {
             $gstRate = (float) ($product->taxCategory?->rate ?? 0);
 
             // Combo fallback — highest tax rate among children
@@ -459,79 +482,155 @@ class InvoiceController extends Controller
             }
         }
 
-        $gstFactor = 1 + ($gstRate / 100); // divisor for inclusive prices
+        if (!is_finite($gstRate) || $gstRate < 0) {
+            throw new \UnexpectedValueException('Invalid saved GST rate for order line ' . $orderLine->id);
+        }
 
         // ------------------------------------------
-        // Product pricing (admin prices are GST-inclusive)
+        // Product pricing: use the saved order line amounts.
         // ------------------------------------------
-        $priceInclGst = (float) $orderLine->unit_price; // GST-inclusive
+        // Imported orders store the product unit price before GST. Native
+        // orders store the product unit price inclusive of GST. Identify the
+        // import format by persisted metadata, never by delivery status or
+        // today's catalog price.
+        $taxData = $this->normalizeInvoiceArray($orderLine->getRawOriginal('tax_data'));
+        $isLegacy = array_key_exists('legacy_item', $taxData)
+            || str_starts_with(strtoupper((string) $orderLine->getRawOriginal('item_reference_id')), 'LEGACY-ITEM-');
 
-        $priceExclGst = $gstFactor > 0
-            ? round($priceInclGst / $gstFactor, 2)
-            : $priceInclGst;
+        $savedUnitPrice = round((float) $orderLine->getRawOriginal('unit_price'), 2);
+        $savedProductAmount = round($savedUnitPrice * $qty, 2);
 
-        $gstAmountPerUnit = round($priceInclGst - $priceExclGst, 2);
+        $cgstAmount = (float) ($orderLine->getRawOriginal('cgst_amount') ?? 0);
+        $sgstAmount = (float) ($orderLine->getRawOriginal('sgst_amount') ?? 0);
+        $igstAmount = (float) ($orderLine->getRawOriginal('igst_amount') ?? 0);
+        $savedTaxSplit = round($cgstAmount + $sgstAmount + $igstAmount, 2);
 
-        $linePriceIncl = round($priceInclGst * $qty, 2);
-        $linePriceExcl = round($priceExclGst * $qty, 2);
+        // Prefer the saved product GST. Recover legacy rows with a missing
+        // total GST but an existing saved CGST/SGST/IGST split.
+        $savedGstAmount = $orderLine->getRawOriginal('gst_amount');
+
+        if ($savedGstAmount !== null && (float) $savedGstAmount != 0.0) {
+            $historicalProductGst = round((float) $savedGstAmount, 2);
+        } elseif ($savedTaxSplit != 0.0) {
+            $historicalProductGst = $savedTaxSplit;
+        } elseif ($savedGstAmount !== null) {
+            // A stored zero can be a legitimate zero-tax line.
+            $historicalProductGst = 0.0;
+        } else {
+            // Preserve the existing calculation convention for legacy rows.
+            $historicalProductGst = round($savedProductAmount * ($gstRate / 100), 2);
+        }
+
+        // Restore the original gross product amount first. Historical GST
+        // is used only for restoring the legacy GST-exclusive unit price.
+        $linePriceIncl = $isLegacy
+            ? round($savedProductAmount + $historicalProductGst, 2)
+            : $savedProductAmount;
+
+        // Reverse GST: gross = 100% + GST rate. Round the taxable base
+        // once per line and use the remainder as GST to preserve the total.
+        $linePriceExcl = round(($linePriceIncl * 100) / (100 + $gstRate), 2);
         $lineGstAmount = round($linePriceIncl - $linePriceExcl, 2);
+
+        $gstAmountPerUnit = $qty > 0 ? round($lineGstAmount / $qty, 2) : 0.0;
+        $priceInclGst = $qty > 0 ? round($linePriceIncl / $qty, 2) : 0.0;
+        $priceExclGst = $qty > 0 ? round($linePriceExcl / $qty, 2) : 0.0;
 
         // ------------------------------------------
         // Shipping (also GST-inclusive)
         // ------------------------------------------
-        $shippingPerUnitIncl = (float) ($orderLine->shipping_charge ?? 0);
+        $shippingPerUnitIncl = (float) ($orderLine->getRawOriginal('shipping_charge') ?? 0);
         $shippingLineIncl    = round($shippingPerUnitIncl * $qty, 2);
 
-        $shippingPerUnitExcl = $gstFactor > 0
-            ? round($shippingPerUnitIncl / $gstFactor, 2)
-            : $shippingPerUnitIncl;
+        $shippingGstRate = 18.0;
 
-        $shippingLineExcl = round($shippingPerUnitExcl * $qty, 2);
-        $shippingGstAmt   = round($shippingLineIncl - $shippingLineExcl, 2);
-        $serviceLineCharge = round($product->service_charge * $qty, 2);
-
+        // Shipping is GST-inclusive at a fixed 18% rate.
+        $shippingLineExcl = round(($shippingLineIncl * 100) / (100 + $shippingGstRate), 2);
+        $shippingGstAmt = round($shippingLineIncl - $shippingLineExcl, 2);
+        $shippingPerUnitExcl = round(($shippingPerUnitIncl * 100) / (100 + $shippingGstRate), 2);
         // ------------------------------------------
-        // Line totals (product + shipping)
+        // Normalize line_total: the supplied legacy records exclude shipping;
+        // the supplied native records already include it. Add shipping once.
+        // Never fetch a current catalog price or shipping charge here.
         // ------------------------------------------
-        $lineTotalInclGst = round($linePriceIncl + $shippingLineIncl + $serviceLineCharge, 2);
-        $lineTotalExclGst = round($linePriceExcl + $shippingLineExcl, 2);
-        $lineTotalGst     = round($lineTotalInclGst - $lineTotalExclGst, 2);
+        $savedLineTotal = $orderLine->getRawOriginal('line_total');
+        $productAndShipping = round($linePriceIncl + $shippingLineIncl, 2);
+        $lineTotalInclGst = $savedLineTotal !== null
+            ? round((float) $savedLineTotal, 2)
+            : $productAndShipping;
 
-        // ------------------------------------------
-        // CGST / SGST / IGST split
-        // (from saved order line columns — set at checkout based on supplier vs delivery state)
-        // ------------------------------------------
-        $cgstAmount = (float) ($orderLine->cgst_amount ?? 0);
-        $sgstAmount = (float) ($orderLine->sgst_amount ?? 0);
-        $igstAmount = (float) ($orderLine->igst_amount ?? 0);
-
-        // If not saved (legacy rows), recompute based on place of supply
-        if (($cgstAmount + $sgstAmount + $igstAmount) === 0.0 && $lineGstAmount > 0) {
-
-            $invoice = $orderLine->order?->invoice;
-
-            // Seller abhi static Punjab (jab tak multi-state seller nahi)
-            $sellerState = 'punjab';
-
-            // Buyer/delivery state — invoice.delivery_state pehle, fallback order address
-            $buyerState = strtolower(trim((string) (
-                $invoice?->delivery_state
-                ?? $orderLine->order?->deliveryAddress?->state
-                ?? ''
-            )));
-
-            if ($buyerState !== '' && $sellerState === $buyerState) {
-                // Intra-state → CGST + SGST (50/50)
-                $cgstAmount = round($lineGstAmount / 2, 2);
-                $sgstAmount = round($lineGstAmount - $cgstAmount, 2);
-                $igstAmount = 0.0;
-            } else {
-                // Inter-state → IGST
-                $igstAmount = $lineGstAmount;
-                $cgstAmount = 0.0;
-                $sgstAmount = 0.0;
+        if ($isLegacy && $savedLineTotal !== null) {
+            // Match the known imported product-only total. Also tolerate imports
+            // that have already included shipping, without adding it twice.
+            if (abs($lineTotalInclGst - $linePriceIncl) < 0.005) {
+                $lineTotalInclGst = $productAndShipping;
+            } elseif (abs($lineTotalInclGst - $productAndShipping) >= 0.005) {
+                // Unknown legacy adjustments: preserve the stored total instead
+                // of guessing whether discounts/other charges include shipping.
+                \Illuminate\Support\Facades\Log::warning('Invoice legacy line total requires reconciliation', [
+                    'order_line_id' => $orderLine->id,
+                    'saved_line_total' => $lineTotalInclGst,
+                    'product_and_shipping' => $productAndShipping,
+                ]);
             }
         }
+
+        // For native rows retain the existing service-charge behavior. Do not
+        // classify an unexplained imported difference as a service charge.
+        $serviceLineCharge = $isLegacy ? 0.0
+            : max(0.0, round($lineTotalInclGst - $productAndShipping, 2));
+        $lineTotalGst = round($lineGstAmount + $shippingGstAmt, 2);
+        $lineTotalExclGst = round($lineTotalInclGst - $lineTotalGst, 2);
+
+        // ------------------------------------------
+        // CGST / SGST / IGST: saved product tax split.
+        // ------------------------------------------
+        // Preserve the saved tax type but always recalculate the amounts
+        // from reverse GST, including zero-rated products.
+
+        $invoice = $orderLine->order?->invoice;
+
+        // Seller abhi static Punjab (jab tak multi-state seller nahi)
+        $sellerState = 'punjab';
+
+        // Buyer/delivery state — invoice.delivery_state pehle, fallback order address
+        $buyerState = strtolower(trim((string) (
+            $invoice?->delivery_state
+            ?? $orderLine->order?->deliveryAddress?->state
+            ?? ''
+        )));
+
+        $isIntraState = ($cgstAmount > 0 || $sgstAmount > 0) && $igstAmount == 0.0;
+        $hasSavedInterState = $igstAmount > 0 && $cgstAmount == 0.0 && $sgstAmount == 0.0;
+
+        if (!$isIntraState && !$hasSavedInterState) {
+            $savedCgstRate = (float) ($orderLine->getRawOriginal('cgst_rate') ?? 0);
+            $savedSgstRate = (float) ($orderLine->getRawOriginal('sgst_rate') ?? 0);
+            $savedIgstRate = (float) ($orderLine->getRawOriginal('igst_rate') ?? 0);
+            if (($savedCgstRate > 0 || $savedSgstRate > 0) && $savedIgstRate == 0.0) {
+                $isIntraState = true;
+            } elseif ($savedIgstRate > 0 && $savedCgstRate == 0.0 && $savedSgstRate == 0.0) {
+                $isIntraState = false;
+            } else {
+                $isIntraState = $buyerState !== '' && $sellerState === $buyerState;
+            }
+        }
+
+        if ($isIntraState) {
+            // Intra-state → CGST + SGST (50/50)
+            $cgstAmount = round($lineGstAmount / 2, 2);
+            $sgstAmount = round($lineGstAmount - $cgstAmount, 2);
+            $igstAmount = 0.0;
+        } else {
+            // Inter-state → IGST
+            $igstAmount = $lineGstAmount;
+            $cgstAmount = 0.0;
+            $sgstAmount = 0.0;
+        }
+
+        $shippingCgstAmount = $isIntraState ? round($shippingGstAmt / 2, 2) : 0.0;
+        $shippingSgstAmount = $isIntraState ? round($shippingGstAmt - $shippingCgstAmount, 2) : 0.0;
+        $shippingIgstAmount = $isIntraState ? 0.0 : $shippingGstAmt;
 
         $user = auth()->user();
 
@@ -555,9 +654,7 @@ class InvoiceController extends Controller
             'variant_id'            => $orderLine->variant_id,
             'product_name'          => $product?->name ?? 'Unknown',
             'product_url'          => $redirectUrl,
-            'product_service_charge' => ($product?->service_charge * $qty) > 0
-                ? $product->service_charge * $qty
-                : null,
+            'product_service_charge' => $serviceLineCharge > 0 ? $serviceLineCharge : null,
             'admin_orders'    => $adminOrdersUrl,
             'terms_condition' => $termfOfUse,
             'product_code'          => $product?->product_code,
@@ -583,6 +680,10 @@ class InvoiceController extends Controller
             'shipping_incl_gst'     => $shippingLineIncl,
             'shipping_excl_gst'     => $shippingLineExcl,
             'shipping_gst_amount'   => $shippingGstAmt,
+            'shipping_gst_rate_percent' => $shippingGstRate,
+            'shipping_cgst_amount' => $shippingCgstAmount,
+            'shipping_sgst_amount' => $shippingSgstAmount,
+            'shipping_igst_amount' => $shippingIgstAmount,
 
             // ---------- Line totals (product + shipping) ----------
             'line_total_incl_gst'   => $lineTotalInclGst,
@@ -739,6 +840,9 @@ class InvoiceController extends Controller
             'shipping_incl_gst'  => 0.0,
             'shipping_excl_gst'  => 0.0,
             'shipping_gst_amount' => 0.0,
+            'shipping_cgst_amount' => 0.0,
+            'shipping_sgst_amount' => 0.0,
+            'shipping_igst_amount' => 0.0,
 
             'total_incl_gst'     => 0.0,
             'total_excl_gst'     => 0.0,
@@ -757,6 +861,9 @@ class InvoiceController extends Controller
             $totals['shipping_incl_gst']   += (float) ($line['shipping_incl_gst']       ?? 0);
             $totals['shipping_excl_gst']   += (float) ($line['shipping_excl_gst']       ?? 0);
             $totals['shipping_gst_amount'] += (float) ($line['shipping_gst_amount']     ?? 0);
+            $totals['shipping_cgst_amount'] += (float) ($line['shipping_cgst_amount'] ?? 0);
+            $totals['shipping_sgst_amount'] += (float) ($line['shipping_sgst_amount'] ?? 0);
+            $totals['shipping_igst_amount'] += (float) ($line['shipping_igst_amount'] ?? 0);
 
             $totals['total_incl_gst']      += (float) ($line['line_total_incl_gst']     ?? 0);
             $totals['total_excl_gst']      += (float) ($line['line_total_excl_gst']     ?? 0);
@@ -941,6 +1048,9 @@ class InvoiceController extends Controller
                     'shipping_incl_gst'   => $totals['shipping_incl_gst'],
                     'shipping_excl_gst'   => $totals['shipping_excl_gst'],
                     'shipping_gst_amount' => $totals['shipping_gst_amount'],
+                    'shipping_cgst_amount' => $totals['shipping_cgst_amount'],
+                    'shipping_sgst_amount' => $totals['shipping_sgst_amount'],
+                    'shipping_igst_amount' => $totals['shipping_igst_amount'],
 
                     // Overall
                     'total_incl_gst'   => $totals['total_incl_gst'],

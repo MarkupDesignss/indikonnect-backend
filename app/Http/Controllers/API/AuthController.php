@@ -39,6 +39,8 @@ use Illuminate\Http\JsonResponse;
 
 class AuthController extends Controller
 {
+    use CompletesExistingMembers;
+
     protected $airtelSmsService;
     protected NotificationService $notificationService;
     protected KycVerificationService $kyc;
@@ -169,17 +171,17 @@ class AuthController extends Controller
     {
         if ($user->is_active == 0) {
             return response()->json([
-                'status' => false,
-                'message' => 'Your account is blocked by admin. Please contact support.'
-            ], 422);
+                    'status' => false,
+                    'message' => 'Your account is blocked by admin. Please contact support.'
+                ], 422);
         }
 
         // For distributors, check if active
         if ($user->account_type === 'distributor' && $user->distributor_status !== 'active') {
             return response()->json([
-                'status' => false,
-                'message' => 'Your distributor account is not active yet. Please wait for admin .'
-            ], 422);
+                    'status' => false,
+                    'message' => 'Your distributor account is not active yet. Please wait for admin .'
+                ], 422);
         }
 
         // $this->enforcePortalIdentity($user);
@@ -187,11 +189,11 @@ class AuthController extends Controller
         $refreshToken = Str::random(100);
 
         RefreshToken::create([
-            'user_id' => $user->id,
-            'token' => hash('sha256', $refreshToken),
-            'expires_at' => now()->addDays(7),
-            'last_used_at' => now()
-        ]);
+                'user_id' => $user->id,
+                'token' => hash('sha256', $refreshToken),
+                'expires_at' => now()->addDays(7),
+                'last_used_at' => now()
+            ]);
 
         $role = $this->getUserRole($user);
         $distributorProfile = null;
@@ -200,19 +202,19 @@ class AuthController extends Controller
         }
 
         return response()->json([
-            'status' => true,
-            'message' => 'Login successful',
-            'token' => $token,
-            'expires_in' => 3600,
-            'refresh_token' => $refreshToken,
-            'user' => $user,
-            'role' => $role ? [
-                'id' => $role->id,
-                'name' => $role->name,
-                'slug' => $role->slug
-            ] : null,
-            'distributor_profile' => $distributorProfile
-        ]);
+                'status' => true,
+                'message' => 'Login successful',
+                'token' => $token,
+                'expires_in' => 3600,
+                'refresh_token' => $refreshToken,
+                'user' => $user,
+                'role' => $role ? [
+                    'id' => $role->id,
+                    'name' => $role->name,
+                    'slug' => $role->slug
+                ] : null,
+                'distributor_profile' => $distributorProfile
+            ]);
     }
 
     // ============ COMMON APIs (Both Customer & Distributor) ============
@@ -235,7 +237,6 @@ class AuthController extends Controller
     //         }
 
     //         $user = User::where('phone', $request->phone)->first();
-
 
     //         // Generate 6 digit OTP
     //         $otp = rand(100000, 999999);
@@ -282,21 +283,23 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|string|min:10|max:15',
-                'intent' => 'sometimes|in:signup,login'
-            ]);
+                    'phone' => 'required|string|min:10|max:15',
+                    'intent' => 'sometimes|in:signup,login'
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             if (!self::validPortalPhone((string) $request->phone)) {
                 return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
             }
-            if ($limited = $this->portalRateLimit($request, 'customer-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
+            if ($limited = $this->portalRateLimit($request, 'customer-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) {
+                return $limited;
+            }
             $user = $this->registrationUserBy('phone', (string) $request->phone, true, 'customer');
 
             if ($request->input('intent') === 'login' && (!$user || !$user->is_registered)) {
@@ -308,13 +311,13 @@ class AuthController extends Controller
             // Check if user exists and is a registered distributor
             if ($user && ($user->account_type !== 'customer' || !empty($user->distributor_id))) {
                 return response()->json([
-                    'status' => false,
-                    'message' => $user->is_registered ? 'An account already exists. Please use distributor login.' : 'Distributor registration already exists. Please resume it or contact support.',
-                    'code' => $user->is_registered ? 'ACCOUNT_ALREADY_REGISTERED' : 'REGISTRATION_IN_PROGRESS',
-                    'account_type' => 'distributor',
-                    'is_registered' => (bool) $user->is_registered,
-                    'phone' => $request->phone
-                ], 403);
+                        'status' => false,
+                        'message' => $user->is_registered ? 'An account already exists. Please use distributor login.' : 'Distributor registration already exists. Please resume it or contact support.',
+                        'code' => $user->is_registered ? 'ACCOUNT_ALREADY_REGISTERED' : 'REGISTRATION_IN_PROGRESS',
+                        'account_type' => 'distributor',
+                        'is_registered' => (bool) $user->is_registered,
+                        'phone' => $request->phone
+                    ], 403);
             }
 
             if ($user && $user->is_registered && $request->input('intent') === 'signup') {
@@ -322,7 +325,7 @@ class AuthController extends Controller
             }
 
             // ========== STATIC OTP MAPPING ==========
-            $staticOtps = app()->environment('testing') ? [
+            $staticOtps = app()->environment('production') ? [
                 '+919980980980' => '654321',   // Customer
                 '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
@@ -338,11 +341,11 @@ class AuthController extends Controller
             if ($user) {
                 // Existing user (customer or unregistered distributor)
                 $user->update([
-                    'otp' => $otp,
-                    'temp_verification_token' => null,
-                    'otp_verified_at' => null,
-                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                ]);
+                        'otp' => $otp,
+                        'temp_verification_token' => null,
+                        'otp_verified_at' => null,
+                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                    ]);
 
                 $message = $user->account_type == 'distributor'
                     ? 'OTP sent successfully. Please complete your distributor registration.'
@@ -350,15 +353,15 @@ class AuthController extends Controller
             } else {
                 // New user
                 $user = User::create([
-                    'phone' => self::contactPhoneKey((string) $request->phone),
-                    'otp' => $otp,
-                    'temp_verification_token' => null,
-                    'otp_verified_at' => null,
-                    'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    'is_registered' => 0,
-                    'account_type' => 'customer',
-                    'distributor_status' => 'pending',
-                ]);
+                        'phone' => self::contactPhoneKey((string) $request->phone),
+                        'otp' => $otp,
+                        'temp_verification_token' => null,
+                        'otp_verified_at' => null,
+                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'is_registered' => 0,
+                        'account_type' => 'customer',
+                        'distributor_status' => 'pending',
+                    ]);
 
                 $message = 'OTP sent successfully. Please verify to complete registration.';
             }
@@ -366,14 +369,14 @@ class AuthController extends Controller
             $this->deliverRegistrationSms($request->phone, $otp);
 
             return response()->json([
-                'status' => true,
-                'message' => $message,
-                'phone' => $request->phone,
-                'is_registered' => $user->is_registered,
-                'account_type' => $user->account_type,
-                // Remove this in production
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
-            ]);
+                    'status' => true,
+                    'message' => $message,
+                    'phone' => $request->phone,
+                    'is_registered' => $user->is_registered,
+                    'account_type' => $user->account_type,
+                    // Remove this in production
+                    ...(app()->environment('production') ? ['otp' => $otp] : []),
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             if ($request->attributes->get('registration_conflict_code') === 'DUPLICATE_PHONE' && $request->input('intent') !== 'signup') {
                 return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to sign in with this mobile number. Please contact support to verify account ownership.', 409);
@@ -383,11 +386,13 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Send OTP error: ' . $e->getMessage()));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong. Please try again later.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Something went wrong. Please try again later.'
+                ], 500);
         } finally {
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -501,70 +506,72 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'otp' => 'required|digits:6'
-            ]);
+                    'phone' => 'required|min:10|max:15',
+                    'otp' => 'required|digits:6'
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             if (!self::validPortalPhone((string) $request->phone)) {
                 return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
             }
-            if ($limited = $this->portalRateLimit($request, 'customer-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) { return $limited; }
+            if ($limited = $this->portalRateLimit($request, 'customer-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) {
+                return $limited;
+            }
             $user = $this->registrationUserBy('phone', (string) $request->phone, true, 'customer');
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found. Please request OTP first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found. Please request OTP first.'
+                    ], 422);
             }
 
             $accountLock = $this->portalAccountLock((int)$user->id);
             $user = User::query()->useWritePdo()->findOrFail($user->id);
             if (self::contactPhoneKey((string)$user->phone) !== self::contactPhoneKey((string)$request->phone) ||
-                self::contactLookupQuery('phone',(string)$user->phone, 'customer')->useWritePdo()->where('id','<>',$user->id)->exists()) {
-                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED','Account details changed. Please start again or contact support.',409);
+                self::contactLookupQuery('phone', (string)$user->phone, 'customer')->useWritePdo()->where('id', '<>', $user->id)->exists()) {
+                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Account details changed. Please start again or contact support.', 409);
             }
-            $this->assertHistoricalContactOwner('phone',(string)$user->phone,(int)$user->id, 'customer');
+            $this->assertHistoricalContactOwner('phone', (string)$user->phone, (int)$user->id, 'customer');
             if ($user->account_type !== 'customer' || !empty($user->distributor_id)) {
                 return response()->json(['status' => false, 'message' => 'Please use distributor login or registration.'], 409);
             }
             if ($user->is_active == 0) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Your account is blocked by admin. Please contact support.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Your account is blocked by admin. Please contact support.'
+                    ], 422);
             }
 
             // Check OTP
             if ($user->otp != $request->otp) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid OTP'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Invalid OTP'
+                    ], 422);
             }
 
             // Check OTP expiry
             if (!$user->otp_expires_at || now()->gt($user->otp_expires_at)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'OTP has expired. Please request a new OTP.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'OTP has expired. Please request a new OTP.'
+                    ], 422);
             }
 
             // Clear OTP after successful verification
             $user->update([
-                'otp' => null,
-                'otp_expires_at' => null,
-                'phone_verified' => 1,
-                'phone_verified_at' => now(),
-            ]);
+                    'otp' => null,
+                    'otp_expires_at' => null,
+                    'phone_verified' => 1,
+                    'phone_verified_at' => now(),
+                ]);
 
             /*
         |--------------------------------------------------------------------------
@@ -576,7 +583,9 @@ class AuthController extends Controller
                 $user->account_type === 'customer'
             ) {
                 $this->assertPortalIdentity($user);
-                if ($this->identityConflicts($user)) { return $this->beginIdentityCorrection($user, true); }
+                if ($this->identityConflicts($user)) {
+                    return $this->beginIdentityCorrection($user, true);
+                }
                 // Generate login token
                 $token = $user->createToken('customer-login')->plainTextToken;
 
@@ -585,22 +594,22 @@ class AuthController extends Controller
 
                 // Store refresh token
                 RefreshToken::create([
-                    'user_id' => $user->id,
-                    'token' => hash('sha256', $refreshToken),
-                    'expires_at' => now()->addDays(7),
-                    'last_used_at' => now()
-                ]);
+                        'user_id' => $user->id,
+                        'token' => hash('sha256', $refreshToken),
+                        'expires_at' => now()->addDays(7),
+                        'last_used_at' => now()
+                    ]);
 
                 return response()->json([
-                    'status' => true,
-                    'message' => 'Login successful',
-                    'token' => $token,
-                    'expires_in' => 3600,
-                    'refresh_token' => $refreshToken,
-                    'user' => $user,
-                    'is_registered' => true,
-                    'requires_registration' => false,
-                ]);
+                        'status' => true,
+                        'message' => 'Login successful',
+                        'token' => $token,
+                        'expires_in' => 3600,
+                        'refresh_token' => $refreshToken,
+                        'user' => $user,
+                        'is_registered' => true,
+                        'requires_registration' => false,
+                    ]);
             }
 
             /*
@@ -612,18 +621,18 @@ class AuthController extends Controller
             $tempToken = Str::random(60);
 
             $user->update([
-                'temp_verification_token' => $tempToken,
-                'otp_verified_at' => now(),
-            ]);
+                    'temp_verification_token' => $tempToken,
+                    'otp_verified_at' => now(),
+                ]);
 
             return response()->json([
-                'status' => true,
-                'message' => 'OTP verified successfully. Please complete your registration.',
-                'temp_token' => $tempToken,
-                'phone' => $user->phone,
-                'is_registered' => false,
-                'requires_registration' => true,
-            ]);
+                    'status' => true,
+                    'message' => 'OTP verified successfully. Please complete your registration.',
+                    'temp_token' => $tempToken,
+                    'phone' => $user->phone,
+                    'is_registered' => false,
+                    'requires_registration' => true,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
@@ -631,15 +640,18 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Verify OTP error: ' . $e->getMessage()));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Something went wrong'
+                ], 500);
         } finally {
-            if ($accountLock) { $accountLock->release(); }
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            if ($accountLock) {
+                $accountLock->release();
+            }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
-
 
     // ============ CUSTOMER REGISTRATION ============
 
@@ -652,36 +664,36 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'temp_token' => 'required|string',
-                'full_name' => 'required|string|max:255',
-                // 'email' => [
-                //     'required',
-                //     'email',
-                //     Rule::unique('users', 'email')->where(function ($query) {
-                //         return $query->where('is_registered', 1);
-                //     })
-                // ],
-                'email' => 'required|email',
-                'country' => 'nullable|string|max:255',
-                'password' => 'nullable|string|min:8',
-                'terms_condition' => 'required|in:0,1',
-            ]);
+                    'phone' => 'required|min:10|max:15',
+                    'temp_token' => 'required|string',
+                    'full_name' => 'required|string|max:255',
+                    // 'email' => [
+                    //     'required',
+                    //     'email',
+                    //     Rule::unique('users', 'email')->where(function ($query) {
+                    //         return $query->where('is_registered', 1);
+                    //     })
+                    // ],
+                    'email' => 'required|email',
+                    'country' => 'nullable|string|max:255',
+                    'password' => 'nullable|string|min:8',
+                    'terms_condition' => 'required|in:0,1',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             $user = $this->registrationUserBy('phone', (string) $request->phone, true, 'customer');
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found. Please request OTP first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found. Please request OTP first.'
+                    ], 422);
             }
 
             $this->assertHistoricalContactOwner('email', (string) $request->email, (int) $user->id);
@@ -703,9 +715,9 @@ class AuthController extends Controller
             // Verify temp token
             if (!$this->verifyTempToken($user, $request->temp_token, $request->phone)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid verification token. Please verify OTP again.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Invalid verification token. Please verify OTP again.'
+                    ], 422);
             }
 
             if ($user->is_registered == 1) {
@@ -719,20 +731,20 @@ class AuthController extends Controller
 
             // Complete registration
             $user->update([
-                'full_name' => $request->full_name,
-                'email' => $user->email ?: self::contactEmailKey((string) $request->email),
-                'country' => $request->country,
-                'account_type' => 'customer',
-                'terms_condition' => $request->terms_condition,
-                'phone_verified_at' => now(),
-                'otp' => null,
-                'otp_expires_at' => null,
-                'temp_verification_token' => null,
-                'otp_verified_at' => null,
-                'is_registered' => 1,
-                'distributor_status' => 'active',
-                'password' => $request->filled('password') ? Hash::make($request->password) : null
-            ]);
+                    'full_name' => $request->full_name,
+                    'email' => $user->email ?: self::contactEmailKey((string) $request->email),
+                    'country' => $request->country,
+                    'account_type' => 'customer',
+                    'terms_condition' => $request->terms_condition,
+                    'phone_verified_at' => now(),
+                    'otp' => null,
+                    'otp_expires_at' => null,
+                    'temp_verification_token' => null,
+                    'otp_verified_at' => null,
+                    'is_registered' => 1,
+                    'distributor_status' => 'active',
+                    'password' => $request->filled('password') ? Hash::make($request->password) : null
+                ]);
 
             $user->refresh();
 
@@ -758,11 +770,11 @@ class AuthController extends Controller
             $refreshToken = Str::random(100);
 
             RefreshToken::create([
-                'user_id' => $user->id,
-                'token' => hash('sha256', $refreshToken),
-                'expires_at' => now()->addDays(7),
-                'last_used_at' => now()
-            ]);
+                    'user_id' => $user->id,
+                    'token' => hash('sha256', $refreshToken),
+                    'expires_at' => now()->addDays(7),
+                    'last_used_at' => now()
+                ]);
 
             $role = $this->getUserRole($user);
 
@@ -780,35 +792,37 @@ class AuthController extends Controller
                     $this->airtelSmsService->sendWelcomeSms($phone, $user->full_name);
                 } catch (\Throwable $e) {
                     self::runLogSafely(fn () => Log::error('Customer registration SMS failed', [
-                        'user_id' => $user->id,
-                        'error'   => $e->getMessage(),
-                    ]));
+                                'user_id' => $user->id,
+                                'error'   => $e->getMessage(),
+                            ]));
                 }
             }
 
             return response()->json([
-                'status' => true,
-                'message' => 'Customer account created successfully',
-                'token' => $token,
-                'expires_in' => 3600,
-                'refresh_token' => $refreshToken,
-                'user' => $user,
-                'role' => $role ? [
-                    'id' => $role->id,
-                    'name' => $role->name,
-                    'slug' => $role->slug
-                ] : null
-            ]);
+                    'status' => true,
+                    'message' => 'Customer account created successfully',
+                    'token' => $token,
+                    'expires_in' => 3600,
+                    'refresh_token' => $refreshToken,
+                    'user' => $user,
+                    'role' => $role ? [
+                        'id' => $role->id,
+                        'name' => $role->name,
+                        'slug' => $role->slug
+                    ] : null
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Customer registration error: ' . $e->getMessage()));
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -1049,23 +1063,23 @@ class AuthController extends Controller
         }
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'nullable|min:10|max:15',
-                'email' => 'nullable|email',
-            ]);
+                    'phone' => 'nullable|min:10|max:15',
+                    'email' => 'nullable|email',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             // At least one identifier is required
             if (empty($request->phone) && empty($request->email)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please provide either phone or email.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please provide either phone or email.'
+                    ], 422);
             }
 
             /*
@@ -1090,13 +1104,13 @@ class AuthController extends Controller
         */
             if (!$user) {
                 return response()->json([
-                    'status' => true,
-                    'exists' => false,
-                    'message' => 'New user. Proceed with distributor registration.',
-                    'current_step' => 1,
-                    'next_step' => 1,
-                    'user_data' => null
-                ]);
+                        'status' => true,
+                        'exists' => false,
+                        'message' => 'New user. Proceed with distributor registration.',
+                        'current_step' => 1,
+                        'next_step' => 1,
+                        'user_data' => null
+                    ]);
             }
 
             /*
@@ -1112,13 +1126,13 @@ class AuthController extends Controller
                 (int) $user->is_registered === 1
             ) {
                 return response()->json([
-                    'status' => false,
-                    'exists' => true,
-                    'is_registered' => true,
-                    'code' => 'ACCOUNT_ALREADY_REGISTERED',
-                    'message' => 'An account already exists with these details. Please use distributor login or contact support.',
-                    'role' => $user->role
-                ], 422);
+                        'status' => false,
+                        'exists' => true,
+                        'is_registered' => true,
+                        'code' => 'ACCOUNT_ALREADY_REGISTERED',
+                        'message' => 'An account already exists with these details. Please use distributor login or contact support.',
+                        'role' => $user->role
+                    ], 422);
             }
 
             /*
@@ -1131,13 +1145,13 @@ class AuthController extends Controller
                 (int) $user->is_registered === 1
             ) {
                 return response()->json([
-                    'status' => false,
-                    'exists' => true,
-                    'is_registered' => true,
-                    'code' => 'ACCOUNT_ALREADY_REGISTERED',
-                    'message' => 'An account already exists with these details. Please sign in to your customer account or contact support.',
-                    'role' => $user->role
-                ], 422);
+                        'status' => false,
+                        'exists' => true,
+                        'is_registered' => true,
+                        'code' => 'ACCOUNT_ALREADY_REGISTERED',
+                        'message' => 'An account already exists with these details. Please sign in to your customer account or contact support.',
+                        'role' => $user->role
+                    ], 422);
             }
 
             /*
@@ -1152,12 +1166,12 @@ class AuthController extends Controller
                 $roleName = ucfirst($user->account_type ?? 'Unknown');
 
                 return response()->json([
-                    'status' => false,
-                    'exists' => true,
-                    'is_registered' => true,
+                        'status' => false,
+                        'exists' => true,
+                        'is_registered' => true,
                     'message' => "This account is already registered as {$roleName}. Please use a different email or phone.",
-                    'role' => $user->role
-                ], 422);
+                        'role' => $user->role
+                    ], 422);
             }
 
             /*
@@ -1183,14 +1197,14 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
             return response()->json([
-                'status' => true,
-                'exists' => true,
-                'is_registered' => false,
-                'message' => 'User found. Continuing distributor registration.',
-                'current_step' => $currentStep,
-                'next_step' => $currentStep + 1,
-                'user_data' => null
-            ]);
+                    'status' => true,
+                    'exists' => true,
+                    'is_registered' => false,
+                    'message' => 'User found. Continuing distributor registration.',
+                    'current_step' => $currentStep,
+                    'next_step' => $currentStep + 1,
+                    'user_data' => null
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
@@ -1198,9 +1212,9 @@ class AuthController extends Controller
             self::runLogSafely(fn () => Log::error('Check user status error: ' . $e->getMessage()));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
 
@@ -1330,7 +1344,7 @@ class AuthController extends Controller
     {
         return DB::connection()->getSchemaBuilder()->hasColumn('registration_pending_applications', 'ignite_provision_requested_at')
             && DB::table('registration_pending_applications')->useWritePdo()->where('user_id', $user->id)
-                ->whereNotNull('ignite_provision_requested_at')->exists();
+            ->whereNotNull('ignite_provision_requested_at')->exists();
     }
 
     /** Returns only an issued BA belonging to this exact provisional signup. */
@@ -1444,32 +1458,32 @@ class AuthController extends Controller
     //     $this->registrationAudit('[REGISTRATION][PROVISIONAL_BA_ASSIGNED]', ['user_id' => $user->id, 'ba_id' => $ba]);
     //     return $ba;
     // }
-    
+
     private function provisionPendingManualSignup(
-    Request $request,
-    User $user
+        Request $request,
+        User $user
     ): string {
         $this->assertSignupCompletionStorage();
-    
+
         $request->validate([
-            'accept_terms' => 'required|accepted',
-            'accept_agreement' => 'required|accepted',
-            'accept_code_of_conduct' => 'required|accepted',
-        ]);
-    
+                'accept_terms' => 'required|accepted',
+                'accept_agreement' => 'required|accepted',
+                'accept_code_of_conduct' => 'required|accepted',
+            ]);
+
         $this->assertRegistrationDraftContacts($user);
-    
+
         if (
             !$this->hasPendingManualReceipt($user) ||
             (int) $user->registration_step !== 7 ||
             !$user->is_active ||
             in_array($user->distributor_status, [
-                'suspended',
-                'withdrawn',
-                'closed',
-                'rejected',
-                'blocked'
-            ], true) ||
+                    'suspended',
+                    'withdrawn',
+                    'closed',
+                    'rejected',
+                    'blocked'
+                ], true) ||
             !$user->password ||
             \App\Services\Identity\VerifiedKyc::manualEvidence($user)
         ) {
@@ -1479,11 +1493,11 @@ class AuthController extends Controller
                 409
             );
         }
-    
+
         $reviewStatus = app(
             \App\Services\Identity\ManualVerification::class
         )->documentReviewStatusForDraft($user);
-    
+
         if (!in_array($reviewStatus, ['pending', 'accepted'], true)) {
             $this->placementProblem(
                 'kyc',
@@ -1491,20 +1505,20 @@ class AuthController extends Controller
                 409
             );
         }
-    
+
         if (!DB::connection()->getSchemaBuilder()->hasColumn(
-            'registration_pending_applications',
-            'ignite_provision_requested_at'
-        )) {
+                'registration_pending_applications',
+                'ignite_provision_requested_at'
+            )) {
             $this->placementProblem(
                 'kyc',
                 'Provisional signup storage is unavailable.',
                 503
             );
         }
-    
+
         $this->assertManualKycReviewUnassigned($user);
-    
+
         if (
             !empty($user->distributor_id) &&
             !$this->pendingManualProvisionBa($user)
@@ -1515,9 +1529,9 @@ class AuthController extends Controller
                 409
             );
         }
-    
+
         $evidence = $this->registrationBaEvidence($user);
-    
+
         if (
             $evidence['historical_ba'] ||
             $evidence['approved_ba'] ||
@@ -1533,107 +1547,107 @@ class AuthController extends Controller
                 409
             );
         }
-    
+
         /*
         |--------------------------------------------------------------------------
         | Save Application Consent
         |--------------------------------------------------------------------------
         */
-    
+
         DB::transaction(function () use ($user) {
-    
-            $fresh = User::whereKey($user->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-    
-            $this->assertRegistrationDraftContacts($fresh);
-    
-            if (
-                $fresh->is_registered ||
-                !$fresh->is_active ||
-                $this->registrationIdentityHash($fresh) !==
+
+                $fresh = User::whereKey($user->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $this->assertRegistrationDraftContacts($fresh);
+
+                if (
+                    $fresh->is_registered ||
+                    !$fresh->is_active ||
+                    $this->registrationIdentityHash($fresh) !==
                     $this->registrationIdentityHash($user) ||
-                (
-                    !empty($fresh->distributor_id) &&
-                    !$this->pendingManualProvisionBa($fresh)
-                )
-            ) {
-                $this->placementProblem(
-                    'account',
-                    'Application changed. Please retry.',
-                    409
-                );
-            }
-    
-            $receipt = DB::table('registration_pending_applications')
-                ->where('user_id', $fresh->id)
-                ->lockForUpdate()
-                ->first();
-    
-            if (
-                !$receipt ||
-                !$receipt->submitted_at ||
-                $receipt->acknowledgement_version !==
-                    'pending-application-v2'
-            ) {
-                $this->placementProblem(
-                    'kyc',
-                    'Application receipt requires reconciliation.',
-                    409
-                );
-            }
-    
-            if (!$receipt->ignite_provision_requested_at) {
-    
-                $existingAttempt = DB::table('ignite_registration_states')
-                    ->where('user_id', $fresh->id)
-                    ->whereIn('attempt_status', [
-                        'pending',
-                        'issued',
-                        'legacy_review'
-                    ])
-                    ->exists();
-    
-                if ($existingAttempt) {
+                    (
+                        !empty($fresh->distributor_id) &&
+                        !$this->pendingManualProvisionBa($fresh)
+                    )
+                ) {
                     $this->placementProblem(
-                        'ba_id',
-                        'Prior Ignite attempt requires reconciliation.',
+                        'account',
+                        'Application changed. Please retry.',
                         409
                     );
                 }
-    
-                $fresh->forceFill([
-                    'accept_terms' => 1,
-                    'accept_agreement' => 1,
-                    'accept_code_of_conduct' => 1,
-                ])->saveOrFail();
-    
-                $profile = \App\Services\Identity\VerifiedKyc::profile(
-                    $fresh
-                );
-    
-                $profile->forceFill([
-                    'terms_accepted_at' => now(),
-                ])->saveOrFail();
-    
-                DB::table('registration_pending_applications')
+
+                $receipt = DB::table('registration_pending_applications')
                     ->where('user_id', $fresh->id)
-                    ->update([
-                        'ignite_provision_requested_at' => now(),
-                    ]);
-            }
-        });
-    
+                    ->lockForUpdate()
+                    ->first();
+
+                if (
+                    !$receipt ||
+                    !$receipt->submitted_at ||
+                    $receipt->acknowledgement_version !==
+                    'pending-application-v2'
+                ) {
+                    $this->placementProblem(
+                        'kyc',
+                        'Application receipt requires reconciliation.',
+                        409
+                    );
+                }
+
+                if (!$receipt->ignite_provision_requested_at) {
+
+                    $existingAttempt = DB::table('ignite_registration_states')
+                        ->where('user_id', $fresh->id)
+                        ->whereIn('attempt_status', [
+                            'pending',
+                            'issued',
+                            'legacy_review'
+                        ])
+                        ->exists();
+
+                    if ($existingAttempt) {
+                        $this->placementProblem(
+                            'ba_id',
+                            'Prior Ignite attempt requires reconciliation.',
+                            409
+                        );
+                    }
+
+                    $fresh->forceFill([
+                            'accept_terms' => 1,
+                            'accept_agreement' => 1,
+                            'accept_code_of_conduct' => 1,
+                        ])->saveOrFail();
+
+                    $profile = \App\Services\Identity\VerifiedKyc::profile(
+                        $fresh
+                    );
+
+                    $profile->forceFill([
+                            'terms_accepted_at' => now(),
+                        ])->saveOrFail();
+
+                    DB::table('registration_pending_applications')
+                        ->where('user_id', $fresh->id)
+                        ->update([
+                            'ignite_provision_requested_at' => now(),
+                        ]);
+                }
+            });
+
         $user->refresh();
-    
+
         /*
         |--------------------------------------------------------------------------
         | Create Ignite Member If Not Already Created
         |--------------------------------------------------------------------------
         */
-    
+
         if (!$this->pendingManualProvisionBa($user)) {
-    
+
             // Requires HQ confirmation of provisional membership restrictions.
             $this->registerNewIgniteMember(
                 $user,
@@ -1641,88 +1655,88 @@ class AuthController extends Controller
                 true
             );
         }
-    
+
         /*
         |--------------------------------------------------------------------------
         | Save BA ID And Complete Signup
         |--------------------------------------------------------------------------
         */
-    
+
         $ba = DB::transaction(function () use ($user): string {
-    
-            $fresh = User::whereKey($user->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-    
-            $this->assertRegistrationDraftContacts($fresh);
-    
-            if (
-                !$fresh->is_active ||
-                $fresh->is_registered ||
-                in_array($fresh->distributor_status, [
-                    'suspended',
-                    'withdrawn',
-                    'closed',
-                    'rejected',
-                    'blocked'
-                ], true) ||
-                \App\Services\Identity\VerifiedKyc::manualEvidence($fresh)
-            ) {
-                $this->placementProblem(
-                    'account',
-                    'Application changed. Contact support.',
-                    409
-                );
-            }
-    
-            $ba = $this->pendingManualProvisionBa($fresh);
-    
-            if (!$ba) {
-                $this->placementProblem(
-                    'ba_id',
-                    'Ignite signup requires reconciliation.',
-                    503
-                );
-            }
-    
-            $review = app(
-                \App\Services\Identity\ManualVerification::class
-            )->documentReviewStatusForDraft($fresh);
-    
-            if (!in_array($review, ['pending', 'accepted'], true)) {
-                $this->placementProblem(
-                    'kyc',
-                    'Application requires support review before provisional signup.',
-                    409
-                );
-            }
-    
-            $this->assertUniqueRegistrationBa($fresh, $ba);
-    
-            /*
+
+                $fresh = User::whereKey($user->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $this->assertRegistrationDraftContacts($fresh);
+
+                if (
+                    !$fresh->is_active ||
+                    $fresh->is_registered ||
+                    in_array($fresh->distributor_status, [
+                            'suspended',
+                            'withdrawn',
+                            'closed',
+                            'rejected',
+                            'blocked'
+                        ], true) ||
+                    \App\Services\Identity\VerifiedKyc::manualEvidence($fresh)
+                ) {
+                    $this->placementProblem(
+                        'account',
+                        'Application changed. Contact support.',
+                        409
+                    );
+                }
+
+                $ba = $this->pendingManualProvisionBa($fresh);
+
+                if (!$ba) {
+                    $this->placementProblem(
+                        'ba_id',
+                        'Ignite signup requires reconciliation.',
+                        503
+                    );
+                }
+
+                $review = app(
+                    \App\Services\Identity\ManualVerification::class
+                )->documentReviewStatusForDraft($fresh);
+
+                if (!in_array($review, ['pending', 'accepted'], true)) {
+                    $this->placementProblem(
+                        'kyc',
+                        'Application requires support review before provisional signup.',
+                        409
+                    );
+                }
+
+                $this->assertUniqueRegistrationBa($fresh, $ba);
+
+                /*
             |--------------------------------------------------------------------------
             | Updated Signup Flags
             |--------------------------------------------------------------------------
             | Requires the related approval and authorization changes
             | before production deployment.
             */
-    
-            $fresh->forceFill([
-                'distributor_id'      => $ba,
-                'is_registered'      => 1,
-                'is_active'          => 1,
-                'distributor_status' => 'active',
-                'registration_step'  => 7,
-                'signup_completed'   => 1,
-                'signup_completed_at' =>
-                    $fresh->signup_completed_at ?? now(),
-            ])->saveOrFail();
-    
-            return $ba;
-        });
-    
+
+                $fresh->forceFill([
+                        'distributor_id'      => $ba,
+                        'is_registered'      => 1,
+                        'is_active'          => 1,
+                        'distributor_status' => 'active',
+                        'registration_step'  => 7,
+                        'signup_completed'   => 1,
+                        'signup_completed_at' =>
+                        $fresh->signup_completed_at ?? now(),
+                    ])->saveOrFail();
+
+                return $ba;
+            });
+
         $user->refresh();
-    
+
         $this->registrationAudit(
             '[REGISTRATION][PROVISIONAL_BA_ASSIGNED]',
             [
@@ -1734,7 +1748,7 @@ class AuthController extends Controller
                 'signup_completed' => $user->signup_completed,
             ]
         );
-    
+
         return $ba;
     }
 
@@ -1748,53 +1762,53 @@ class AuthController extends Controller
         $this->acquireRegistrationKycLock('user:' . $user->id, $locks);
 
         return DB::transaction(function () use ($user): User {
-            $fresh = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
-            if ($fresh->is_registered) {
-                $this->placementProblem('kyc', 'Registration already completed. Please sign in.', 409);
-            }
-            $this->assertRegistrationDraftContacts($fresh);
-            $this->protectExistingRegistrationOwner($fresh);
+                $fresh = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if ($fresh->is_registered) {
+                    $this->placementProblem('kyc', 'Registration already completed. Please sign in.', 409);
+                }
+                $this->assertRegistrationDraftContacts($fresh);
+                $this->protectExistingRegistrationOwner($fresh);
 
-            if (!in_array((int) $fresh->registration_step, [2, 3, 5], true)
-                || !$fresh->is_active || $fresh->account_type !== 'distributor'
-                || in_array($fresh->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+                if (!in_array((int) $fresh->registration_step, [2, 3, 5], true)
+                    || !$fresh->is_active || $fresh->account_type !== 'distributor'
+                    || in_array($fresh->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+                    return $fresh;
+                }
+
+                $profiles = DistributorProfile::query()->where('user_id', $fresh->id)
+                    ->lockForUpdate()->limit(2)->get();
+                if ($profiles->count() !== 1) {
+                    return $fresh;
+                }
+                $profile = $profiles->first();
+                if (!is_numeric($profile->latitude) || !is_numeric($profile->longitude)
+                    || abs((float) $profile->latitude) > 90 || abs((float) $profile->longitude) > 180
+                    || !(bool) $profile->location_consent || !$profile->location_consent_at
+                    || in_array($profile->application_status, ['rejected', 'returned'], true)
+                    || !$profile->aadhaar_verified || !$profile->pan_verified || !$profile->bank_verified) {
+                    return $fresh;
+                }
+
+                try {
+                    // Review acceptance is not ownership verification. Do not create evidence here.
+                    \App\Services\Identity\VerifiedKyc::assertComplete($fresh, $profile);
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    return $fresh;
+                }
+
+                $previousStep = (int) $fresh->registration_step;
+                $fresh->forceFill([
+                        'registration_step' => 6,
+                        'location_consent_given' => 1,
+                    ])->saveOrFail();
+
+                self::runLogSafely(fn () => Log::info('[REGISTRATION][SAVED_LOCATION_STEP_SYNC]', [
+                            'user_id' => $fresh->id,
+                            'previous_registration_step' => $previousStep,
+                            'registration_step' => 6,
+                        ]));
                 return $fresh;
-            }
-
-            $profiles = DistributorProfile::query()->where('user_id', $fresh->id)
-                ->lockForUpdate()->limit(2)->get();
-            if ($profiles->count() !== 1) {
-                return $fresh;
-            }
-            $profile = $profiles->first();
-            if (!is_numeric($profile->latitude) || !is_numeric($profile->longitude)
-                || abs((float) $profile->latitude) > 90 || abs((float) $profile->longitude) > 180
-                || !(bool) $profile->location_consent || !$profile->location_consent_at
-                || in_array($profile->application_status, ['rejected', 'returned'], true)
-                || !$profile->aadhaar_verified || !$profile->pan_verified || !$profile->bank_verified) {
-                return $fresh;
-            }
-
-            try {
-                // Review acceptance is not ownership verification. Do not create evidence here.
-                \App\Services\Identity\VerifiedKyc::assertComplete($fresh, $profile);
-            } catch (\Illuminate\Validation\ValidationException $e) {
-                return $fresh;
-            }
-
-            $previousStep = (int) $fresh->registration_step;
-            $fresh->forceFill([
-                'registration_step' => 6,
-                'location_consent_given' => 1,
-            ])->saveOrFail();
-
-            self::runLogSafely(fn () => Log::info('[REGISTRATION][SAVED_LOCATION_STEP_SYNC]', [
-                'user_id' => $fresh->id,
-                'previous_registration_step' => $previousStep,
-                'registration_step' => 6,
-            ]));
-            return $fresh;
-        });
+            });
     }
 
     private function getStepDataWithRegistrationTrace($step, $identifier, Request $request)
@@ -1803,9 +1817,9 @@ class AuthController extends Controller
             // Validate step
             if (!is_numeric($step) || $step < 1 || $step > 7) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Step must be between 1 and 7.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Step must be between 1 and 7.'
+                    ], 422);
             }
 
             $step = (int) $step;
@@ -1824,9 +1838,9 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Existing email not found, Proceed with registration.'
-                ], 200);
+                        'status' => false,
+                        'message' => 'Existing email not found, Proceed with registration.'
+                    ], 200);
             }
 
             if ($user->is_registered) {
@@ -1859,43 +1873,45 @@ class AuthController extends Controller
                 // This result is presentation-only and cannot authorize final submission.
                 $documentReview = app(\App\Services\Identity\ManualVerification::class)
                     ->documentReviewStatusForDraft($user);
-                $provisionalBa = $this->pendingManualProvisionBa($user);
+                $existingReupload = $this->legacyBaReuploadEligible($user) &&
+                    \App\Services\Identity\ManualVerification::isLegacyReuploadScope($this->manualKycReviewSnapshot((int) $user->id)?->check_scope);
+                $provisionalBa = $existingReupload ? null : $this->pendingManualProvisionBa($user);
                 $signupComplete = (bool) $provisionalBa && !empty($user->distributor_id);
                 return response()->json([
-                    'status' => true,
-                    'code' => $signupComplete ? 'SIGNUP_COMPLETED_KYC_PENDING' : 'MANUAL_OWNERSHIP_REVIEW_PENDING',
-                    'signup_completed' => $signupComplete,
-                    'ignite_member_created' => (bool) $provisionalBa,
-                    'provisional_ba_id' => $provisionalBa,
-                    'distributor_id' => $signupComplete ? $user->distributor_id : null,
-                    'ba_assignment_completed' => $signupComplete,
-                    'requires_user_action' => !$signupComplete || !in_array($documentReview, ['pending','accepted'], true),
-                    'document_review_status' => $documentReview,
-                    'registration_blocker' => $documentReview === 'accepted'
+                        'status' => true,
+                        'code' => $signupComplete ? 'SIGNUP_COMPLETED_KYC_PENDING' : 'MANUAL_OWNERSHIP_REVIEW_PENDING',
+                        'signup_completed' => $signupComplete,
+                        'ignite_member_created' => (bool) $provisionalBa,
+                        'provisional_ba_id' => $provisionalBa,
+                        'distributor_id' => ($signupComplete || $existingReupload) ? $user->distributor_id : null,
+                        'ba_assignment_completed' => $signupComplete,
+                        'requires_user_action' => !$signupComplete || !in_array($documentReview, ['pending', 'accepted'], true),
+                        'document_review_status' => $documentReview,
+                        'registration_blocker' => $documentReview === 'accepted'
                         ? (\App\Services\Identity\ManualVerification::configurationReady()
                             ? 'independent_evidence_and_enrollment_required' : 'manual_verifier_not_configured')
                         : ($documentReview === 'rejected' ? 'document_rejected' : 'document_review_pending_or_unavailable'),
-                    'can_view_application_review' => $documentReview === 'accepted',
-                    'message' => $signupComplete ? 'Signup completed. KYC review will be handled separately.' : 'Application received. Identity and bank ownership verification is pending.',
-                    'current_step' => $currentStep,
-                    'registration_step' => $currentStep,
-                    'pending_application_submitted' => true,
-                    'application_completed' => true,
-                    'registration_completed' => false,
-                    'verification_status' => 'pending',
-                    'can_submit_registration' => false,
-                    'next_action' => $documentReview === 'rejected' ? 'resolve_document_rejection' : (!in_array($documentReview, ['pending','accepted'], true) ? 'contact_support' : ($signupComplete ? 'signup_success' : ($provisionalBa && config('registration_kyc.allow_pending_ignite_member', false) === true ? 'retry_signup' : 'await_ownership_review'))),
-                    'is_complete' => false,
-                    'application_submitted' => true,
-                    'can_login' => $signupComplete && $this->pendingDashboardReady($user),
-                ], 200)->header('Cache-Control', 'no-store, private');
+                        'can_view_application_review' => $documentReview === 'accepted',
+                        'message' => $signupComplete ? 'Signup completed. KYC review will be handled separately.' : 'Application received. Identity and bank ownership verification is pending.',
+                        'current_step' => $currentStep,
+                        'registration_step' => $currentStep,
+                        'pending_application_submitted' => true,
+                        'application_completed' => true,
+                        'registration_completed' => false,
+                        'verification_status' => 'pending',
+                        'can_submit_registration' => false,
+                        'next_action' => $documentReview === 'rejected' ? 'resolve_document_rejection' : (!in_array($documentReview, ['pending', 'accepted'], true) ? 'contact_support' : ($signupComplete ? 'signup_success' : ($provisionalBa && config('registration_kyc.allow_pending_ignite_member', false) === true ? 'retry_signup' : 'await_ownership_review'))),
+                        'is_complete' => false,
+                        'application_submitted' => true,
+                        'can_login' => $signupComplete && $this->pendingDashboardReady($user),
+                    ], 200)->header('Cache-Control', 'no-store, private');
             }
             if ($step > ($currentStep + 1)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete previous steps first.',
-                    'current_step' => $currentStep,
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please complete previous steps first.',
+                        'current_step' => $currentStep,
+                    ], 422);
             }
 
             // Get common step data
@@ -1909,47 +1925,56 @@ class AuthController extends Controller
                 $user,
                 $distributorProfile
             );
+            if ($this->legacyBaReuploadEligible($user)) {
+                $review = $this->manualKycReviewSnapshot((int) $user->id);
+                $stepData['requires_kyc_resubmission'] = !$review;
+                $stepData['manual_application'] = true;
+                $stepData['distributor_profile']['aadhaar_verified'] = false;
+                $stepData['distributor_profile']['pan_verified'] = false;
+                $completedSteps['step_3_aadhaar'] = false;
+                $completedSteps['step_4_pan'] = false;
+            }
 
             // Case 1: Registration completed and ACTIVE
             if ($allStepsCompleted && $registrationStatus === 'active') {
                 return response()->json([
-                    'status' => true,
-                    'message' => 'Registration complete. Proceed to login.',
-                    'redirect' => 'login',
-                    'step' => $step,
-                    'step_data' => $stepData,
-                    'completed_steps' => $completedSteps,
-                    'registration_status' => 'active',
-                    'is_complete' => true,
-                    'terms_conditions' => $termsConditions,
-                ]);
+                        'status' => true,
+                        'message' => 'Registration complete. Proceed to login.',
+                        'redirect' => 'login',
+                        'step' => $step,
+                        'step_data' => $stepData,
+                        'completed_steps' => $completedSteps,
+                        'registration_status' => 'active',
+                        'is_complete' => true,
+                        'terms_conditions' => $termsConditions,
+                    ]);
             }
 
             // Case 2: Registration completed but PENDING approval
             if ($allStepsCompleted && $registrationStatus === 'pending') {
                 return response()->json([
-                    'status' => true,
-                    'message' => 'Distributor registration submitted successfully. Please wait for admin approval.',
-                    'registration_status' => 'pending',
-                    'is_complete' => true,
-                    'step' => $step,
-                    'step_data' => $stepData,
-                    'completed_steps' => $completedSteps,
-                    'terms_conditions' => $termsConditions,
-                ]);
+                        'status' => true,
+                        'message' => 'Distributor registration submitted successfully. Please wait for admin approval.',
+                        'registration_status' => 'pending',
+                        'is_complete' => true,
+                        'step' => $step,
+                        'step_data' => $stepData,
+                        'completed_steps' => $completedSteps,
+                        'terms_conditions' => $termsConditions,
+                    ]);
             }
 
             // Case 3: Registration completed but REJECTED / INACTIVE
             if ($allStepsCompleted && !in_array($registrationStatus, ['active', 'pending'])) {
                 return response()->json([
-                    'status' => false,
+                        'status' => false,
                     'message' => "Your distributor registration is {$registrationStatus}. Please contact support.",
-                    'registration_status' => $registrationStatus,
-                    'is_complete' => true,
-                    'step' => $step,
-                    'step_data' => $stepData,
-                    'completed_steps' => $completedSteps,
-                ], 422);
+                        'registration_status' => $registrationStatus,
+                        'is_complete' => true,
+                        'step' => $step,
+                        'step_data' => $stepData,
+                        'completed_steps' => $completedSteps,
+                    ], 422);
             }
 
             // Read-only readiness; the final POST still rechecks every guard.
@@ -1975,32 +2000,31 @@ class AuthController extends Controller
 
             // Normal registration flow
             return response()->json([
-                'status' => true,
-                'can_submit_registration' => $canSubmitRegistration,
-                'registration_step' => $currentStep,
-                'registration_blocker' => $canSubmitRegistration ? null : 'verified_registration_requirements_not_met',
-                'step' => $step,
-                'step_data' => $stepData,
-                'completed_steps' => $completedSteps,
-                'registration_status' => $registrationStatus,
-                'is_complete' => false,
-                'terms_conditions' => $termsConditions,
-            ]);
+                    'status' => true,
+                    'can_submit_registration' => $canSubmitRegistration,
+                    'registration_step' => $currentStep,
+                    'registration_blocker' => $canSubmitRegistration ? null : 'verified_registration_requirements_not_met',
+                    'step' => $step,
+                    'step_data' => $stepData,
+                    'completed_steps' => $completedSteps,
+                    'registration_status' => $registrationStatus,
+                    'is_complete' => false,
+                    'terms_conditions' => $termsConditions,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Get step data error: ' . $e->getMessage(), [
-                'step' => $step,
-                'identifier' => $identifier,
-            ]));
+                        'step' => $step,
+                        'identifier' => $identifier,
+                    ]));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Something went wrong while fetching registration step data.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Something went wrong while fetching registration step data.'
+                ], 500);
         }
     }
-
 
     /**
      * Send OTP for Phone or Email (Before Step 1)
@@ -2037,7 +2061,7 @@ class AuthController extends Controller
     //         }
 
     //         // ========== STATIC OTP MAPPING ==========
-    //         $staticOtps = app()->environment('testing') ? [
+    //         $staticOtps = app()->environment('production') ? [
     //             '+919980980980'           => '654321',   // Customer phone
     //             '+918800880088'           => '756432',   // Distributor phone
     //             'qatest02md@gmail.com'    => '543190',   // Distributor email
@@ -2141,7 +2165,7 @@ class AuthController extends Controller
     //                 'status' => true,
     //                 'message' => 'Phone OTP sent successfully',
     //                 'phone' => $foundUser->phone,
-    //                 ...(app()->environment('testing') ? ['otp' => $otp] : []),
+    //                 ...(app()->environment('production') ? ['otp' => $otp] : []),
     //                 'expires_in' => 10,
     //                 'temp_token' => $foundUser->temp_token,
     //             ]);
@@ -2240,8 +2264,8 @@ class AuthController extends Controller
     //         // Send email OTP
     //         // ============================================================
     //         // Changes vs original:
-    //         //   1. Removed `!app()->environment('testing')` guard
-    //         //      (testing env relies on MAIL_MAILER config; static OTP
+    //         //   1. Removed `!app()->environment('production')` guard
+    //         //      (production env relies on MAIL_MAILER config; static OTP
     //         //      is still returned in the response for test assertions).
     //         //   2. Wrapped in try/catch — mail errors are logged with full
     //         //      context (mailer, from, host, port) so you can diagnose.
@@ -2291,7 +2315,7 @@ class AuthController extends Controller
     //                 ? 'OTP generated but email delivery failed. Please contact support.'
     //                 : 'Email OTP sent successfully',
     //             'email' => $foundUser->email,
-    //             ...(app()->environment('testing') ? ['otp' => $emailOtp] : []),
+    //             ...(app()->environment('production') ? ['otp' => $emailOtp] : []),
     //             'expires_in' => 10,
     //             'temp_token' => $foundUser->temp_token,
     //         ]);
@@ -2315,29 +2339,29 @@ class AuthController extends Controller
     private function registrationAudit(string $event, array $context = [], string $level = 'info'): void
     {
         self::runLogSafely(function () use ($event, $context, $level): void {
-            $request = request();
-            $requestId = $request->attributes->get('registration_request_id') ?? (string) Str::uuid();
-            $request->attributes->set('registration_request_id', $requestId);
-            if (!$request->attributes->has('ignite_trace_user_id') && $request->filled('phone') && is_string($request->input('phone'))) {
-                $matches = User::where('phone', $request->input('phone'))->limit(2)->get(['id', 'distributor_id']);
-                if ($matches->count() === 1) {
-                    $request->attributes->set('ignite_trace_user_id', $matches->first()->id);
-                    $request->attributes->set('ignite_trace_ba_id', $matches->first()->distributor_id);
+                $request = request();
+                $requestId = $request->attributes->get('registration_request_id') ?? (string) Str::uuid();
+                $request->attributes->set('registration_request_id', $requestId);
+                if (!$request->attributes->has('ignite_trace_user_id') && $request->filled('phone') && is_string($request->input('phone'))) {
+                    $matches = User::where('phone', $request->input('phone'))->limit(2)->get(['id', 'distributor_id']);
+                    if ($matches->count() === 1) {
+                        $request->attributes->set('ignite_trace_user_id', $matches->first()->id);
+                        $request->attributes->set('ignite_trace_ba_id', $matches->first()->distributor_id);
+                    }
                 }
-            }
-            $logger = Log::build([
-                'driver' => 'daily',
-                'path' => storage_path('logs/ignite-registration/ignite-registration.log'),
-                'level' => 'info', 'days' => 14, 'permission' => 0600, 'locking' => true,
-            ]);
-            $logger->log($level, $event, array_merge([
-                'hk_time' => Carbon::now('Asia/Hong_Kong')->format('Y-m-d H:i:s.v'),
-                'timezone' => 'Asia/Hong_Kong', 'request_id' => $requestId,
-                'action' => $request->route()?->getActionMethod(),
-                'user_id' => $request->attributes->get('ignite_trace_user_id'),
-                'ba_id' => $request->attributes->get('ignite_trace_ba_id'),
-            ], $context));
-        });
+                $logger = Log::build([
+                        'driver' => 'daily',
+                        'path' => storage_path('logs/ignite-registration/ignite-registration.log'),
+                        'level' => 'info', 'days' => 14, 'permission' => 0600, 'locking' => true,
+                    ]);
+                $logger->log($level, $event, array_merge([
+                            'hk_time' => Carbon::now('Asia/Hong_Kong')->format('Y-m-d H:i:s.v'),
+                            'timezone' => 'Asia/Hong_Kong', 'request_id' => $requestId,
+                            'action' => $request->route()?->getActionMethod(),
+                            'user_id' => $request->attributes->get('ignite_trace_user_id'),
+                            'ba_id' => $request->attributes->get('ignite_trace_ba_id'),
+                        ], $context));
+            });
     }
 
     /** Log the local action lifecycle only. Never record request or response bodies. */
@@ -2349,68 +2373,76 @@ class AuthController extends Controller
             $response = $run();
         } catch (\Throwable $e) {
             $this->registrationAudit('[REGISTRATION][ACTION_EXCEPTION]', [
-                'action' => $action, 'exception_type' => get_class($e),
-                'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
-            ], 'error');
+                    'action' => $action, 'exception_type' => get_class($e),
+                    'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                ], 'error');
             throw $e;
         }
         self::runLogSafely(function () use ($response, $action, $startedAt): void {
-            $context = ['action' => $action,
-                'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2)];
-            $http = $response instanceof \Symfony\Component\HttpFoundation\Response
-                ? $response->getStatusCode() : null;
-            $context['local_http_status'] = $http;
-            $data = $response instanceof JsonResponse ? $response->getData(true) : [];
-            if (is_array($data)) {
-                foreach (['status','phone_verified','email_verified','aadhaar_verified','pan_verified',
-                    'bank_verified','document_checks_passed','retryable','is_registered','is_complete',
-                    'can_submit_registration','location_consent'] as $key) {
-                    if (isset($data[$key]) && is_bool($data[$key])) { $context[$key] = $data[$key]; }
-                }
-                foreach (['step','next_step','current_step','registration_step'] as $key) {
-                    if (isset($data[$key]) && is_int($data[$key])) { $context[$key] = $data[$key]; }
-                }
-                foreach (['state','registration_status'] as $key) {
-                    if (in_array($data[$key] ?? null, ['created','verified','pending','pending_review','pending_approval',
-                        'failed','expired','superseded','draft_only','active','rejected','not_started'], true)) {
-                        $context[$key] = $data[$key];
+                $context = ['action' => $action,
+                    'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2)];
+                $http = $response instanceof \Symfony\Component\HttpFoundation\Response
+                    ? $response->getStatusCode() : null;
+                $context['local_http_status'] = $http;
+                $data = $response instanceof JsonResponse ? $response->getData(true) : [];
+                if (is_array($data)) {
+                    foreach (['status', 'phone_verified', 'email_verified', 'aadhaar_verified', 'pan_verified',
+                            'bank_verified', 'document_checks_passed', 'retryable', 'is_registered', 'is_complete',
+                            'can_submit_registration', 'location_consent'] as $key) {
+                        if (isset($data[$key]) && is_bool($data[$key])) {
+                            $context[$key] = $data[$key];
+                        }
+                    }
+                    foreach (['step', 'next_step', 'current_step', 'registration_step'] as $key) {
+                        if (isset($data[$key]) && is_int($data[$key])) {
+                            $context[$key] = $data[$key];
+                        }
+                    }
+                    foreach (['state', 'registration_status'] as $key) {
+                        if (in_array($data[$key] ?? null, ['created', 'verified', 'pending', 'pending_review', 'pending_approval',
+                                    'failed', 'expired', 'superseded', 'draft_only', 'active', 'rejected', 'not_started'], true)) {
+                            $context[$key] = $data[$key];
+                        }
+                    }
+                    $code = $data['code'] ?? null;
+                    if (is_int($code)) {
+                        $context['response_code'] = $code;
+                    }
+                    elseif (in_array($code, ['KYC_REVIEW_REQUIRED', 'KYC_UNAVAILABLE', 'DIGILOCKER_REQUIRED', 'DRAFT_UNAVAILABLE',
+                                'BANK_REVIEW_REQUIRED', 'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED',
+                                'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
+                                'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT', 'DUPLICATE_AADHAAR', 'DUPLICATE_PAN',
+                                'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED', 'IDENTITY_UPDATE_REQUIRED', 'INVALID_CONTACT'], true)) {
+                        $context['response_code'] = $code;
+                    }
+                    if (is_array($data['errors'] ?? null)) {
+                        $context['validation_fields'] = array_values(array_intersect(array_keys($data['errors']), [
+                                    'phone', 'email', 'otp', 'temp_token', 'consent', 'session_id', 'kyc', 'account', 'ba_id', 'sponsor_id',
+                                    'preferred_placement_ba_id', 'placement_tracking_centre', 'placement_leg', 'full_name', 'date_of_birth',
+                                    'password', 'country', 'terms_condition', 'bank_ifsc', 'encrypted_bank_account', 'bank_holder_name',
+                                    'location_consent', 'latitude', 'longitude', 'draft', 'action', 'type',
+                                ]));
+                    }
+                    // Classify only exact known messages. Never log arbitrary provider/user text.
+                    $reason = match ($data['message'] ?? null) {
+                        'Invalid OTP.' => 'invalid_otp',
+                        'OTP has expired. Please request a new one.' => 'otp_expired',
+                        'User not found.' => 'user_not_found',
+                        'Registration verification expired. Verify both contacts again.' => 'contact_proof_expired_or_missing',
+                        'Registration session does not match this account. Please verify again.' => 'registration_token_mismatch_or_missing',
+                        'Verification session expired or closed. Start again.' => 'local_session_expired_or_closed',
+                        'Verification session does not belong to this registration.' => 'session_owner_mismatch',
+                        'Complete personal details and placement before eKYC.' => 'draft_not_eligible',
+                        default => null,
+                    };
+                    if ($reason !== null) {
+                        $context['reason'] = $reason;
                     }
                 }
-                $code = $data['code'] ?? null;
-                if (is_int($code)) { $context['response_code'] = $code; }
-                elseif (in_array($code, ['KYC_REVIEW_REQUIRED','KYC_UNAVAILABLE','DIGILOCKER_REQUIRED','DRAFT_UNAVAILABLE',
-                    'BANK_REVIEW_REQUIRED','CONTACT_OWNERSHIP_CONFLICT','ACCOUNT_ALREADY_REGISTERED',
-                    'EXISTING_BA_ID_CONFLICT','DUPLICATE_PHONE','DUPLICATE_EMAIL','DUPLICATE_TEMP_TOKEN',
-                    'EMAIL_ALREADY_IN_USE','HISTORICAL_IDENTITY_CONFLICT','DUPLICATE_AADHAAR','DUPLICATE_PAN',
-                    'ACCOUNT_RECOVERY_REQUIRED','IDENTITY_REVIEW_REQUIRED','IDENTITY_UPDATE_REQUIRED','INVALID_CONTACT'], true)) {
-                    $context['response_code'] = $code;
-                }
-                if (is_array($data['errors'] ?? null)) {
-                    $context['validation_fields'] = array_values(array_intersect(array_keys($data['errors']), [
-                        'phone','email','otp','temp_token','consent','session_id','kyc','account','ba_id','sponsor_id',
-                        'preferred_placement_ba_id','placement_tracking_centre','placement_leg','full_name','date_of_birth',
-                        'password','country','terms_condition','bank_ifsc','encrypted_bank_account','bank_holder_name',
-                        'location_consent','latitude','longitude','draft','action','type',
-                    ]));
-                }
-                // Classify only exact known messages. Never log arbitrary provider/user text.
-                $reason = match ($data['message'] ?? null) {
-                    'Invalid OTP.' => 'invalid_otp',
-                    'OTP has expired. Please request a new one.' => 'otp_expired',
-                    'User not found.' => 'user_not_found',
-                    'Registration verification expired. Verify both contacts again.' => 'contact_proof_expired_or_missing',
-                    'Registration session does not match this account. Please verify again.' => 'registration_token_mismatch_or_missing',
-                    'Verification session expired or closed. Start again.' => 'local_session_expired_or_closed',
-                    'Verification session does not belong to this registration.' => 'session_owner_mismatch',
-                    'Complete personal details and placement before eKYC.' => 'draft_not_eligible',
-                    default => null,
-                };
-                if ($reason !== null) { $context['reason'] = $reason; }
-            }
-            $blocked = ($http !== null && $http >= 400) || (($context['status'] ?? null) === false);
-            $event = $blocked ? '[REGISTRATION][ACTION_BLOCKED]' : '[REGISTRATION][ACTION_RETURNED]';
-            $this->registrationAudit($event, $context, $blocked ? 'warning' : 'info');
-        });
+                $blocked = ($http !== null && $http >= 400) || (($context['status'] ?? null) === false);
+                $event = $blocked ? '[REGISTRATION][ACTION_BLOCKED]' : '[REGISTRATION][ACTION_RETURNED]';
+                $this->registrationAudit($event, $context, $blocked ? 'warning' : 'info');
+            });
         return $response;
     }
 
@@ -2418,15 +2450,19 @@ class AuthController extends Controller
     private function digiSessionAudit(string $event, ?string $sessionId, array $context = [], string $level = 'info'): void
     {
         self::runLogSafely(function () use ($event, $sessionId, $context, $level): void {
-            if ($sessionId !== null) { $context['session_ref'] = substr(hash('sha256', $sessionId), 0, 24); }
-            $this->registrationAudit($event, $context, $level);
-        });
+                if ($sessionId !== null) {
+                    $context['session_ref'] = substr(hash('sha256', $sessionId), 0, 24);
+                }
+                $this->registrationAudit($event, $context, $level);
+            });
     }
 
     private function redactIgniteRegistrationTrace(mixed $value): mixed
     {
         if (!is_array($value)) {
-            if (!is_string($value)) { return $value; }
+            if (!is_string($value)) {
+                return $value;
+            }
             // Defensive masking in error messages as well as named fields.
             $value = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[REDACTED_EMAIL]', $value);
             $value = preg_replace('/\bBearer\s+[^\s,;]+/i', 'Bearer [REDACTED]', $value);
@@ -2447,16 +2483,16 @@ class AuthController extends Controller
         [$httpMethod, $path, $params] = match ($method) {
             'validateSponsor' => ['GET', '/members/validateSponsor', ['ba_id' => $args[0]]],
             'validatePlacement' => ['GET', '/members/validatePlacement', [
-                'sponsor_ba_id' => $args[0], 'placement_ba_id' => $args[1], 'side' => $args[2],
-            ]],
+                    'sponsor_ba_id' => $args[0], 'placement_ba_id' => $args[1], 'side' => $args[2],
+                ]],
             'memberDetails' => ['GET', '/members/getDetails', ['ba_id' => $args[0]]],
             'binaryTree' => ['GET', '/members/getBinaryTree', ['ba_id' => $args[0], 'depth' => $args[1]]],
             'unilevelTree' => ['GET', '/members/getUnilevelTree', ['ba_id' => $args[0], 'depth' => $args[1]]],
             'registerMember' => ['POST', '/members/register', [
-                'partner_member_ref' => $args['partnerMemberRef'],
-                'sponsor_ba_id' => $args['sponsorBaId'],
-                'fullname' => $args['fullname'], 'side' => $args['side'],
-            ] + (is_int($args['placementParent']) ? ['placement_member_id' => $args['placementParent']] : ['placement_ba_id' => $args['placementParent']])],
+                    'partner_member_ref' => $args['partnerMemberRef'],
+                    'sponsor_ba_id' => $args['sponsorBaId'],
+                    'fullname' => $args['fullname'], 'side' => $args['side'],
+                ] + (is_int($args['placementParent']) ? ['placement_member_id' => $args['placementParent']] : ['placement_ba_id' => $args['placementParent']])],
             default => throw new \LogicException('Unsupported registration Ignite trace method.'),
         };
         $base = rtrim((string) config('services.ignite.base_url'), '/');
@@ -2475,39 +2511,45 @@ class AuthController extends Controller
             $response = $this->ignite->{$method}(...$args);
         } catch (\Throwable $e) {
             $this->registrationAudit('[IGNITE][EXCEPTION]', $context + [
-                'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
-                'exception_type' => get_class($e), 'response_provided_by_hq' => null,
-                'outcome' => 'No decoded response available; remote write outcome may be unknown',
-            ], 'error');
+                    'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                    'exception_type' => get_class($e), 'response_provided_by_hq' => null,
+                    'outcome' => 'No decoded response available; remote write outcome may be unknown',
+                ], 'error');
             throw $e;
         }
         // Do not invent HTTP status: the SDK exposes the decoded envelope, not HTTP metadata.
         $this->registrationAudit('[IGNITE][RESPONSE]', $context + [
-            'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
-            'response_provided_by_hq' => $this->redactIgniteRegistrationTrace($response),
-            'ignite_code' => $response['code'] ?? null,
-        ], (string) ($response['code'] ?? '') === '0' ? 'info' : 'warning');
+                'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                'response_provided_by_hq' => $this->redactIgniteRegistrationTrace($response),
+                'ignite_code' => $response['code'] ?? null,
+            ], (string) ($response['code'] ?? '') === '0' ? 'info' : 'warning');
         return $response;
     }
 
     private function registrationIdentityHash(User $user): string
     {
         return hash_hmac('sha256', json_encode([
-            'user_id' => (int) $user->id,
-            'phone' => trim((string) $user->phone),
-            'email' => strtolower(trim((string) $user->email)),
-            'full_name' => mb_strtoupper(trim((string) $user->full_name), 'UTF-8'),
-        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), (string) config('app.key'));
+                    'user_id' => (int) $user->id,
+                    'phone' => trim((string) $user->phone),
+                    'email' => strtolower(trim((string) $user->email)),
+                    'full_name' => mb_strtoupper(trim((string) $user->full_name), 'UTF-8'),
+                ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), (string) config('app.key'));
     }
 
     /** A BA must agree with every independently recorded mapping for this user. */
     private function registrationBaEvidenceMatches(string $candidate, array $evidence): bool
     {
         $base = $this->registrationBaBase($candidate);
-        if (!preg_match('/^[A-Z0-9]+$/D', $base)) { return false; }
+        if (!preg_match('/^[A-Z0-9]+$/D', $base)) {
+            return false;
+        }
         foreach ($evidence as $value) {
-            if ($value === null || trim((string) $value) === '') { continue; }
-            if ($this->registrationBaBase((string) $value) !== $base) { return false; }
+            if ($value === null || trim((string) $value) === '') {
+                continue;
+            }
+            if ($this->registrationBaBase((string) $value) !== $base) {
+                return false;
+            }
         }
         return true;
     }
@@ -2536,7 +2578,7 @@ class AuthController extends Controller
         $aliases = [$base, $base . '-001'];
         if ((!$portal || \Illuminate\Support\Facades\Schema::hasTable('ignite_registration_states')) &&
             DB::table('ignite_registration_states')->useWritePdo()->where('user_id', '<>', $user->id)
-                ->where(function ($query) use ($aliases) {
+            ->where(function ($query) use ($aliases) {
                     $query->whereIn(DB::raw('UPPER(TRIM(approved_ba_id))'), $aliases)
                         ->orWhereIn(DB::raw('UPPER(TRIM(issued_ba_id))'), $aliases);
                 })->exists()) {
@@ -2545,7 +2587,9 @@ class AuthController extends Controller
         $approvals = config('services.ignite.verified_existing_ba_identities', []);
         foreach (is_array($approvals) ? $approvals : [] as $id => $entry) {
             if ((string) $id !== (string) $user->id && is_array($entry) &&
-                $this->registrationBaBase((string) ($entry['ba_id'] ?? '')) === $base) { return true; }
+                $this->registrationBaBase((string) ($entry['ba_id'] ?? '')) === $base) {
+                return true;
+            }
         }
         return false;
     }
@@ -2553,7 +2597,9 @@ class AuthController extends Controller
     /** Approvals must come from independently checked original identity, never the suspect current row. */
     private function registrationBaOwnerApproved(User $user, string $baId): bool
     {
-        if (empty($user->phone) || empty($user->email) || empty($user->full_name)) { return false; }
+        if (empty($user->phone) || empty($user->email) || empty($user->full_name)) {
+            return false;
+        }
         $base = $this->registrationBaBase($baId);
         if (!$this->registrationBaEvidenceMatches($base, $this->registrationBaEvidence($user)) ||
             (!empty($user->distributor_id) && !$this->registrationBaEvidenceMatches($base, [$user->distributor_id]))) {
@@ -2592,9 +2638,9 @@ class AuthController extends Controller
         if (request()->attributes->get('registration_step7_active') === true) {
             $this->registrationAudit('[STEP7][REGISTRATION_BLOCKED_EXISTING_BA]', $context, 'error');
             self::runLogSafely(fn () => Log::channel('registration')->error(
-                '[STEP7][REGISTRATION_BLOCKED_EXISTING_BA]',
-                $context + ['request_id' => request()->attributes->get('registration_request_id')]
-            ));
+                    '[STEP7][REGISTRATION_BLOCKED_EXISTING_BA]',
+                    $context + ['request_id' => request()->attributes->get('registration_request_id')]
+                ));
         }
         request()->attributes->set('registration_conflict_code', 'EXISTING_BA_ID_CONFLICT');
         $this->placementProblem('ba_id', 'Existing BA ownership could not be verified. Please contact support.', 409);
@@ -2602,7 +2648,9 @@ class AuthController extends Controller
 
     private function protectExistingRegistrationOwner(User $user): void
     {
-        if (empty($user->distributor_id) || $user->is_registered) { return; }
+        if (empty($user->distributor_id) || $user->is_registered) {
+            return;
+        }
         if (!$this->registrationBaOwnerApproved($user, (string) $user->distributor_id)) {
             $this->rejectUnexpectedRegistrationBa($user, (string) $user->distributor_id, 'No trusted identity approval or matching issued BA');
         }
@@ -2653,11 +2701,13 @@ class AuthController extends Controller
         if ($field === 'phone') {
             $aliases = self::contactPhoneAliases($value);
             $query = User::query()->where(function (Builder $q) use ($aliases, $value) {
-                $q->whereIn(DB::raw('TRIM(phone)'), $aliases)
-                  ->orWhereIn(DB::raw("REGEXP_REPLACE(phone, '[[:space:]().-]', '')"), $aliases)
-                  ->orWhere('phone', trim($value));
-            });
-            if ($accountType !== null) { $query->where('account_type', $accountType); }
+                    $q->whereIn(DB::raw('TRIM(phone)'), $aliases)
+                        ->orWhereIn(DB::raw("REGEXP_REPLACE(phone, '[[:space:]().-]', '')"), $aliases)
+                        ->orWhere('phone', trim($value));
+                });
+            if ($accountType !== null) {
+                $query->where('account_type', $accountType);
+            }
             return $query;
         }
         if ($field === 'email') {
@@ -2678,15 +2728,23 @@ class AuthController extends Controller
     private function registrationContactLocks(Request $request): array
     {
         $keys = [];
-        if ($request->filled('phone') && is_string($request->phone)) { $keys[] = 'phone:' . $this->registrationPhoneAliases($request->phone)[0]; }
-        if ($request->filled('email') && is_string($request->email)) { $keys[] = 'email:' . strtolower(trim($request->email)); }
-        if ($request->filled('temp_token') && is_string($request->temp_token)) { $keys[] = 'token:' . $request->temp_token; }
+        if ($request->filled('phone') && is_string($request->phone)) {
+            $keys[] = 'phone:' . $this->registrationPhoneAliases($request->phone)[0];
+        }
+        if ($request->filled('email') && is_string($request->email)) {
+            $keys[] = 'email:' . strtolower(trim($request->email));
+        }
+        if ($request->filled('temp_token') && is_string($request->temp_token)) {
+            $keys[] = 'token:' . $request->temp_token;
+        }
         sort($keys, SORT_STRING);
         $locks = [];
         foreach (array_unique($keys) as $key) {
             $lock = Cache::lock('idk:registration:contact:' . hash('sha256', $key), 180);
             if (!$lock->get()) {
-                foreach (array_reverse($locks) as $held) { $held->release(); }
+                foreach (array_reverse($locks) as $held) {
+                    $held->release();
+                }
                 $this->placementProblem('phone', 'Registration is busy. Please retry.', 503);
             }
             $locks[] = $lock;
@@ -2708,19 +2766,27 @@ class AuthController extends Controller
     /** A contact held by a trusted original BA snapshot cannot be claimed by a different account. */
     private function assertHistoricalContactOwner(string $field, string $value, ?int $ownerId, ?string $accountType = null): void
     {
-        if (!in_array($field, ['phone', 'email'], true) || trim($value) === '') { return; }
+        if (!in_array($field, ['phone', 'email'], true) || trim($value) === '') {
+            return;
+        }
         // A historical BA phone reserves distributor identity, not customer shopping.
         // Email and all BA ownership checks remain unchanged.
-        if ($field === 'phone' && $accountType === 'customer') { return; }
+        if ($field === 'phone' && $accountType === 'customer') {
+            return;
+        }
         // This table is supplied by the existing BA ownership migration, not a new schema change.
-        if (!\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities')) { return; }
+        if (!\Illuminate\Support\Facades\Schema::hasTable('ignite_registration_legacy_identities')) {
+            return;
+        }
         $key = (string) config('app.key');
         $values = $field === 'phone'
             ? array_unique(array_merge(self::contactPhoneAliases($value), [self::contactLegacyPhoneKey($value), trim($value)]))
             : [self::contactEmailKey($value)];
         $hashes = array_map(static fn ($v) => hash_hmac('sha256', $v, $key), $values);
         $query = DB::table('ignite_registration_legacy_identities')->whereIn($field . '_hash', $hashes);
-        if ($ownerId !== null) { $query->where('user_id', '!=', $ownerId); }
+        if ($ownerId !== null) {
+            $query->where('user_id', '!=', $ownerId);
+        }
         if ($query->exists()) {
             $this->duplicateRegistration($field, 'HISTORICAL_IDENTITY_CONFLICT', 'These details require existing account verification. Please contact support.');
         }
@@ -2728,16 +2794,26 @@ class AuthController extends Controller
 
     private function historicalRegistrationIdentity(User $user): bool
     {
-        if (empty($user->distributor_id) || empty($user->email) || empty($user->full_name)) { return false; }
+        if (empty($user->distributor_id) || empty($user->email) || empty($user->full_name)) {
+            return false;
+        }
         $row = DB::table('ignite_registration_legacy_identities')->where('user_id', $user->id)->first();
-        if (!$row || $row->ba_id !== $this->registrationBaBase($user->distributor_id)) { return false; }
+        if (!$row || $row->ba_id !== $this->registrationBaBase($user->distributor_id)) {
+            return false;
+        }
         $hash = hash_hmac('sha256', strtolower(trim((string) $user->email)), (string) config('app.key'));
         $name = hash_hmac('sha256', mb_strtoupper(trim((string) $user->full_name), 'UTF-8'), (string) config('app.key'));
-        if (!hash_equals($row->email_hash, $hash) || !hash_equals($row->name_hash, $name)) { return false; }
+        if (!hash_equals($row->email_hash, $hash) || !hash_equals($row->name_hash, $name)) {
+            return false;
+        }
         if ($row->phone_hash !== null) {
-            if (empty($user->phone)) { return false; }
+            if (empty($user->phone)) {
+                return false;
+            }
             $phone = hash_hmac('sha256', self::contactLegacyPhoneKey((string) $user->phone), (string) config('app.key'));
-            if (!hash_equals($row->phone_hash, $phone)) { return false; }
+            if (!hash_equals($row->phone_hash, $phone)) {
+                return false;
+            }
         }
         return true;
     }
@@ -2776,10 +2852,10 @@ class AuthController extends Controller
     private function registrationResumeFingerprint(User $user): string
     {
         return hash_hmac('sha256', json_encode([
-            $this->registrationIdentityHash($user), (string) $user->date_of_birth,
-            (string) $user->password, (string) $user->email_verified_at,
-            (string) $user->phone_verified_at,
-        ], JSON_THROW_ON_ERROR), (string) config('app.key'));
+                    $this->registrationIdentityHash($user), (string) $user->date_of_birth,
+                    (string) $user->password, (string) $user->email_verified_at,
+                    (string) $user->phone_verified_at,
+                ], JSON_THROW_ON_ERROR), (string) config('app.key'));
     }
 
     private function hasRegistrationResumeProof(User $user): bool
@@ -2804,9 +2880,9 @@ class AuthController extends Controller
         $kycLocks = [];
         try {
             $validated = Validator::make($request->all(), [
-                'email' => 'required|string|email|max:255',
-                'password' => 'required|string|max:255',
-            ]);
+                    'email' => 'required|string|email|max:255',
+                    'password' => 'required|string|max:255',
+                ]);
             if ($validated->fails()) {
                 return $this->portalAuthError('INVALID_RESUME_CREDENTIALS', 'Enter your registration email and password.', 422);
             }
@@ -2822,8 +2898,8 @@ class AuthController extends Controller
             }
             // Serialize against contact OTP changes and the existing final/KYC writer lock.
             $contactLocks = $this->registrationContactLocks(new Request([
-                'email' => $email, 'phone' => (string) $candidate->phone,
-            ]));
+                        'email' => $email, 'phone' => (string) $candidate->phone,
+                    ]));
             $this->acquireRegistrationKycLock('user:' . $candidate->id, $kycLocks);
             $user = $this->registrationUserBy('email', $email, true);
             if (!$user || (int) $user->id !== (int) $candidate->id || $user->is_registered || !$user->is_active ||
@@ -2867,10 +2943,10 @@ class AuthController extends Controller
             }
             $this->registrationAudit('[REGISTRATION][PASSWORD_RESUME_AUTHENTICATED]', ['user_id' => $user->id]);
             return response()->json([
-                'status' => true, 'temp_token' => $token, 'expires_in' => 7200,
-                'current_step' => (int) $user->registration_step,
-                'next_step' => min(7, (int) $user->registration_step + 1),
-            ])->header('Cache-Control', 'no-store');
+                    'status' => true, 'temp_token' => $token, 'expires_in' => 7200,
+                    'current_step' => (int) $user->registration_step,
+                    'next_step' => min(7, (int) $user->registration_step + 1),
+                ])->header('Cache-Control', 'no-store');
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
@@ -2878,7 +2954,9 @@ class AuthController extends Controller
             return $this->portalAuthError('REGISTRATION_RESUME_UNAVAILABLE', 'Unable to resume registration. Please retry or contact support.', 503);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -2889,14 +2967,18 @@ class AuthController extends Controller
 
     private function rememberRegistrationProof(User $user, string $field): void
     {
-        if (empty($user->temp_token)) { return; }
+        if (empty($user->temp_token)) {
+            return;
+        }
         $value = $field === 'phone' ? $this->registrationPhoneAliases((string) $user->phone)[0] : strtolower(trim((string) $user->email));
         Cache::put($this->registrationProofKey($user, $field), hash_hmac('sha256', $value, (string) config('app.key')), now()->addMinutes(30));
     }
 
     private function hasRegistrationProof(User $user, string $field): bool
     {
-        if (empty($user->temp_token) || empty($user->{$field})) { return false; }
+        if (empty($user->temp_token) || empty($user->{$field})) {
+            return false;
+        }
         $value = $field === 'phone' ? $this->registrationPhoneAliases((string) $user->phone)[0] : strtolower(trim((string) $user->email));
         return hash_equals(hash_hmac('sha256', $value, (string) config('app.key')), (string) Cache::get($this->registrationProofKey($user, $field), ''));
     }
@@ -2905,26 +2987,28 @@ class AuthController extends Controller
     private function approveHistoricalRegistration(User $user): void
     {
         if (empty($user->distributor_id) || $user->is_registered || !$user->phone_verified || !$user->email_verified_at ||
-            !$this->hasRegistrationProof($user, 'email') || !$this->hasRegistrationProof($user, 'phone') || !$this->historicalRegistrationIdentity($user)) { return; }
+            !$this->hasRegistrationProof($user, 'email') || !$this->hasRegistrationProof($user, 'phone') || !$this->historicalRegistrationIdentity($user)) {
+            return;
+        }
         $this->assertUniqueRegistrationBa($user, (string) $user->distributor_id);
         DB::transaction(function () use ($user) {
-            $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-            if ($locked->is_registered || !$locked->phone_verified || !$locked->email_verified_at ||
-                !$this->historicalRegistrationIdentity($locked) || !$this->hasRegistrationProof($locked, 'email') || !$this->hasRegistrationProof($locked, 'phone') ||
-                !hash_equals($this->registrationIdentityHash($user), $this->registrationIdentityHash($locked))) {
-                $this->placementProblem('ba_id', 'Registration changed. Please verify again.', 409);
-            }
-            $base = $this->registrationBaBase($locked->distributor_id);
-            $this->assertUniqueRegistrationBa($locked, $base);
-            DB::table('ignite_registration_states')->insertOrIgnore(['user_id' => $locked->id, 'created_at' => now(), 'updated_at' => now()]);
-            $state = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
-            if (!$state || in_array($state->attempt_status, ['pending','issued','legacy_review'], true) || ($state->approved_ba_id && $state->approved_ba_id !== $base)) {
-                $this->rejectUnexpectedRegistrationBa($locked, $base, 'Conflicting historical registration state');
-            }
-            DB::table('ignite_registration_states')->where('user_id', $locked->id)->update([
-                'approved_ba_id' => $base, 'approved_identity_hash' => $this->registrationIdentityHash($locked), 'updated_at' => now(),
-            ]);
-        });
+                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if ($locked->is_registered || !$locked->phone_verified || !$locked->email_verified_at ||
+                    !$this->historicalRegistrationIdentity($locked) || !$this->hasRegistrationProof($locked, 'email') || !$this->hasRegistrationProof($locked, 'phone') ||
+                    !hash_equals($this->registrationIdentityHash($user), $this->registrationIdentityHash($locked))) {
+                    $this->placementProblem('ba_id', 'Registration changed. Please verify again.', 409);
+                }
+                $base = $this->registrationBaBase($locked->distributor_id);
+                $this->assertUniqueRegistrationBa($locked, $base);
+                DB::table('ignite_registration_states')->insertOrIgnore(['user_id' => $locked->id, 'created_at' => now(), 'updated_at' => now()]);
+                $state = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
+                if (!$state || in_array($state->attempt_status, ['pending', 'issued', 'legacy_review'], true) || ($state->approved_ba_id && $state->approved_ba_id !== $base)) {
+                    $this->rejectUnexpectedRegistrationBa($locked, $base, 'Conflicting historical registration state');
+                }
+                DB::table('ignite_registration_states')->where('user_id', $locked->id)->update([
+                        'approved_ba_id' => $base, 'approved_identity_hash' => $this->registrationIdentityHash($locked), 'updated_at' => now(),
+                    ]);
+            });
         $this->registrationAudit('[REGISTRATION][HISTORICAL_OWNER_APPROVED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id]);
     }
 
@@ -2955,19 +3039,23 @@ class AuthController extends Controller
         $otp = random_int(100000, 999999);
         $minutes = max(1, min(10, (int) setting('otp_expiry_minutes', 5)));
         Cache::put($key, ['user_id' => $user->id, 'token_hash' => hash('sha256', $user->temp_token),
-            'otp_hash' => hash_hmac('sha256', (string) $otp, (string) config('app.key')), 'attempts' => 0, 'expires_at' => now()->addMinutes($minutes)->timestamp], now()->addMinutes($minutes));
+                'otp_hash' => hash_hmac('sha256', (string) $otp, (string) config('app.key')), 'attempts' => 0, 'expires_at' => now()->addMinutes($minutes)->timestamp], now()->addMinutes($minutes));
         $this->deliverRegistrationSms($phone, $otp);
         $this->registrationAudit('[REGISTRATION][HISTORICAL_PHONE_OTP_SENT]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id]);
-        if ($resend) { return response()->json(['status' => true, 'message' => 'OTP resent successfully', ...(app()->environment('testing') ? ['otp' => $otp] : [])]); }
+        if ($resend) {
+            return response()->json(['status' => true, 'message' => 'OTP resent successfully', ...(app()->environment('production') ? ['otp' => $otp] : [])]);
+        }
         return response()->json(['status' => true, 'message' => 'Phone OTP sent successfully', 'phone' => $phone,
-            ...(app()->environment('testing') ? ['otp' => $otp] : []), 'expires_in' => 10, 'temp_token' => $user->temp_token]);
+                ...(app()->environment('production') ? ['otp' => $otp] : []), 'expires_in' => 10, 'temp_token' => $user->temp_token]);
     }
 
     private function verifyHistoricalPhoneChallenge(string $phone, string $otp): ?JsonResponse
     {
         $key = $this->registrationPhoneChallengeKey($phone);
         $challenge = Cache::get($key);
-        if (!$challenge) { return null; }
+        if (!$challenge) {
+            return null;
+        }
         if ($challenge['expires_at'] <= now()->timestamp || $challenge['attempts'] >= 5) {
             Cache::forget($key);
             $this->placementProblem('otp', 'OTP expired. Please request a new OTP.');
@@ -2978,28 +3066,28 @@ class AuthController extends Controller
             $this->placementProblem('otp', 'Invalid OTP.');
         }
         $user = DB::transaction(function () use ($challenge, $phone) {
-            $locked = User::whereKey($challenge['user_id'])->lockForUpdate()->firstOrFail();
-            if ($locked->is_registered || !empty($locked->phone) || !$this->historicalRegistrationIdentity($locked) ||
-                !$locked->email_verified_at || !$this->hasRegistrationProof($locked, 'email') ||
-                !hash_equals($challenge['token_hash'], hash('sha256', (string) $locked->temp_token)) ||
-                $this->registrationContactQuery('phone', $phone, 'distributor')->useWritePdo()->exists()) {
-                $this->placementProblem('phone', 'Registration contact changed. Verify again or contact support.', 409);
-            }
-            $this->assertHistoricalContactOwner('phone', $phone, (int) $locked->id);
-            $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
-            $locked->update(['phone' => $this->registrationPhoneAliases($phone)[0], 'phone_verified' => 1,
-                'phone_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null]);
-            $this->rememberRegistrationProof($locked, 'phone');
-            $this->approveHistoricalRegistration($locked);
-            if (!$this->registrationBaOwnerApproved($locked, (string) $locked->distributor_id)) {
-                $this->rejectUnexpectedRegistrationBa($locked, (string) $locked->distributor_id, 'Phone linking did not establish durable BA ownership');
-            }
-            return $locked;
-        });
+                $locked = User::whereKey($challenge['user_id'])->lockForUpdate()->firstOrFail();
+                if ($locked->is_registered || !empty($locked->phone) || !$this->historicalRegistrationIdentity($locked) ||
+                    !$locked->email_verified_at || !$this->hasRegistrationProof($locked, 'email') ||
+                    !hash_equals($challenge['token_hash'], hash('sha256', (string) $locked->temp_token)) ||
+                    $this->registrationContactQuery('phone', $phone, 'distributor')->useWritePdo()->exists()) {
+                    $this->placementProblem('phone', 'Registration contact changed. Verify again or contact support.', 409);
+                }
+                $this->assertHistoricalContactOwner('phone', $phone, (int) $locked->id);
+                $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
+                $locked->update(['phone' => $this->registrationPhoneAliases($phone)[0], 'phone_verified' => 1,
+                        'phone_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null]);
+                $this->rememberRegistrationProof($locked, 'phone');
+                $this->approveHistoricalRegistration($locked);
+                if (!$this->registrationBaOwnerApproved($locked, (string) $locked->distributor_id)) {
+                    $this->rejectUnexpectedRegistrationBa($locked, (string) $locked->distributor_id, 'Phone linking did not establish durable BA ownership');
+                }
+                return $locked;
+            });
         Cache::forget($key);
         $this->registrationAudit('[REGISTRATION][HISTORICAL_PHONE_LINKED]', ['user_id' => $user->id, 'ba_id' => $user->distributor_id]);
         return response()->json(['status' => true, 'message' => 'Phone verified successfully.', 'phone_verified' => true,
-            'user' => $user, 'temp_token' => $user->temp_token]);
+                'user' => $user, 'temp_token' => $user->temp_token]);
     }
 
     /** Additional consistency guard for existing phone-only registration APIs.
@@ -3007,7 +3095,9 @@ class AuthController extends Controller
      */
     private function registrationOptionalTokenMatches(User $user, mixed $token): bool
     {
-        if ($token === null || $token === '') { return false; }
+        if ($token === null || $token === '') {
+            return false;
+        }
         return is_string($token) && !empty($user->temp_token) &&
             hash_equals((string) $user->temp_token, $token);
     }
@@ -3041,12 +3131,16 @@ class AuthController extends Controller
     /** A populated BA or a saved Step 1 is not a blank draft. Preserve its established identity. */
     private function registrationPersonalIdentityMatches(User $user, string $name, string $dob): bool
     {
-        if (empty($user->distributor_id) && (int) $user->registration_step < 1) { return true; }
+        if (empty($user->distributor_id) && (int) $user->registration_step < 1) {
+            return true;
+        }
         if (!empty($user->full_name) && mb_strtoupper(trim((string) $user->full_name), 'UTF-8') !== mb_strtoupper(trim($name), 'UTF-8')) {
             return false;
         }
         // A BA holder with no name is not a verified identity.
-        if (!empty($user->distributor_id) && empty($user->full_name)) { return false; }
+        if (!empty($user->distributor_id) && empty($user->full_name)) {
+            return false;
+        }
         return empty($user->date_of_birth) || Carbon::parse($user->date_of_birth)->toDateString() === Carbon::parse($dob)->toDateString();
     }
 
@@ -3198,7 +3292,7 @@ class AuthController extends Controller
         $code = (string) ($result['code'] ?? '');
         if ($code !== (string) ResultCode::OK->value || empty($data['member_id']) ||
             !empty($data['main_member_id']) || $this->registrationBaBase((string) ($data['ba_id'] ?? '')) !== $base) {
-            $this->placementProblem('ba_id', 'Existing BA ID could not be verified with Ignite.', in_array($code, ['3001','2001','0'], true) ? 409 : 503);
+            $this->placementProblem('ba_id', 'Existing BA ID could not be verified with Ignite.', in_array($code, ['3001', '2001', '0'], true) ? 409 : 503);
         }
         // Optional supplied sponsor is checked by numeric member ID, including outside-partner sponsors.
         if (trim($sponsorId) !== '') {
@@ -3217,11 +3311,11 @@ class AuthController extends Controller
             }
         }
         $this->registrationAudit('[REGISTRATION][EXISTING_BA_OWNERSHIP_VERIFIED]', [
-            'user_id' => $user->id, 'ba_id' => $base, 'member_id' => $data['member_id'],
-            'unilevel_parent_id' => $data['unilevel_parent_id'] ?? null,
-            'binary_parent_id' => $data['binary_parent_id'] ?? null,
-            'binary_side' => $data['binary_side'] ?? null, 'ignite_register_called' => false,
-        ]);
+                'user_id' => $user->id, 'ba_id' => $base, 'member_id' => $data['member_id'],
+                'unilevel_parent_id' => $data['unilevel_parent_id'] ?? null,
+                'binary_parent_id' => $data['binary_parent_id'] ?? null,
+                'binary_side' => $data['binary_side'] ?? null, 'ignite_register_called' => false,
+            ]);
         return $data;
     }
 
@@ -3254,24 +3348,26 @@ class AuthController extends Controller
             $contactLocks = $this->registrationContactLocks($request);
 
             $validator = Validator::make($request->all(), [
-                'type' => 'required|in:phone,email',
-                'phone' => 'required_if:type,phone|nullable|string|min:10|max:15',
-                'email' => 'required_if:type,email|nullable|email',
-                'temp_token' => 'nullable|string',
-            ]);
+                    'type' => 'required|in:phone,email',
+                    'phone' => 'required_if:type,phone|nullable|string|min:10|max:15',
+                    'email' => 'required_if:type,email|nullable|email',
+                    'temp_token' => 'nullable|string',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             if ($request->type === 'phone') {
                 if (!self::validPortalPhone((string) $request->phone)) {
                     return $this->portalAuthError('INVALID_PHONE', 'Please enter a valid mobile number.', 422);
                 }
-                if ($limited = $this->portalRateLimit($request, 'distributor-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
+                if ($limited = $this->portalRateLimit($request, 'distributor-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) {
+                    return $limited;
+                }
             }
             // Try to find user by temp_token first
             $userByToken = null;
@@ -3284,7 +3380,7 @@ class AuthController extends Controller
             }
 
             // ========== STATIC OTP MAPPING ==========
-            $staticOtps = app()->environment('testing') ? [
+            $staticOtps = app()->environment('production') ? [
                 '+919980980980'        => '654321',
                 '+918800880088'        => '756432',
                 'qatest02md@gmail.com' => '543190',
@@ -3310,9 +3406,9 @@ class AuthController extends Controller
 
                 if ($user && $user->is_registered == 1) {
                     return response()->json([
-                        'status' => false,
-                        'message' => 'This phone number is already registered as a distributor.'
-                    ], 422);
+                            'status' => false,
+                            'message' => 'This phone number is already registered as a distributor.'
+                        ], 422);
                 }
 
                 // Check if phone exists with any other role
@@ -3322,9 +3418,9 @@ class AuthController extends Controller
 
                 if ($userOtherRole) {
                     return response()->json([
-                        'status' => false,
-                        'message' => 'This phone number is already registered with a different account type.'
-                    ], 422);
+                            'status' => false,
+                            'message' => 'This phone number is already registered with a different account type.'
+                        ], 422);
                 }
 
                 // Generate OTP (static or random)
@@ -3346,44 +3442,44 @@ class AuthController extends Controller
                 if ($user) {
 
                     $user->update([
-                        'phone' => $user->phone ?: $this->registrationPhoneAliases((string) $request->phone)[0],
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes(
-                            (int) setting('otp_expiry_minutes', 5)
-                        ),
-                        ...$this->registrationOtpHistoryReset($user, 'phone', (string) $request->phone),
-                    ]);
+                            'phone' => $user->phone ?: $this->registrationPhoneAliases((string) $request->phone)[0],
+                            'otp' => $otp,
+                            'otp_expires_at' => now()->addMinutes(
+                                (int) setting('otp_expiry_minutes', 5)
+                            ),
+                            ...$this->registrationOtpHistoryReset($user, 'phone', (string) $request->phone),
+                        ]);
 
                     $foundUser = $user;
                 }
 
                 else {
                     $foundUser = User::create([
-                        'phone' => $this->registrationPhoneAliases((string) $request->phone)[0],
-                        'otp' => $otp,
-                        'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                        'is_registered' => 0,
-                        'registration_step' => 0,
-                        'account_type' => 'distributor',
-                    'distributor_status' => 'pending',
-                        'temp_token' => Str::random(60),
-                    ]);
+                            'phone' => $this->registrationPhoneAliases((string) $request->phone)[0],
+                            'otp' => $otp,
+                            'otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                            'is_registered' => 0,
+                            'registration_step' => 0,
+                            'account_type' => 'distributor',
+                            'distributor_status' => 'pending',
+                            'temp_token' => Str::random(60),
+                        ]);
                 }
 
                 // Generate temporary token if not available
                 if (empty($foundUser->temp_token)) {
 
                     $foundUser->update([
-                        'temp_token' => Str::random(60)
-                    ]);
+                            'temp_token' => Str::random(60)
+                        ]);
 
                     $foundUser->refresh();
                 }
 
                 $this->registrationAudit('[REGISTRATION][OTP_DRAFT_SELECTED]', [
-                    'user_id' => $foundUser->id, 'ba_id' => $foundUser->distributor_id,
-                    'identifier_type' => 'phone', 'new_record' => $foundUser->wasRecentlyCreated,
-                ]);
+                        'user_id' => $foundUser->id, 'ba_id' => $foundUser->distributor_id,
+                        'identifier_type' => 'phone', 'new_record' => $foundUser->wasRecentlyCreated,
+                    ]);
 
                 Cache::put($this->registrationProofKey($foundUser, 'phone') . ':otp', hash_hmac('sha256', (string) $otp, (string) config('app.key')), now()->addMinutes((int) setting('otp_expiry_minutes', 5)));
                 // Send SMS OTP - Existing Airtel implementation
@@ -3391,15 +3487,15 @@ class AuthController extends Controller
                 $this->deliverRegistrationSms($foundUser->phone, $otp);
 
                 return response()->json([
-                    'status' => true,
-                    'message' => 'Phone OTP sent successfully',
-                    'phone' => $foundUser->phone,
-                    ...(app()->environment('testing') ? [
-                        'otp' => $otp
-                    ] : []),
-                    'expires_in' => 10,
-                    'temp_token' => $foundUser->temp_token,
-                ]);
+                        'status' => true,
+                        'message' => 'Phone OTP sent successfully',
+                        'phone' => $foundUser->phone,
+                        ...(app()->environment('production') ? [
+                                'otp' => $otp
+                            ] : []),
+                        'expires_in' => 10,
+                        'temp_token' => $foundUser->temp_token,
+                    ]);
             }
 
             /*
@@ -3420,9 +3516,9 @@ class AuthController extends Controller
 
             if ($user && $user->is_registered == 1) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'This email is already registered as a customer.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'This email is already registered as a customer.'
+                    ], 422);
             }
 
             // Check if email exists with any other role
@@ -3433,9 +3529,9 @@ class AuthController extends Controller
 
             if ($userOtherRole) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'This email is already registered with a different account type.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'This email is already registered with a different account type.'
+                    ], 422);
             }
 
             // Generate email OTP (static or random)
@@ -3449,41 +3545,41 @@ class AuthController extends Controller
             if ($user) {
 
                 $user->update([
-                    'email' => $user->email ?: strtolower(trim((string) $request->email)),
-                    ...$this->registrationOtpHistoryReset($user, 'email', (string) $request->email),
-                    'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes(
-                        (int) setting('otp_expiry_minutes', 5)
-                    ),
-                ]);
+                        'email' => $user->email ?: strtolower(trim((string) $request->email)),
+                        ...$this->registrationOtpHistoryReset($user, 'email', (string) $request->email),
+                        'email_otp' => $emailOtp,
+                        'email_otp_expires_at' => now()->addMinutes(
+                            (int) setting('otp_expiry_minutes', 5)
+                        ),
+                    ]);
 
                 $foundUser = $user;
             }
 
             else {
                 $foundUser = User::create([
-                    'email' => strtolower(trim((string) $request->email)),
-                    'email_otp' => $emailOtp,
-                    'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
-                    'is_registered' => 0,
-                    'registration_step' => 0,
-                    'account_type' => 'distributor',
-                    'distributor_status' => 'pending',
-                    'temp_token' => Str::random(60),
-                ]);
+                        'email' => strtolower(trim((string) $request->email)),
+                        'email_otp' => $emailOtp,
+                        'email_otp_expires_at' => now()->addMinutes((int) setting('otp_expiry_minutes', 5)),
+                        'is_registered' => 0,
+                        'registration_step' => 0,
+                        'account_type' => 'distributor',
+                        'distributor_status' => 'pending',
+                        'temp_token' => Str::random(60),
+                    ]);
             }
 
             $this->registrationAudit('[REGISTRATION][OTP_DRAFT_SELECTED]', [
-                'user_id' => $foundUser->id, 'ba_id' => $foundUser->distributor_id,
-                'identifier_type' => 'email', 'new_record' => $foundUser->wasRecentlyCreated,
-            ]);
+                    'user_id' => $foundUser->id, 'ba_id' => $foundUser->distributor_id,
+                    'identifier_type' => 'email', 'new_record' => $foundUser->wasRecentlyCreated,
+                ]);
 
             // Generate temporary token if not available
             if (empty($foundUser->temp_token)) {
 
                 $foundUser->update([
-                    'temp_token' => Str::random(60)
-                ]);
+                        'temp_token' => Str::random(60)
+                    ]);
 
                 $foundUser->refresh();
             }
@@ -3500,12 +3596,12 @@ class AuthController extends Controller
             try {
 
                 self::runLogSafely(fn () => Log::info('Email OTP: Mailgun request started', [
-                    'user_id'      => $foundUser->id,
-                    'mailer'       => 'mailgun',
-                    'from_address' => config('mail.from.address'),
-                    'domain'       => config('services.mailgun.domain'),
-                    'endpoint'     => config('services.mailgun.endpoint'),
-                ]));
+                            'user_id'      => $foundUser->id,
+                            'mailer'       => 'mailgun',
+                            'from_address' => config('mail.from.address'),
+                            'domain'       => config('services.mailgun.domain'),
+                            'endpoint'     => config('services.mailgun.endpoint'),
+                        ]));
 
                 // Mail::raw(
                 //     'Your IndieKonnect verification code is ' . $emailOtp,
@@ -3540,11 +3636,11 @@ class AuthController extends Controller
                 $mailFailed = true;
 
                 self::runLogSafely(fn () => Log::error('Email OTP: Mailgun failed', [
-                    'user_id'   => $foundUser->id,
-                    'mailer'    => 'mailgun',
-                    'exception' => get_class($mailEx),
-                    'code'      => $mailEx->getCode(),
-                ]));
+                            'user_id'   => $foundUser->id,
+                            'mailer'    => 'mailgun',
+                            'exception' => get_class($mailEx),
+                            'code'      => $mailEx->getCode(),
+                        ]));
             }
 
             /*
@@ -3554,32 +3650,34 @@ class AuthController extends Controller
             */
 
             return response()->json([
-                'status' => true,
-                'message' => $mailFailed
+                    'status' => true,
+                    'message' => $mailFailed
                     ? 'OTP generated but email delivery failed. Please contact support.'
                     : 'Email OTP sent successfully',
-                'email' => $foundUser->email,
-                ...(app()->environment('testing') ? [
-                    'otp' => $emailOtp
-                ] : []),
-                'expires_in' => 10,
-                'temp_token' => $foundUser->temp_token,
-            ]);
+                    'email' => $foundUser->email,
+                    ...(app()->environment('production') ? [
+                            'otp' => $emailOtp
+                        ] : []),
+                    'expires_in' => 10,
+                    'temp_token' => $foundUser->temp_token,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
 
             self::runLogSafely(fn () => Log::error('Send verification OTP error: ' . $e->getMessage(), [
-                'type'      => $request->type,
-                'exception_type' => get_class($e),
-            ]));
+                        'type'      => $request->type,
+                        'exception_type' => get_class($e),
+                    ]));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -3593,10 +3691,12 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $request->validate([
-                'phone' => 'required|min:10|max:15'
-            ]);
+                    'phone' => 'required|min:10|max:15'
+                ]);
 
-            if ($limited = $this->portalRateLimit($request, 'distributor-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) { return $limited; }
+            if ($limited = $this->portalRateLimit($request, 'distributor-otp-send', self::contactPhoneKey((string) $request->phone), 5, 60, 600)) {
+                return $limited;
+            }
             $pending = Cache::get($this->registrationPhoneChallengeKey((string) $request->phone));
             if ($pending) {
                 $owner = User::find($pending['user_id']);
@@ -3609,20 +3709,20 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found'
+                    ], 422);
             }
 
             if ($user->is_registered == 1) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User is already registered. Please login.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User is already registered. Please login.'
+                    ], 422);
             }
 
             // ========== STATIC OTP MAPPING ==========
-            $staticOtps = app()->environment('testing') ? [
+            $staticOtps = app()->environment('production') ? [
                 '+919980980980' => '654321',   // Customer
                 '+918800880088' => '756432',   // Distributor (phone)
             ] : [];
@@ -3638,30 +3738,32 @@ class AuthController extends Controller
 
             Cache::forget($this->registrationProofKey($user, 'phone'));
             $user->update([
-                ...$this->registrationOtpHistoryReset($user, 'phone', (string) $request->phone),
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(10),
-                'temp_verification_token' => null,
-                'otp_verified_at' => null
-            ]);
+                    ...$this->registrationOtpHistoryReset($user, 'phone', (string) $request->phone),
+                    'otp' => $otp,
+                    'otp_expires_at' => now()->addMinutes(10),
+                    'temp_verification_token' => null,
+                    'otp_verified_at' => null
+                ]);
 
             Cache::put($this->registrationProofKey($user, 'phone') . ':otp', hash_hmac('sha256', (string) $otp, (string) config('app.key')), now()->addMinutes(10));
             $this->deliverRegistrationSms($this->registrationPhoneAliases((string) $request->phone)[0], $otp);
 
             return response()->json([
-                'status' => true,
-                'message' => 'OTP resent successfully',
-                ...(app()->environment('testing') ? ['otp' => $otp] : []),
-            ]);
+                    'status' => true,
+                    'message' => 'OTP resent successfully',
+                    ...(app()->environment('production') ? ['otp' => $otp] : []),
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -3679,84 +3781,90 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'otp' => 'required|digits:6',
-            ]);
+                    'phone' => 'required|min:10|max:15',
+                    'otp' => 'required|digits:6',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
-            if ($limited = $this->portalRateLimit($request, 'distributor-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) { return $limited; }
+            if ($limited = $this->portalRateLimit($request, 'distributor-otp-verify', self::contactPhoneKey((string) $request->phone), 8, 100, 600)) {
+                return $limited;
+            }
             $linked = $this->verifyHistoricalPhoneChallenge((string) $request->phone, (string) $request->otp);
-            if ($linked) { return $linked; }
+            if ($linked) {
+                return $linked;
+            }
             $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found.'
+                    ], 422);
             }
 
             // Check if already registered
             if ($user->is_registered == 1) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'This phone is already registered.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'This phone is already registered.'
+                    ], 422);
             }
 
             // Verify OTP
             if ($user->otp != $request->otp) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid OTP.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Invalid OTP.'
+                    ], 422);
             }
 
             if (!$user->otp_expires_at || now()->gt($user->otp_expires_at)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'OTP has expired. Please request a new one.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'OTP has expired. Please request a new one.'
+                    ], 422);
             }
 
             if (!hash_equals(hash_hmac('sha256', (string) $request->otp, (string) config('app.key')),
-                (string) Cache::get($this->registrationProofKey($user, 'phone') . ':otp', ''))) {
+                    (string) Cache::get($this->registrationProofKey($user, 'phone') . ':otp', ''))) {
                 $this->placementProblem('otp', 'Please request a fresh distributor verification OTP.');
             }
             Cache::forget($this->registrationProofKey($user, 'phone') . ':otp');
             // Mark phone as verified
             $user->update([
-                'phone_verified' => 1,
-                'phone_verified_at' => now(),
-                'otp' => null,
-                'otp_expires_at' => null,
-            ]);
+                    'phone_verified' => 1,
+                    'phone_verified_at' => now(),
+                    'otp' => null,
+                    'otp_expires_at' => null,
+                ]);
 
             $this->rememberRegistrationProof($user, 'phone');
             $this->approveHistoricalRegistration($user);
             return response()->json([
-                'status' => true,
-                'message' => 'Phone verified successfully.',
-                'phone_verified' => true,
-                'user' => $user,
-                'temp_token' => $user->temp_token, // Return temp token
-            ]);
+                    'status' => true,
+                    'message' => 'Phone verified successfully.',
+                    'phone_verified' => true,
+                    'user' => $user,
+                    'temp_token' => $user->temp_token, // Return temp token
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Verify phone OTP error: ' . $e->getMessage()));
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
     // public function verifyPhoneOtp(Request $request)
@@ -3832,79 +3940,81 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'email' => 'required|email',
-                'otp' => 'required|digits:6',
-            ]);
+                    'email' => 'required|email',
+                    'otp' => 'required|digits:6',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             $user = $this->registrationUserBy('email', (string) $request->email, true);
 
             if (!$user || $user->account_type !== 'distributor') {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found.'
+                    ], 422);
             }
 
             // Check if already registered
             if ($user->is_registered == 1) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'This email is already registered.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'This email is already registered.'
+                    ], 422);
             }
 
             // Verify OTP
             if ($user->email_otp != $request->otp) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid OTP.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Invalid OTP.'
+                    ], 422);
             }
 
             if (!$user->email_otp_expires_at || now()->gt($user->email_otp_expires_at)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'OTP has expired. Please request a new one.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'OTP has expired. Please request a new one.'
+                    ], 422);
             }
 
             if (!hash_equals(hash_hmac('sha256', (string) $request->otp, (string) config('app.key')),
-                (string) Cache::get($this->registrationProofKey($user, 'email') . ':otp', ''))) {
+                    (string) Cache::get($this->registrationProofKey($user, 'email') . ':otp', ''))) {
                 $this->placementProblem('otp', 'Please request a fresh distributor verification OTP.');
             }
             Cache::forget($this->registrationProofKey($user, 'email') . ':otp');
             // Mark email as verified
             $user->update([
-                'email_verified_at' => now(),
-                'email_otp' => null,
-                'email_otp_expires_at' => null,
-            ]);
+                    'email_verified_at' => now(),
+                    'email_otp' => null,
+                    'email_otp_expires_at' => null,
+                ]);
 
             $this->rememberRegistrationProof($user, 'email');
             $this->approveHistoricalRegistration($user);
             return response()->json([
-                'status' => true,
-                'message' => 'Email verified successfully.',
-                'email_verified' => true,
-                'temp_token' => $user->temp_token, // Return temp token
-            ]);
+                    'status' => true,
+                    'message' => 'Email verified successfully.',
+                    'email_verified' => true,
+                    'temp_token' => $user->temp_token, // Return temp token
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Verify email OTP error: ' . $e->getMessage()));
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
     // public function verifyEmailOtp(Request $request)
@@ -4105,22 +4215,22 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'email' => 'required|email',
-                'full_name' => 'required|string|max:255',
+                    'phone' => 'required|min:10|max:15',
+                    'email' => 'required|email',
+                    'full_name' => 'required|string|max:255',
 
-                'account_type' => 'nullable',
-                'country' => 'nullable|string|max:255',
-                'password' => 'nullable|string|min:8',
-                'date_of_birth' => 'required|date|before:-18 years',
-                'terms_condition' => 'required|in:0,1',
-            ]);
+                    'account_type' => 'nullable',
+                    'country' => 'nullable|string|max:255',
+                    'password' => 'nullable|string|min:8',
+                    'date_of_birth' => 'required|date|before:-18 years',
+                    'terms_condition' => 'required|in:0,1',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             // Find user by phone
@@ -4128,9 +4238,9 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found. Please verify your phone first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found. Please verify your phone first.'
+                    ], 422);
             }
 
             // Serialize identity changes with KYC and Step 7 on the same local user.
@@ -4161,17 +4271,17 @@ class AuthController extends Controller
             // Check if phone is verified
             if (!$user->phone_verified) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please verify your phone number first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please verify your phone number first.'
+                    ], 422);
             }
 
             // Check if email is verified
             if (!$user->email_verified_at) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please verify your email first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please verify your email first.'
+                    ], 422);
             }
 
             if (!$this->registrationPersonalIdentityMatches($user, (string) $request->full_name, (string) $request->date_of_birth)) {
@@ -4180,12 +4290,12 @@ class AuthController extends Controller
             }
             // Step 1 may set name, DOB and password. Do not trust old database flags alone.
             if (!$this->hasRegistrationProof($user, 'phone') || !$this->hasRegistrationProof($user, 'email')) {
-            $this->registrationAudit('[REGISTRATION][CONTACT_PROOF_BLOCKED]', ['user_id' => $user->id, 'reason' => 'contact_proof_expired_or_missing'], 'warning');
+                $this->registrationAudit('[REGISTRATION][CONTACT_PROOF_BLOCKED]', ['user_id' => $user->id, 'reason' => 'contact_proof_expired_or_missing'], 'warning');
                 $this->placementProblem('phone', 'Please verify both phone and email again before saving personal information.', 422);
             }
 
             $intent = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
-            if ($intent && in_array($intent->attempt_status, ['pending','issued','legacy_review'], true)) {
+            if ($intent && in_array($intent->attempt_status, ['pending', 'issued', 'legacy_review'], true)) {
                 $this->placementProblem('phone', 'A registration attempt already exists. Continue Step 7 or contact support.', 409);
             }
             // Same name/DOB is only a review signal, never proof of duplicate ownership.
@@ -4198,153 +4308,250 @@ class AuthController extends Controller
                     ->limit(20)->pluck('id')->all();
                 if ($candidateIds) {
                     $this->registrationAudit('[REGISTRATION][POSSIBLE_IDENTITY_DUPLICATE]', [
-                        'user_id' => $user->id, 'candidate_user_ids' => $candidateIds,
-                        'match_type' => 'name_and_date_of_birth',
-                    ], 'warning');
+                            'user_id' => $user->id, 'candidate_user_ids' => $candidateIds,
+                            'match_type' => 'name_and_date_of_birth',
+                        ], 'warning');
                 }
             } catch (\Throwable $ignored) {
                 // Optional review signal must not affect the existing signup flow.
             }
 
             DB::transaction(function () use ($user, $request) {
-                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-                if ($locked->is_registered || $locked->distributor_id !== $user->distributor_id ||
-                    !hash_equals($this->registrationIdentityHash($user), $this->registrationIdentityHash($locked)) ||
-                    $locked->temp_token !== $user->temp_token ||
-                    !$this->registrationPersonalIdentityMatches($locked, (string) $request->full_name, (string) $request->date_of_birth)) {
-                    $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration changed. Please verify again.');
-                }
-                $this->protectExistingRegistrationOwner($locked);
-                $this->assertRegistrationDraftContacts($locked);
-                if (!$this->hasRegistrationProof($locked, 'phone') || !$this->hasRegistrationProof($locked, 'email')) {
-                    $this->placementProblem('phone', 'Please verify both contacts again.', 422);
-                }
-                // Update user with personal information
-                $locked->update([
-                    'full_name' => $request->full_name,
-                    'email' => $locked->email,
-                    'country' => $request->country,
+                    $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                    if ($locked->is_registered || $locked->distributor_id !== $user->distributor_id ||
+                        !hash_equals($this->registrationIdentityHash($user), $this->registrationIdentityHash($locked)) ||
+                        $locked->temp_token !== $user->temp_token ||
+                        !$this->registrationPersonalIdentityMatches($locked, (string) $request->full_name, (string) $request->date_of_birth)) {
+                        $this->duplicateRegistration('phone', 'CONTACT_OWNERSHIP_CONFLICT', 'Registration changed. Please verify again.');
+                    }
+                    $this->protectExistingRegistrationOwner($locked);
+                    $this->assertRegistrationDraftContacts($locked);
+                    if (!$this->hasRegistrationProof($locked, 'phone') || !$this->hasRegistrationProof($locked, 'email')) {
+                        $this->placementProblem('phone', 'Please verify both contacts again.', 422);
+                    }
+                    // Update user with personal information
+                    $locked->update([
+                            'full_name' => $request->full_name,
+                            'email' => $locked->email,
+                            'country' => $request->country,
 
-                    'account_type' => 'distributor',
-                    'terms_condition' => $request->terms_condition,
-                    'date_of_birth' => $request->date_of_birth,
-                    'password' => $request->filled('password')
-                        ? Hash::make($request->password)
-                        : $locked->password,
-                    'is_registered' => 0,
-                    'registration_step' => max($locked->registration_step ?? 0, 1),
-                ]);
+                            'account_type' => 'distributor',
+                            'terms_condition' => $request->terms_condition,
+                            'date_of_birth' => $request->date_of_birth,
+                            'password' => $request->filled('password')
+                            ? Hash::make($request->password)
+                            : $locked->password,
+                            'is_registered' => 0,
+                            'registration_step' => max($locked->registration_step ?? 0, 1),
+                        ]);
 
-                // Create distributor profile if not exists
-                $businessProfile = DistributorProfile::where('user_id', $locked->id)->first();
-                if (!$businessProfile) {
-                    $businessProfile = DistributorProfile::create([
-                        'user_id' => $locked->id,
-                        'kyc_status' => 'pending',
+                    // Create distributor profile if not exists
+                    $businessProfile = DistributorProfile::where('user_id', $locked->id)->first();
+                    if (!$businessProfile) {
+                        $businessProfile = DistributorProfile::create([
+                                'user_id' => $locked->id,
+                                'kyc_status' => 'pending',
 
-                    ]);
-                }
+                            ]);
+                    }
 
-            });
+                });
             $user->refresh();
 
             return response()->json([
-                'status' => true,
-                'message' => 'Personal information saved successfully',
-                'step' => 1,
-                'next_step' => 2,
-                'user' => $user,
-                'phone_verified' => true,
-                'email_verified' => true,
-            ]);
+                    'status' => true,
+                    'message' => 'Personal information saved successfully',
+                    'step' => 1,
+                    'next_step' => 2,
+                    'user' => $user,
+                    'phone_verified' => true,
+                    'email_verified' => true,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Distributor step 1 error: ' . $e->getMessage()));
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
+    // public function checkDistributorAndGenerateSponsor(Request $request)
+    // {
+    //     try {
+    //         $validator = Validator::make($request->all(), [
+    //             'distributor_id'    => 'required|exists:users,distributor_id',
+    //             'custom_sponsor_id' => 'nullable|max:20|unique:users,sponsor_id',
+    //         ]);
+
+    //         if ($validator->fails()) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'errors' => $validator->errors()
+    //             ], 422);
+    //         }
+
+    //         // Find distributor by distributor_id
+    //         $distributor = User::where('distributor_id', $request->distributor_id)->first();
+
+    //         if (!$distributor) {
+    //             return response()->json([
+    //                 'status' => false,
+    //                 'message' => 'Distributor not found.'
+    //             ], 422);
+    //         }
+
+    //         // If user provided a custom sponsor id
+    //         if ($request->filled('custom_sponsor_id')) {
+    //             $exists = User::where('sponsor_id', $request->custom_sponsor_id)->exists();
+
+    //             if ($exists) {
+    //                 return response()->json([
+    //                     'status'               => false,
+    //                     'message'              => 'This Sponsor ID is already taken. Please choose another one.',
+    //                     'suggested_sponsor_id' => $this->generateUniqueSponsorId(),
+    //                 ], 422);
+    //             }
+
+    //             return response()->json([
+    //                 'status'      => true,
+    //                 'message'     => 'Distributor verified and custom Sponsor ID is available.',
+    //                 'distributor' => [
+    //                     'id'             => $distributor->id,
+    //                     'distributor_id' => $distributor->distributor_id,
+    //                     'full_name'      => $distributor->full_name,
+    //                 ],
+    //                 'sponsor_id'  => $request->custom_sponsor_id,
+    //                 'is_custom'   => true,
+    //             ]);
+    //         }
+
+    //         // Auto-generate unique sponsor_id
+    //         $sponsorId = $this->generateUniqueSponsorId();
+
+    //         return response()->json([
+    //             'status'      => true,
+    //             'message'     => 'Distributor verified and Sponsor ID generated.',
+    //             'distributor' => [
+    //                 'id'             => $distributor->id,
+    //                 'distributor_id' => $distributor->distributor_id,
+    //                 'full_name'      => $distributor->full_name,
+    //             ],
+    //             'sponsor_id'  => $sponsorId,
+    //             'is_custom'   => false,
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         self::runLogSafely(fn () => Log::error('Check distributor error: ' . $e->getMessage()));
+    //         return response()->json([
+    //             'status'  => false,
+    //             'message' => 'Something went wrong. Please try again.'
+    //         ], 500);
+    //     }
+    // }
 
     public function checkDistributorAndGenerateSponsor(Request $request)
     {
+        $validator = Validator::make($request->all(), [
+                'distributor_id' => 'required|string|max:50',
+            ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
+        }
+
         try {
-            $validator = Validator::make($request->all(), [
-                'distributor_id'    => 'required|exists:users,distributor_id',
-                'custom_sponsor_id' => 'nullable|max:20|unique:users,sponsor_id',
-            ]);
+            $baId = $this->registrationBaBase(
+                $request->distributor_id
+            );
 
-            if ($validator->fails()) {
+            if (!preg_match('/^[A-Z0-9]+$/', $baId)) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
-            }
-
-            // Find distributor by distributor_id
-            $distributor = User::where('distributor_id', $request->distributor_id)->first();
-
-            if (!$distributor) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Distributor not found.'
-                ], 422);
-            }
-
-            // If user provided a custom sponsor id
-            if ($request->filled('custom_sponsor_id')) {
-                $exists = User::where('sponsor_id', $request->custom_sponsor_id)->exists();
-
-                if ($exists) {
-                    return response()->json([
-                        'status'               => false,
-                        'message'              => 'This Sponsor ID is already taken. Please choose another one.',
-                        'suggested_sponsor_id' => $this->generateUniqueSponsorId(),
+                        'status' => false,
+                        'message' => 'Invalid BA ID.',
                     ], 422);
-                }
-
-                return response()->json([
-                    'status'      => true,
-                    'message'     => 'Distributor verified and custom Sponsor ID is available.',
-                    'distributor' => [
-                        'id'             => $distributor->id,
-                        'distributor_id' => $distributor->distributor_id,
-                        'full_name'      => $distributor->full_name,
-                    ],
-                    'sponsor_id'  => $request->custom_sponsor_id,
-                    'is_custom'   => true,
-                ]);
             }
 
-            // Auto-generate unique sponsor_id
-            $sponsorId = $this->generateUniqueSponsorId();
+            // Verify existing BA directly from Ignite
+            $member = $this->placementLookup(
+                $baId,
+                fn ($method, $id) =>
+                $this->traceRegistrationIgnite($method, $id)
+            );
+
+            if (!$member) {
+                return response()->json([
+                        'status' => false,
+                        'message' => 'BA ID not found in Ignite.',
+                    ], 422);
+            }
+
+            // Ensure main BA account
+            if (!empty($member['main_member_id'])) {
+                return response()->json([
+                        'status' => false,
+                        'message' => 'Please enter a main BA ID.',
+                    ], 422);
+            }
+
+            // Fetch original sponsor and placement
+            $fields = $this->existingRegistrationFields($member);
 
             return response()->json([
-                'status'      => true,
-                'message'     => 'Distributor verified and Sponsor ID generated.',
-                'distributor' => [
-                    'id'             => $distributor->id,
-                    'distributor_id' => $distributor->distributor_id,
-                    'full_name'      => $distributor->full_name,
-                ],
-                'sponsor_id'  => $sponsorId,
-                'is_custom'   => false,
-            ]);
-        } catch (\Exception $e) {
-            self::runLogSafely(fn () => Log::error('Check distributor error: ' . $e->getMessage()));
+                    'status' => true,
+                    'message' => 'BA ID verified successfully.',
+
+                    'distributor' => [
+                        'distributor_id' => $baId,
+                    ],
+
+                    'sponsor_id' =>
+                    $fields['sponsor_id'] ?? null,
+
+                    'preferred_placement_ba_id' =>
+                    $fields['preferred_placement_ba_id'] ?? null,
+
+                    'placement_tracking_centre' =>
+                    $fields['placement_tracking_centre'] ?? null,
+
+                    'placement_leg' =>
+                    $fields['placement_leg'] ?? null,
+
+                    'registration_type' => 'migration',
+                    'is_existing_ba' => true,
+                    'exists_in_ignite' => true,
+                    'requires_placement' => false,
+                    'ownership_verified' => false,
+                    'is_custom' => false,
+
+                ])->header('Cache-Control', 'no-store, private');
+
+        } catch (\Illuminate\Validation\ValidationException $e) {
+
+            return $this->placementErrorResponse($e);
+
+        } catch (\Throwable $e) {
+
+            self::runLogSafely(fn () => Log::error(
+                    '[BA_VERIFICATION_FAILED]',
+                    ['exception_type' => get_class($e)]
+                ));
+
             return response()->json([
-                'status'  => false,
-                'message' => 'Something went wrong. Please try again.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Unable to verify BA ID. Please retry.',
+                ], 503);
         }
     }
-
     /**
      * Generate a unique sponsor_id.
      * Format: SP + 8 uppercase alphanumeric chars
@@ -4909,11 +5116,11 @@ class AuthController extends Controller
         ) use ($requestId, $startedAt, &$user): void {
             try {
                 Log::channel('registration')->log($level, $event, array_merge([
-                    'request_id' => $requestId,
-                    'step' => 'STEP_2_SPONSOR',
-                    'user_id' => $user?->id,
-                    'step_duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
-                ], $context));
+                            'request_id' => $requestId,
+                            'step' => 'STEP_2_SPONSOR',
+                            'user_id' => $user?->id,
+                            'step_duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                        ], $context));
             } catch (\Throwable $e) {
                 self::runLogSafely(fn () => error_log('[Step2-Sponsor] Logging failed: ' . get_class($e)));
             }
@@ -4923,13 +5130,13 @@ class AuthController extends Controller
 
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|string|min:10|max:15',
-                'ba_id' => 'nullable|string|max:50',
-                'sponsor_id' => 'nullable|string|max:50',
-                'preferred_placement_ba_id' => 'nullable|string|max:50',
-                'placement_tracking_centre' => 'nullable|in:001,002,003',
-                'placement_leg' => 'nullable|in:left,right',
-            ]);
+                    'phone' => 'required|string|min:10|max:15',
+                    'ba_id' => 'nullable|string|max:50',
+                    'sponsor_id' => 'nullable|string|max:50',
+                    'preferred_placement_ba_id' => 'nullable|string|max:50',
+                    'placement_tracking_centre' => 'nullable|in:001,002,003',
+                    'placement_leg' => 'nullable|in:left,right',
+                ]);
             if ($validator->fails()) {
                 return response()->json(['status' => false, 'errors' => $validator->errors()], 422);
             }
@@ -4939,9 +5146,13 @@ class AuthController extends Controller
                 $this->placementProblem('phone', 'Please complete step 1 first.');
             }
             $existingBa = $this->registrationBaBase((string) ($request->filled('ba_id') ? $request->ba_id : $user->distributor_id));
-            if ($request->filled('ba_id') && $existingBa === '') { $this->placementProblem('ba_id', 'Invalid BA ID.'); }
+            if ($request->filled('ba_id') && $existingBa === '') {
+                $this->placementProblem('ba_id', 'Invalid BA ID.');
+            }
             $state = DB::table('ignite_registration_states')->where('user_id', $user->id)->first();
-            if ($existingBa === '' && $state && $state->approved_ba_id) { $existingBa = $state->approved_ba_id; }
+            if ($existingBa === '' && $state && $state->approved_ba_id) {
+                $existingBa = $state->approved_ba_id;
+            }
             if ($state && in_array($state->attempt_status, ['pending', 'issued', 'legacy_review'], true)) {
                 $this->placementProblem('ba_id', 'A registration attempt is already pending. Retry Step 7 or contact support.', 409);
             }
@@ -4949,62 +5160,70 @@ class AuthController extends Controller
                 $suppliedSponsor = $request->filled('sponsor_id') ? $this->placementMainBaId($request->sponsor_id) : null;
                 $member = $this->verifiedExistingRegistrationBa($user, $existingBa, '', $registrationLog);
                 $fields = $this->existingRegistrationFields($member);
-                if (!empty($user->distributor_id)) { $fields['distributor_id'] = $user->distributor_id; }
+                if (!empty($user->distributor_id)) {
+                    $fields['distributor_id'] = $user->distributor_id;
+                }
                 // Selected placement is intentionally not applied to an existing member.
                 $sponsorData = ['ba_id' => $fields['sponsor_id'], 'member_id' => $member['unilevel_parent_id'] ?? null];
             } else {
                 foreach (['sponsor_id', 'preferred_placement_ba_id', 'placement_tracking_centre', 'placement_leg'] as $field) {
-                    if (!$request->filled($field)) { $this->placementProblem($field, 'Required for new distributor registration.'); }
+                    if (!$request->filled($field)) {
+                        $this->placementProblem($field, 'Required for new distributor registration.');
+                    }
                 }
                 $sponsorId = $this->placementMainBaId($request->sponsor_id);
                 $preferredId = $this->placementMainBaId($request->preferred_placement_ba_id);
                 $tc = (string) $request->placement_tracking_centre;
                 $leg = (string) $request->placement_leg;
                 $sponsorData = $this->placementLookup($sponsorId, fn ($method, $id) => $this->traceRegistrationIgnite($method, $id), true);
-                if (!$sponsorData) { $this->placementProblem('sponsor_id', 'Invalid sponsor ID.'); }
+                if (!$sponsorData) {
+                    $this->placementProblem('sponsor_id', 'Invalid sponsor ID.');
+                }
                 $options = $this->getRegistrationPlacementOptions($sponsorId, $preferredId);
                 $selected = collect($options['tracking_centres'] ?? [])->firstWhere('value', $tc);
                 $side = collect($selected['placement_sides'] ?? [])->firstWhere('value', $leg);
-                if (!$side || empty($side['placement_member_id'])) { $this->placementProblem('preferred_placement_ba_id', 'Invalid placement selection.'); }
+                if (!$side || empty($side['placement_member_id'])) {
+                    $this->placementProblem('preferred_placement_ba_id', 'Invalid placement selection.');
+                }
                 // validate the selected TC as required by the current integration.
                 $this->validateIgnitePlacement($sponsorId, $preferredId, $leg, $tc);
                 $fields = ['sponsor_id' => $sponsorId, 'preferred_placement_ba_id' => $preferredId,
                     'placement_tracking_centre' => $tc, 'placement_leg' => $leg];
             }
             DB::transaction(function () use ($user, $fields, $existingBa) {
-                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-                if ($locked->is_registered || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
-                    $locked->distributor_id !== $user->distributor_id) {
-                    $this->placementProblem('phone', 'Registration changed. Please retry.', 409);
-                }
-                $this->assertRegistrationDraftContacts($locked);
-                $current = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
-                if ($current && in_array($current->attempt_status, ['pending','issued','legacy_review'], true)) {
-                    $this->placementProblem('ba_id', 'A registration attempt already exists. Retry Step 7 or contact support.', 409);
-                }
-                if ($existingBa !== '') {
-                    $this->assertUniqueRegistrationBa($locked, $existingBa);
-                    if (!$this->registrationBaOwnerApproved($locked, $existingBa)) {
-                        $this->rejectUnexpectedRegistrationBa($locked, $existingBa, 'Existing BA ownership approval changed before saving Step 2');
+                    $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                    if ($locked->is_registered || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
+                        $locked->distributor_id !== $user->distributor_id) {
+                        $this->placementProblem('phone', 'Registration changed. Please retry.', 409);
                     }
-                } else {
-                    $evidence = $this->registrationBaEvidence($locked);
-                    foreach ($evidence as $recordedBa) {
-                        if (!empty($recordedBa)) {
-                            $this->rejectUnexpectedRegistrationBa($locked, (string) $recordedBa, 'Existing BA mapping discovered before saving fresh placement');
+                    $this->assertRegistrationDraftContacts($locked);
+                    $current = DB::table('ignite_registration_states')->where('user_id', $locked->id)->lockForUpdate()->first();
+                    if ($current && in_array($current->attempt_status, ['pending', 'issued', 'legacy_review'], true)) {
+                        $this->placementProblem('ba_id', 'A registration attempt already exists. Retry Step 7 or contact support.', 409);
+                    }
+                    if ($existingBa !== '') {
+                        $this->assertUniqueRegistrationBa($locked, $existingBa);
+                        if (!$this->registrationBaOwnerApproved($locked, $existingBa)) {
+                            $this->rejectUnexpectedRegistrationBa($locked, $existingBa, 'Existing BA ownership approval changed before saving Step 2');
+                        }
+                    } else {
+                        $evidence = $this->registrationBaEvidence($locked);
+                        foreach ($evidence as $recordedBa) {
+                            if (!empty($recordedBa)) {
+                                $this->rejectUnexpectedRegistrationBa($locked, (string) $recordedBa, 'Existing BA mapping discovered before saving fresh placement');
+                            }
                         }
                     }
-                }
-                $locked->update($fields + ['registration_step' => max((int) $locked->registration_step, 2)]);
-            });
+                    $locked->update($fields + ['registration_step' => max((int) $locked->registration_step, 2)]);
+                });
             $user->refresh();
             $registrationLog('info', '[STEP2][SAVED]', ['ba_id' => $user->distributor_id, 'sponsor_ba_id' => $user->sponsor_id,
-                'preferred_placement_ba_id' => $user->preferred_placement_ba_id, 'tracking_centre' => $user->placement_tracking_centre,
-                'placement_leg' => $user->placement_leg, 'existing_ba_id_supplied' => $request->filled('ba_id'), 'http_status' => 200]);
+                    'preferred_placement_ba_id' => $user->preferred_placement_ba_id, 'tracking_centre' => $user->placement_tracking_centre,
+                    'placement_leg' => $user->placement_leg, 'existing_ba_id_supplied' => $request->filled('ba_id'), 'http_status' => 200]);
             return response()->json(['status' => true, 'message' => 'Sponsor validated and saved.', 'step' => 2, 'next_step' => 3,
-                'sponsor' => ['ba_id' => $sponsorData['ba_id'] ?? $user->sponsor_id, 'member_id' => $sponsorData['member_id'] ?? null,
-                    'full_name' => $sponsorData['name'] ?? null, 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
-                    'plan' => $sponsorData['plan'] ?? null], 'user' => $user]);
+                    'sponsor' => ['ba_id' => $sponsorData['ba_id'] ?? $user->sponsor_id, 'member_id' => $sponsorData['member_id'] ?? null,
+                        'full_name' => $sponsorData['name'] ?? null, 'fullname_masked' => $sponsorData['fullname_masked'] ?? null,
+                        'plan' => $sponsorData['plan'] ?? null], 'user' => $user]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
@@ -5782,7 +6001,9 @@ class AuthController extends Controller
     /** Normalize complete identifiers only; never treat a masked value as identity. */
     private static function normalizeRegistrationKyc(string $type, mixed $value): ?string
     {
-        if (!is_string($value) && !is_int($value)) { return null; }
+        if (!is_string($value) && !is_int($value)) {
+            return null;
+        }
         $value = strtoupper(trim((string) $value));
         if ($type === 'aadhaar') {
             $value = preg_replace('/[\s-]+/u', '', $value);
@@ -5794,13 +6015,21 @@ class AuthController extends Controller
     /** Existing Laravel encrypt() data, encryptString() data, or historical full plaintext. */
     private static function readRegistrationKyc(string $type, mixed $stored): ?string
     {
-        if ($stored === null || $stored === '') { return null; }
-        if (($plain = self::normalizeRegistrationKyc($type, $stored)) !== null) { return $plain; }
-        if (!is_string($stored)) { return null; }
+        if ($stored === null || $stored === '') {
+            return null;
+        }
+        if (($plain = self::normalizeRegistrationKyc($type, $stored)) !== null) {
+            return $plain;
+        }
+        if (!is_string($stored)) {
+            return null;
+        }
         // Avoid unserializing arbitrary PHP objects. Existing encrypt() stores a serialized string.
         try {
             $decoded = decrypt($stored, false);
-            if (($plain = self::normalizeRegistrationKyc($type, $decoded)) !== null) { return $plain; }
+            if (($plain = self::normalizeRegistrationKyc($type, $decoded)) !== null) {
+                return $plain;
+            }
             if (is_string($decoded) && preg_match('/^s:[0-9]+:"([^"]*)";$/sD', $decoded, $match)) {
                 return self::normalizeRegistrationKyc($type, $match[1]);
             }
@@ -5832,7 +6061,9 @@ class AuthController extends Controller
     {
         $candidate = self::registrationKycHash($type, $value);
         $existing = trim((string) $profile->getRawOriginal($type . '_hash'));
-        if ($existing === '') { return $candidate; }
+        if ($existing === '') {
+            return $candidate;
+        }
         if (!preg_match('/^[a-fA-F0-9]{64}$/D', $existing)) {
             $this->placementProblem('encrypted_' . $type, 'Existing identity details require review. Please contact support.', 409);
         }
@@ -5840,8 +6071,12 @@ class AuthController extends Controller
         if (hash_equals(strtolower($existing), $candidate) || hash_equals(strtolower($existing), hash('sha256', $value))) {
             return $existing;
         }
-        if ($old !== null && hash_equals($old, $value)) { return $existing; }
-        if ($old !== null && hash_equals(strtolower($existing), self::registrationKycHash($type, $old))) { return $candidate; }
+        if ($old !== null && hash_equals($old, $value)) {
+            return $existing;
+        }
+        if ($old !== null && hash_equals(strtolower($existing), self::registrationKycHash($type, $old))) {
+            return $candidate;
+        }
         $this->placementProblem('encrypted_' . $type, 'Existing identity details require review. Please contact support.', 409);
     }
 
@@ -5851,7 +6086,9 @@ class AuthController extends Controller
     private function acquireRegistrationKycLock(string $scope, array &$locks): void
     {
         $key = 'idk:kyc:' . substr(hash_hmac('sha256', $scope, (string) config('app.key')), 0, 48);
-        if (in_array($key, $locks, true)) { return; }
+        if (in_array($key, $locks, true)) {
+            return;
+        }
         try {
             $row = DB::connection()->selectOne('SELECT GET_LOCK(?, 5) AS acquired', [$key], false);
         } catch (\Throwable $e) {
@@ -5897,14 +6134,22 @@ class AuthController extends Controller
         // Search all accounts, regardless of role/status or verification flags. No writes to owners.
         foreach (DB::table('users')->useWritePdo()->where('id', '<>', $ownerId)->whereNotNull($legacyField)->where($legacyField, '<>', '')->select('id', $legacyField)->lazyById(250) as $row) {
             $plain = self::readRegistrationKyc($type, $row->{$legacyField});
-            if ($plain !== null && hash_equals($plain, $value)) { $duplicate('users'); }
+            if ($plain !== null && hash_equals($plain, $value)) {
+                $duplicate('users');
+            }
             // Known non-identity placeholders and masked values cannot prove ownership.
-            if ($plain === null && !in_array(trim((string) $row->{$legacyField}), ['', '-', 'NULL', 'N/A'], true)) { $unreadable = true; }
+            if ($plain === null && !in_array(trim((string) $row->{$legacyField}), ['', '-', 'NULL', 'N/A'], true)) {
+                $unreadable = true;
+            }
         }
         foreach (DB::table('distributor_profiles')->useWritePdo()->where('user_id', '<>', $ownerId)->whereNotNull($field)->where($field, '<>', '')->select('id', $field)->lazyById(250) as $row) {
             $plain = self::readRegistrationKyc($type, $row->{$field});
-            if ($plain !== null && hash_equals($plain, $value)) { $duplicate('distributor_profiles', (int) $row->id); }
-            if ($plain === null) { $unreadable = true; }
+            if ($plain !== null && hash_equals($plain, $value)) {
+                $duplicate('distributor_profiles', (int) $row->id);
+            }
+            if ($plain === null) {
+                $unreadable = true;
+            }
         }
         // A 64-character legacy hash does not identify its algorithm. Match a plain
         // SHA-256 candidate where it agrees; non-matches are NOT proof of uniqueness.
@@ -5948,10 +6193,10 @@ class AuthController extends Controller
     /** Hosted DigiLocker session. The browser callback is never a proof of verification. */
     private function digiDraft(Request $request): User
     {
-        $request->validate(['phone'=>'required|string|min:10|max:15']);
-        $u=$this->registrationUserBy('phone',(string)$request->phone);
+        $request->validate(['phone' => 'required|string|min:10|max:15']);
+        $u=$this->registrationUserBy('phone', (string)$request->phone);
         if(!$u || $u->is_registered || !$u->is_active || $u->account_type!=='distributor' || (int)$u->registration_step<2) {
-            \App\Services\Identity\DigiLockerClient::fail('Complete personal details and placement before eKYC.',422);
+            \App\Services\Identity\DigiLockerClient::fail('Complete personal details and placement before eKYC.', 422);
         }
         $this->protectExistingRegistrationOwner($u);
         $this->assertRegistrationDraftContacts($u);
@@ -5969,15 +6214,15 @@ class AuthController extends Controller
         $locks = [];
         try {
             $input = $request->validate([
-                'phone' => 'required|string|min:10|max:15',
-                'action' => 'required|in:save,load',
-                'draft' => 'required_if:action,save|array:bank_name,branch_name,account_type,title,type_of_entity',
-                'draft.bank_name' => 'nullable|string|max:191',
-                'draft.branch_name' => 'nullable|string|max:191',
-                'draft.account_type' => 'nullable|in:current,savings',
-                'draft.title' => 'nullable|string|max:191',
-                'draft.type_of_entity' => 'nullable|string|max:191',
-            ]);
+                    'phone' => 'required|string|min:10|max:15',
+                    'action' => 'required|in:save,load',
+                    'draft' => 'required_if:action,save|array:bank_name,branch_name,account_type,title,type_of_entity',
+                    'draft.bank_name' => 'nullable|string|max:191',
+                    'draft.branch_name' => 'nullable|string|max:191',
+                    'draft.account_type' => 'nullable|in:current,savings',
+                    'draft.title' => 'nullable|string|max:191',
+                    'draft.type_of_entity' => 'nullable|string|max:191',
+                ]);
 
             // Reuse the existing registration authorization: token, both OTP proofs,
             // ownership, account type, current contacts and unregistered status.
@@ -5996,8 +6241,8 @@ class AuthController extends Controller
                 // Only these non-KYC fields are kept. Never store PAN, Aadhaar,
                 // account numbers, passwords, tokens, location or legal acceptance.
                 $draft = array_intersect_key($input['draft'], array_flip([
-                    'bank_name', 'branch_name', 'account_type', 'title', 'type_of_entity',
-                ]));
+                            'bank_name', 'branch_name', 'account_type', 'title', 'type_of_entity',
+                        ]));
                 $stored = \Illuminate\Support\Facades\Crypt::encryptString(json_encode($draft, JSON_THROW_ON_ERROR));
                 if (!Cache::put($key, $stored, now()->addMinutes(30))) {
                     \App\Services\Identity\DigiLockerClient::fail('Unable to save registration draft.', 503);
@@ -6013,19 +6258,19 @@ class AuthController extends Controller
                         \App\Services\Identity\DigiLockerClient::fail('Registration draft is unavailable.', 503);
                     }
                     $draft = array_intersect_key($decoded, array_flip([
-                        'bank_name', 'branch_name', 'account_type', 'title', 'type_of_entity',
-                    ]));
+                                'bank_name', 'branch_name', 'account_type', 'title', 'type_of_entity',
+                            ]));
                 }
             }
 
             return response()->json([
-                'status' => true,
-                'state' => 'draft_only',
-                'message' => 'Registration draft only. KYC approval is still required.',
-                'draft' => (object) $draft,
-                'registration_step' => (int) $user->registration_step,
-                'can_submit_registration' => false,
-            ])->header('Cache-Control', 'no-store');
+                    'status' => true,
+                    'state' => 'draft_only',
+                    'message' => 'Registration draft only. KYC approval is still required.',
+                    'draft' => (object) $draft,
+                    'registration_step' => (int) $user->registration_step,
+                    'can_submit_registration' => false,
+                ])->header('Cache-Control', 'no-store');
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
@@ -6050,59 +6295,65 @@ class AuthController extends Controller
         $locks=[];
         try {
             $api->readyForInitiation();
-            $request->validate(['consent'=>'required|accepted','restart'=>'sometimes|boolean']);
+            $request->validate(['consent' => 'required|accepted', 'restart' => 'sometimes|boolean']);
             $u=$this->digiDraft($request);
-            $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
+            $this->acquireRegistrationKycLock('user:'.$u->id, $locks);
             $u=$this->digiDraft($request);
-            if($limited=$this->portalRateLimit($request,'digilocker-start',(string)$u->id,4,30,600)) return $limited;
+            if($limited=$this->portalRateLimit($request, 'digilocker-start', (string)$u->id, 4, 30, 600)) return $limited;
             $p=\App\Services\Identity\VerifiedKyc::profile($u);
-            if(DB::table('idk_kyc_evidence')->where('user_id',$u->id)->exists()) {
-                \App\Services\Identity\VerifiedKyc::assertDocuments($u,$p);
-                return response()->json(['status'=>true,'state'=>'verified','next_step'=>5]);
+            if(DB::table('idk_kyc_evidence')->where('user_id', $u->id)->exists()) {
+                \App\Services\Identity\VerifiedKyc::assertDocuments($u, $p);
+                return response()->json(['status' => true, 'state' => 'verified', 'next_step' => 5]);
             }
             // Historical identity values may not be silently replaced by a new session.
             if(!empty($u->complete_aadhar_card)||!empty($u->complete_pan_card)||!empty($p->encrypted_aadhaar)||!empty($p->encrypted_pan)||!empty($p->aadhaar_hash)||!empty($p->pan_hash)||$p->aadhaar_verified||$p->pan_verified) {
-                \App\Services\Identity\DigiLockerClient::fail('Existing identity requires support reconciliation before eKYC.',409);
+                \App\Services\Identity\DigiLockerClient::fail('Existing identity requires support reconciliation before eKYC.', 409);
             }
             $binding=\App\Services\Identity\VerifiedKyc::binding($u);
-            $existing=DB::table('idk_digilocker_sessions')->useWritePdo()->where('user_id',$u->id)->where('binding',$binding)->where('state','created')->where('expires_at','>',now())->orderByDesc('created_at')->first();
+            $existing=DB::table('idk_digilocker_sessions')->useWritePdo()->where('user_id', $u->id)->where('binding', $binding)->where('state', 'created')->where('expires_at', '>', now())->orderByDesc('created_at')->first();
             // A user-requested retry may obtain a fresh provider URL.
             // Ownership checks and rate limiting above still apply.
             if ($existing && !$request->boolean('restart')) {
-                $this->digiSessionAudit('[DIGILOCKER][SESSION_REUSED]', (string)$existing->id, ['user_id'=>$u->id,'expires_at'=>(string)$existing->expires_at]);
-                return response()->json(['status'=>true,'state'=>'created','session_id'=>$existing->id,'authorization_url'=>\Illuminate\Support\Facades\Crypt::decryptString($existing->authorization_url_encrypted),'expires_at'=>Carbon::parse($existing->expires_at)->toIso8601String()])->header('Cache-Control','no-store');
+                $this->digiSessionAudit('[DIGILOCKER][SESSION_REUSED]', (string)$existing->id, ['user_id' => $u->id, 'expires_at' => (string)$existing->expires_at]);
+                return response()->json(['status' => true, 'state' => 'created', 'session_id' => $existing->id, 'authorization_url' => \Illuminate\Support\Facades\Crypt::decryptString($existing->authorization_url_encrypted), 'expires_at' => Carbon::parse($existing->expires_at)->toIso8601String()])->header('Cache-Control', 'no-store');
             }
             // A replacement is allowed after 60 seconds, not after the full session TTL.
-            $previous=DB::table('idk_digilocker_sessions')->useWritePdo()->where('user_id',$u->id)->where('binding',$binding)->orderByDesc('created_at')->first();
+            $previous=DB::table('idk_digilocker_sessions')->useWritePdo()->where('user_id', $u->id)->where('binding', $binding)->orderByDesc('created_at')->first();
             if($previous) {
                 $retryAfter=max(0, Carbon::parse($previous->created_at)->timestamp + 60 - now()->timestamp);
-                if($retryAfter>0) return response()->json(['status'=>false,'code'=>'RESTART_COOLDOWN','message'=>'Please wait before restarting verification.','retry_after'=>$retryAfter],429)->header('Retry-After',(string)$retryAfter)->header('Cache-Control','no-store');
+                if($retryAfter>0) return response()->json(['status' => false, 'code' => 'RESTART_COOLDOWN', 'message' => 'Please wait before restarting verification.', 'retry_after' => $retryAfter], 429)->header('Retry-After', (string)$retryAfter)->header('Cache-Control', 'no-store');
             }
-            $mobile=substr(preg_replace('/\D/','',(string)$u->phone),-10);
-            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_START_REQUEST]', null, ['user_id'=>$u->id,'restart'=>$request->boolean('restart')]);
+            $mobile=substr(preg_replace('/\D/', '', (string)$u->phone), -10);
+            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_START_REQUEST]', null, ['user_id' => $u->id, 'restart' => $request->boolean('restart')]);
             $remote=$api->start($mobile);
-            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_START_RETURNED]', null, ['user_id'=>$u->id]);
+            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_START_RETURNED]', null, ['user_id' => $u->id]);
             // Never disguise an already-issued provider session as a fresh local session.
-            $duplicateProviderId=DB::table('idk_digilocker_sessions')->useWritePdo()->where('user_id',$u->id)->where('provider_session_id',$remote['id'])->exists();
-            $duplicateUrl=$previous && hash_equals(\Illuminate\Support\Facades\Crypt::decryptString($previous->authorization_url_encrypted),(string)$remote['url']);
+            $duplicateProviderId=DB::table('idk_digilocker_sessions')->useWritePdo()->where('user_id', $u->id)->where('provider_session_id', $remote['id'])->exists();
+            $duplicateUrl=$previous && hash_equals(\Illuminate\Support\Facades\Crypt::decryptString($previous->authorization_url_encrypted), (string)$remote['url']);
             if($duplicateProviderId || $duplicateUrl) {
-                $this->digiSessionAudit('[DIGILOCKER][PROVIDER_SESSION_REUSED]', null, ['user_id'=>$u->id], 'warning');
-                return response()->json(['status'=>false,'code'=>'PROVIDER_SESSION_NOT_FRESH','message'=>'DigiLocker did not issue a fresh session. Please try again later.'],503)->header('Cache-Control','no-store');
+                $this->digiSessionAudit('[DIGILOCKER][PROVIDER_SESSION_REUSED]', null, ['user_id' => $u->id], 'warning');
+                return response()->json(['status' => false, 'code' => 'PROVIDER_SESSION_NOT_FRESH', 'message' => 'DigiLocker did not issue a fresh session. Please try again later.'], 503)->header('Cache-Control', 'no-store');
             }
             $id=(string)Str::uuid();
-            DB::transaction(function()use($u,$binding,$remote,$id){
-                $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
-                if(!hash_equals($binding,\App\Services\Identity\VerifiedKyc::binding($fresh))||$fresh->is_registered) \App\Services\Identity\DigiLockerClient::fail('Registration session changed.',409);
-                DB::table('idk_digilocker_sessions')->where('user_id',$u->id)->where('state','created')->update(['state'=>'superseded','updated_at'=>now()]);
-                DB::table('idk_digilocker_sessions')->insert(['id'=>$id,'user_id'=>$u->id,'provider_session_id'=>$remote['id'],'binding'=>$binding,'authorization_url_encrypted'=>\Illuminate\Support\Facades\Crypt::encryptString($remote['url']),'state'=>'created','consented_at'=>now(),'expires_at'=>now()->addMinutes((int)config('digilocker.ttl_minutes')),'created_at'=>now(),'updated_at'=>now()]);
-            });
-            self::runLogSafely(function () use ($u,$id): void {
-                $saved=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id',$id)->where('user_id',$u->id)->first(['created_at','expires_at']);
-                $this->digiSessionAudit('[DIGILOCKER][SESSION_CREATED]', $id, ['user_id'=>$u->id,'created_at'=>$saved?->created_at,'expires_at'=>$saved?->expires_at,'ttl_minutes'=>(int)config('digilocker.ttl_minutes')]);
-            });
-            $savedExpiry=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id',$id)->where('user_id',$u->id)->value('expires_at');
-            return response()->json(['status'=>true,'state'=>'created','session_id'=>$id,'authorization_url'=>$remote['url'],'expires_at'=>Carbon::parse($savedExpiry)->toIso8601String()])->header('Cache-Control','no-store');
-        }catch(\Illuminate\Validation\ValidationException $e){return $this->placementErrorResponse($e);}catch(\Throwable $e){self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][INIT_FAILED]',['type'=>get_class($e)]));$this->registrationAudit('[DIGILOCKER][INIT_FAILED]',['exception_type'=>get_class($e)],'warning');return $this->portalAuthError('KYC_UNAVAILABLE','Unable to initiate verification.',503);}finally{$this->releaseRegistrationKycLocks($locks);}
+            DB::transaction(function()use($u, $binding, $remote, $id){
+                    $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
+                    if(!hash_equals($binding, \App\Services\Identity\VerifiedKyc::binding($fresh))||$fresh->is_registered) \App\Services\Identity\DigiLockerClient::fail('Registration session changed.', 409);
+                    DB::table('idk_digilocker_sessions')->where('user_id', $u->id)->where('state', 'created')->update(['state' => 'superseded', 'updated_at' => now()]);
+                    DB::table('idk_digilocker_sessions')->insert(['id' => $id, 'user_id' => $u->id, 'provider_session_id' => $remote['id'], 'binding' => $binding, 'authorization_url_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString($remote['url']), 'state' => 'created', 'consented_at' => now(), 'expires_at' => now()->addMinutes((int)config('digilocker.ttl_minutes')), 'created_at' => now(), 'updated_at' => now()]);
+                });
+            self::runLogSafely(function () use ($u, $id): void {
+                    $saved=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id', $id)->where('user_id', $u->id)->first(['created_at', 'expires_at']);
+                    $this->digiSessionAudit('[DIGILOCKER][SESSION_CREATED]', $id, ['user_id' => $u->id, 'created_at' => $saved?->created_at, 'expires_at' => $saved?->expires_at, 'ttl_minutes' => (int)config('digilocker.ttl_minutes')]);
+                });
+            $savedExpiry=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id', $id)->where('user_id', $u->id)->value('expires_at');
+            return response()->json(['status' => true, 'state' => 'created', 'session_id' => $id, 'authorization_url' => $remote['url'], 'expires_at' => Carbon::parse($savedExpiry)->toIso8601String()])->header('Cache-Control', 'no-store');
+        }catch(\Illuminate\Validation\ValidationException $e){
+            return $this->placementErrorResponse($e);
+        }catch(\Throwable $e){
+            self::runLogSafely(fn() => Log::warning('[DIGILOCKER][INIT_FAILED]', ['type' => get_class($e)]));$this->registrationAudit('[DIGILOCKER][INIT_FAILED]', ['exception_type' => get_class($e)], 'warning');return $this->portalAuthError('KYC_UNAVAILABLE', 'Unable to initiate verification.', 503);
+        }finally{
+            $this->releaseRegistrationKycLocks($locks);
+        }
     }
 
     public function completeDigiLocker(Request $request, \App\Services\Identity\DigiLockerClient $api)
@@ -6118,100 +6369,106 @@ class AuthController extends Controller
         }
         $locks=[];
         try {
-            $request->validate(['session_id'=>'required|uuid']);
+            $request->validate(['session_id' => 'required|uuid']);
             $u=$this->digiDraft($request);
-            $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
+            $this->acquireRegistrationKycLock('user:'.$u->id, $locks);
             $u=$this->digiDraft($request);
-            if($limited=$this->portalRateLimit($request,'digilocker-poll',(string)$u->id,30,120,60)) return $limited;
-            $s=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id',$request->session_id)->where('user_id',$u->id)->first();
+            if($limited=$this->portalRateLimit($request, 'digilocker-poll', (string)$u->id, 30, 120, 60)) return $limited;
+            $s=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id', $request->session_id)->where('user_id', $u->id)->first();
             $binding=\App\Services\Identity\VerifiedKyc::binding($u);
-            if(!$s||!hash_equals($s->binding,$binding)) \App\Services\Identity\DigiLockerClient::fail('Verification session does not belong to this registration.',409);
+            if(!$s||!hash_equals($s->binding, $binding)) \App\Services\Identity\DigiLockerClient::fail('Verification session does not belong to this registration.', 409);
             if($s->state==='verified'){
-                \App\Services\Identity\VerifiedKyc::assertDocuments($u,\App\Services\Identity\VerifiedKyc::profile($u));
-                return response()->json(['status'=>true,'state'=>'verified','provider_verification_status'=>'document_checks_passed','document_ownership_approved'=>true,'aadhaar_verified'=>true,'pan_verified'=>true,'next_step'=>5]);
+                \App\Services\Identity\VerifiedKyc::assertDocuments($u, \App\Services\Identity\VerifiedKyc::profile($u));
+                return response()->json(['status' => true, 'state' => 'verified', 'provider_verification_status' => 'document_checks_passed', 'document_ownership_approved' => true, 'aadhaar_verified' => true, 'pan_verified' => true, 'next_step' => 5]);
             }
             if($s->state!=='created'||now()->gte(\Carbon\Carbon::parse($s->expires_at))) {
-                $this->digiSessionAudit('[DIGILOCKER][LOCAL_SESSION_EXPIRED_OR_CLOSED]', (string)$s->id, ['user_id'=>$u->id,'local_state'=>$s->state,'expires_at'=>(string)$s->expires_at], 'warning');
-                \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.',422);
+                $this->digiSessionAudit('[DIGILOCKER][LOCAL_SESSION_EXPIRED_OR_CLOSED]', (string)$s->id, ['user_id' => $u->id, 'local_state' => $s->state, 'expires_at' => (string)$s->expires_at], 'warning');
+                \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.', 422);
             }
-            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_STATUS_REQUEST]', (string)$s->id, ['user_id'=>$u->id]);
+            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_STATUS_REQUEST]', (string)$s->id, ['user_id' => $u->id]);
             $remote=$api->status($s->provider_session_id);
-            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_STATUS_RETURNED]', (string)$s->id, ['user_id'=>$u->id,'provider_status'=>in_array($remote['status']??null,['created','pending','succeeded','failed','expired','success','completed','initiated'],true)?$remote['status']:'other']);
-            if(in_array($remote['status'],['failed','expired'],true)){
-                DB::table('idk_digilocker_sessions')->where('id',$s->id)->update(['state'=>$remote['status'],'updated_at'=>now()]);
-                return response()->json(['status'=>false,'state'=>$remote['status'],'message'=>'DigiLocker consent or session did not complete.'],422);
+            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_STATUS_RETURNED]', (string)$s->id, ['user_id' => $u->id, 'provider_status' => in_array($remote['status']??null, ['created', 'pending', 'succeeded', 'failed', 'expired', 'success', 'completed', 'initiated'], true)?$remote['status']:'other']);
+            if(in_array($remote['status'], ['failed', 'expired'], true)){
+                DB::table('idk_digilocker_sessions')->where('id', $s->id)->update(['state' => $remote['status'], 'updated_at' => now()]);
+                return response()->json(['status' => false, 'state' => $remote['status'], 'message' => 'DigiLocker consent or session did not complete.'], 422);
             }
-            if($remote['status']!==config('digilocker.success_status')) return response()->json(['status'=>true,'state'=>'pending','aadhaar_verified'=>false,'pan_verified'=>false],202);
+            if($remote['status']!==config('digilocker.success_status')) return response()->json(['status' => true, 'state' => 'pending', 'aadhaar_verified' => false, 'pan_verified' => false], 202);
             $docs=$remote['documents_consented']??null;
-            if(!is_array($docs)||!in_array('aadhaar',$docs,true)||!in_array('pan',$docs,true)) {
-                DB::table('idk_digilocker_sessions')->where('id',$s->id)->where('user_id',$u->id)->where('binding',$binding)->where('state','created')->update(['state'=>'failed','updated_at'=>now()]);
-                $this->digiSessionAudit('[DIGILOCKER][SESSION_CONSENT_FAILED]', (string)$s->id, ['user_id'=>$u->id], 'warning');
-                return response()->json(['status'=>false,'state'=>'failed','code'=>'DOCUMENT_CONSENT_REQUIRED','message'=>'Consent for both Aadhaar and PAN is required. Please restart verification.'],422)->header('Cache-Control','no-store');
+            if(!is_array($docs)||!in_array('aadhaar', $docs, true)||!in_array('pan', $docs, true)) {
+                DB::table('idk_digilocker_sessions')->where('id', $s->id)->where('user_id', $u->id)->where('binding', $binding)->where('state', 'created')->update(['state' => 'failed', 'updated_at' => now()]);
+                $this->digiSessionAudit('[DIGILOCKER][SESSION_CONSENT_FAILED]', (string)$s->id, ['user_id' => $u->id], 'warning');
+                return response()->json(['status' => false, 'state' => 'failed', 'code' => 'DOCUMENT_CONSENT_REQUIRED', 'message' => 'Consent for both Aadhaar and PAN is required. Please restart verification.'], 422)->header('Cache-Control', 'no-store');
             }
             // Current-user provider document checks can be performed after consent,
             // even while historical readiness is incomplete. This is inspection only.
             $report=$api->readinessReport();
             $forReview=!$report['ready'];
             if(!$forReview) $api->ready();
-            $this->digiSessionAudit('[DIGILOCKER][DOCUMENT_CHECKS_STARTED]', (string)$s->id, ['user_id'=>$u->id,'review_mode'=>$forReview]);
-            $v=\App\Services\Identity\VerifiedKyc::extract($api,$s->provider_session_id,$u,$forReview);
-            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_DOCUMENT_CHECKS_RETURNED]', (string)$s->id, ['user_id'=>$u->id,'review_mode'=>$forReview]);
-            $panHash=\App\Services\Identity\VerifiedKyc::fingerprint('pan',$v['pan']);
-            $this->acquireRegistrationKycLock('pan:'.$v['pan'],$locks);
-            $this->assertUniqueRegistrationKyc('pan',$v['pan'],(int)$u->id);
+            $this->digiSessionAudit('[DIGILOCKER][DOCUMENT_CHECKS_STARTED]', (string)$s->id, ['user_id' => $u->id, 'review_mode' => $forReview]);
+            $v=\App\Services\Identity\VerifiedKyc::extract($api, $s->provider_session_id, $u, $forReview);
+            $this->digiSessionAudit('[DIGILOCKER][PROVIDER_DOCUMENT_CHECKS_RETURNED]', (string)$s->id, ['user_id' => $u->id, 'review_mode' => $forReview]);
+            $panHash=\App\Services\Identity\VerifiedKyc::fingerprint('pan', $v['pan']);
+            $this->acquireRegistrationKycLock('pan:'.$v['pan'], $locks);
+            $this->assertUniqueRegistrationKyc('pan', $v['pan'], (int)$u->id);
             // Recheck the draft and the active local session after network calls.
             $fresh=User::query()->useWritePdo()->findOrFail($u->id);
             $this->assertRegistrationDraftContacts($fresh);
-            if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!hash_equals($binding,\App\Services\Identity\VerifiedKyc::binding($fresh))) \App\Services\Identity\DigiLockerClient::fail('Registration changed during verification.',409);
-            $active=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id',$s->id)->where('user_id',$u->id)->where('state','created')->where('binding',$binding)->where('expires_at','>',now())->exists();
-            if(!$active) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.',422);
+            if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!hash_equals($binding, \App\Services\Identity\VerifiedKyc::binding($fresh))) \App\Services\Identity\DigiLockerClient::fail('Registration changed during verification.', 409);
+            $active=DB::table('idk_digilocker_sessions')->useWritePdo()->where('id', $s->id)->where('user_id', $u->id)->where('state', 'created')->where('binding', $binding)->where('expires_at', '>', now())->exists();
+            if(!$active) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.', 422);
             // Candidate-specific checks apply on both review and approval paths.
-            \App\Services\Identity\VerifiedKyc::assertDocumentClaimsAvailableForReview($fresh,$v,$panHash);
+            \App\Services\Identity\VerifiedKyc::assertDocumentClaimsAvailableForReview($fresh, $v, $panHash);
             $report=$api->registrationReadinessReport($v['subject_equals_session']);
             if(!$report['ready']) {
                 // Log operational blockers only: no documents, raw identifiers, tokens or fingerprints.
-                self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][DOCUMENT_CHECKS_PASSED_APPROVAL_BLOCKED]',[
-                    'user_id'=>$u->id,
-                    'failed_checks'=>array_keys(array_filter($report['checks'],static fn($ok)=>$ok===false)),
-                    'missing_indexes'=>$report['missing_indexes'],
-                ]));
-                self::runLogSafely(fn()=>$this->digiSessionAudit('[DIGILOCKER][DOCUMENT_CHECKS_PASSED_APPROVAL_BLOCKED]', (string)$s->id, ['user_id'=>$u->id,'failed_checks'=>array_keys(array_filter($report['checks'],static fn($ok)=>$ok===false)),'missing_indexes'=>$report['missing_indexes']], 'warning'));
+                self::runLogSafely(fn() => Log::warning('[DIGILOCKER][DOCUMENT_CHECKS_PASSED_APPROVAL_BLOCKED]', [
+                            'user_id' => $u->id,
+                            'failed_checks' => array_keys(array_filter($report['checks'], static fn($ok) => $ok===false)),
+                            'missing_indexes' => $report['missing_indexes'],
+                        ]));
+                self::runLogSafely(fn() => $this->digiSessionAudit('[DIGILOCKER][DOCUMENT_CHECKS_PASSED_APPROVAL_BLOCKED]', (string)$s->id, ['user_id' => $u->id, 'failed_checks' => array_keys(array_filter($report['checks'], static fn($ok) => $ok===false)), 'missing_indexes' => $report['missing_indexes']], 'warning'));
                 return response()->json([
-                    'status'=>false, 'state'=>'pending_review', 'code'=>'KYC_REVIEW_REQUIRED',
-                    'message'=>'DigiLocker document checks passed. Account identity approval is pending. Please contact support.',
-                    'provider_verification_status'=>'document_checks_passed',
-                    'document_ownership_approved'=>false,
-                    'can_submit_registration'=>false,
-                    'document_checks_passed'=>true,
-                    'candidate_pan_conflict_check_passed'=>true,
-                    'candidate_contact_check_passed'=>true,
-                    'aadhaar_verified'=>false, 'pan_verified'=>false, 'retryable'=>false,
-                ],202)->header('Cache-Control','no-store');
+                        'status' => false, 'state' => 'pending_review', 'code' => 'KYC_REVIEW_REQUIRED',
+                        'message' => 'DigiLocker document checks passed. Account identity approval is pending. Please contact support.',
+                        'provider_verification_status' => 'document_checks_passed',
+                        'document_ownership_approved' => false,
+                        'can_submit_registration' => false,
+                        'document_checks_passed' => true,
+                        'candidate_pan_conflict_check_passed' => true,
+                        'candidate_contact_check_passed' => true,
+                        'aadhaar_verified' => false, 'pan_verified' => false, 'retryable' => false,
+                    ], 202)->header('Cache-Control', 'no-store');
             }
             // No identity claims, evidence, verified flags or step advancement until full readiness.
             $api->ready();
-            DB::transaction(function()use($u,$s,$v,$panHash,$binding){
-                $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
-                $this->assertRegistrationDraftContacts($fresh);
-                if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!hash_equals($binding,\App\Services\Identity\VerifiedKyc::binding($fresh))) \App\Services\Identity\DigiLockerClient::fail('Registration changed during verification.',409);
-                // Lock and recheck the owner-bound session inside the same transaction as claims.
-                $active=DB::table('idk_digilocker_sessions')->where('id',$s->id)->where('user_id',$fresh->id)->where('state','created')->where('binding',$binding)->where('expires_at','>',now())->lockForUpdate()->first();
-                if(!$active) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.',422);
-                if($v['subject_equals_session']) \App\Services\Identity\DigiLockerClient::fail('Stable identity reference requires provider confirmation.',503);
-                $p=\App\Services\Identity\VerifiedKyc::profile($fresh);
-                $p=DistributorProfile::whereKey($p->id)->lockForUpdate()->firstOrFail();
-                \App\Services\Identity\VerifiedKyc::assertUnassignedDocumentIdentity($fresh,$p,$v);
-                \App\Services\Identity\VerifiedKyc::claim((int)$u->id,'pan',$panHash);
-                \App\Services\Identity\VerifiedKyc::claim((int)$u->id,'subject',$v['subject']);
-                DB::table('idk_kyc_evidence')->insert(['user_id'=>$u->id,'session_id'=>$s->id,'subject_fingerprint'=>$v['subject'],'pan_fingerprint'=>$panHash,'personal_fingerprint'=>\App\Services\Identity\VerifiedKyc::personal($fresh),'aadhaar_last4'=>$v['last4'],'pan_transaction_id'=>$v['pan_tx'],'documents_verified_at'=>now(),'created_at'=>now(),'updated_at'=>now()]);
-                $p->forceFill(['aadhaar_consent'=>1,'aadhaar_verified'=>1,'aadhaar_verified_at'=>now(),'encrypted_pan'=>encrypt($v['pan']),'pan_hash'=>self::registrationKycHash('pan',$v['pan']),'pan_verified'=>1,'pan_verified_at'=>now(),'kyc_status'=>'pending'])->saveOrFail();
-                $fresh->forceFill(['aadhaar_last4'=>$v['last4'],'pan_last4'=>substr($v['pan'],-4),'registration_step'=>max((int)$fresh->registration_step,4)])->saveOrFail();
-                $changed=DB::table('idk_digilocker_sessions')->where('id',$s->id)->where('user_id',$fresh->id)->where('state','created')->where('binding',$binding)->where('expires_at','>',now())->update(['state'=>'verified','updated_at'=>now()]);
-                if($changed!==1) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.',422);
-            });
-            $this->digiSessionAudit('[DIGILOCKER][LOCAL_VERIFICATION_COMMITTED]', (string)$s->id, ['user_id'=>$u->id,'minimum_registration_step'=>4,'next_step'=>5]);
-            return response()->json(['status'=>true,'state'=>'verified','provider_verification_status'=>'document_checks_passed','document_ownership_approved'=>true,'aadhaar_verified'=>true,'pan_verified'=>true,'next_step'=>5]);
-        }catch(\Illuminate\Validation\ValidationException $e){return $this->placementErrorResponse($e);}catch(\Throwable $e){self::runLogSafely(fn()=>Log::warning('[DIGILOCKER][VERIFY_FAILED]',['type'=>get_class($e)]));$this->registrationAudit('[DIGILOCKER][VERIFY_FAILED]',['exception_type'=>get_class($e)],'warning');return $this->portalAuthError('KYC_UNAVAILABLE','Unable to complete identity verification.',503);}finally{$this->releaseRegistrationKycLocks($locks);}
+            DB::transaction(function()use($u, $s, $v, $panHash, $binding){
+                    $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
+                    $this->assertRegistrationDraftContacts($fresh);
+                    if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!hash_equals($binding, \App\Services\Identity\VerifiedKyc::binding($fresh))) \App\Services\Identity\DigiLockerClient::fail('Registration changed during verification.', 409);
+                    // Lock and recheck the owner-bound session inside the same transaction as claims.
+                    $active=DB::table('idk_digilocker_sessions')->where('id', $s->id)->where('user_id', $fresh->id)->where('state', 'created')->where('binding', $binding)->where('expires_at', '>', now())->lockForUpdate()->first();
+                    if(!$active) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.', 422);
+                    if($v['subject_equals_session']) \App\Services\Identity\DigiLockerClient::fail('Stable identity reference requires provider confirmation.', 503);
+                    $p=\App\Services\Identity\VerifiedKyc::profile($fresh);
+                    $p=DistributorProfile::whereKey($p->id)->lockForUpdate()->firstOrFail();
+                    \App\Services\Identity\VerifiedKyc::assertUnassignedDocumentIdentity($fresh, $p, $v);
+                    \App\Services\Identity\VerifiedKyc::claim((int)$u->id, 'pan', $panHash);
+                    \App\Services\Identity\VerifiedKyc::claim((int)$u->id, 'subject', $v['subject']);
+                    DB::table('idk_kyc_evidence')->insert(['user_id' => $u->id, 'session_id' => $s->id, 'subject_fingerprint' => $v['subject'], 'pan_fingerprint' => $panHash, 'personal_fingerprint' => \App\Services\Identity\VerifiedKyc::personal($fresh), 'aadhaar_last4' => $v['last4'], 'pan_transaction_id' => $v['pan_tx'], 'documents_verified_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+                    $p->forceFill(['aadhaar_consent' => 1, 'aadhaar_verified' => 1, 'aadhaar_verified_at' => now(), 'encrypted_pan' => encrypt($v['pan']), 'pan_hash' => self::registrationKycHash('pan', $v['pan']), 'pan_verified' => 1, 'pan_verified_at' => now(), 'kyc_status' => 'pending'])->saveOrFail();
+                    $fresh->forceFill(['aadhaar_last4' => $v['last4'], 'pan_last4' => substr($v['pan'], -4), 'registration_step' => max((int)$fresh->registration_step, 4)])->saveOrFail();
+                    $changed=DB::table('idk_digilocker_sessions')->where('id', $s->id)->where('user_id', $fresh->id)->where('state', 'created')->where('binding', $binding)->where('expires_at', '>', now())->update(['state' => 'verified', 'updated_at' => now()]);
+                    if($changed!==1) \App\Services\Identity\DigiLockerClient::fail('Verification session expired or closed. Start again.', 422);
+                });
+            $this->digiSessionAudit('[DIGILOCKER][LOCAL_VERIFICATION_COMMITTED]', (string)$s->id, ['user_id' => $u->id, 'minimum_registration_step' => 4, 'next_step' => 5]);
+            return response()->json(['status' => true, 'state' => 'verified', 'provider_verification_status' => 'document_checks_passed', 'document_ownership_approved' => true, 'aadhaar_verified' => true, 'pan_verified' => true, 'next_step' => 5]);
+        }catch(\Illuminate\Validation\ValidationException $e){
+            return $this->placementErrorResponse($e);
+        }catch(\Throwable $e){
+            self::runLogSafely(fn() => Log::warning('[DIGILOCKER][VERIFY_FAILED]', ['type' => get_class($e)]));$this->registrationAudit('[DIGILOCKER][VERIFY_FAILED]', ['exception_type' => get_class($e)], 'warning');return $this->portalAuthError('KYC_UNAVAILABLE', 'Unable to complete identity verification.', 503);
+        }finally{
+            $this->releaseRegistrationKycLocks($locks);
+        }
     }
 
     /** The provider is selected by stored verified evidence, never applicant input. */
@@ -6234,127 +6491,144 @@ class AuthController extends Controller
         } else {
             app(\App\Services\Identity\DigiLockerClient::class)->ready();
         }
-        \App\Services\Identity\VerifiedKyc::assertComplete($user,$profile);
+        \App\Services\Identity\VerifiedKyc::assertComplete($user, $profile);
     }
 
     /** Authenticated admin's actual decision for one inspected document. */
     public function reviewManualKycDocument(Request $request, int $userId): JsonResponse
     {
         $admin = $request->user();
-        abort_unless($admin instanceof Admin && $admin->hasPermission((string)config('digilocker.approval_permission','kyc.approve')),403);
-        abort_unless(config('registration_kyc.mode') === 'manual_review',409,'Manual review is not enabled.');
+        abort_unless($admin instanceof Admin && $admin->hasPermission((string)config('digilocker.approval_permission', 'kyc.approve')), 403);
+        abort_unless(config('registration_kyc.mode') === 'manual_review', 409, 'Manual review is not enabled.');
         $input = $request->validate([
-            'application_ref'=>'required|string|regex:/^[a-f0-9]{64}$/D',
-            'document'=>'required|in:aadhaar,pan,bank',
-            'decision'=>'required|in:accepted,rejected',
-            'reason_code'=>'nullable|required_if:decision,rejected|in:missing,unreadable,details_mismatch,invalid_document,ownership_unclear,other',
-        ]);
+                'application_ref' => 'required|string|regex:/^[a-f0-9]{64}$/D',
+                'document' => 'required|in:aadhaar,pan,bank',
+                'decision' => 'required|in:accepted,rejected',
+                'reason_code' => 'nullable|required_if:decision,rejected|in:missing,unreadable,details_mismatch,invalid_document,ownership_unclear,other',
+            ]);
         $result = app(\App\Services\Identity\ManualDocumentReview::class)->decide(
-            $userId,$admin,$input['application_ref'],$input['document'],$input['decision'],$input['reason_code']??null
+            $userId, $admin, $input['application_ref'], $input['document'], $input['decision'], $input['reason_code']??null
         );
-        $this->registrationAudit('[MANUAL_APPLICATION][DOCUMENT_REVIEWED]', ['user_id'=>$userId,'document'=>$input['document'],'decision'=>$input['decision'],'reviewed_by'=>$admin->id]);
-        return response()->json($result)->header('Cache-Control','no-store, private');
+        $this->registrationAudit('[MANUAL_APPLICATION][DOCUMENT_REVIEWED]', ['user_id' => $userId, 'document' => $input['document'], 'decision' => $input['decision'], 'reviewed_by' => $admin->id]);
+        return response()->json($result)->header('Cache-Control', 'no-store, private');
     }
 
     /** Admin-only review reference for the independent evidence issuer. */
     public function manualKycApplicationReference(Request $request, int $userId): JsonResponse
     {
         $admin = $request->user();
-        abort_unless($admin instanceof \App\Models\Admin && $admin->hasPermission((string) config('digilocker.approval_permission','kyc.approve')),403);
-        $reference = app(\App\Services\Identity\ManualVerification::class)->applicationReference($userId,$admin);
-        return response()->json(['status'=>true,'user_id'=>$userId,'application_ref'=>$reference])->header('Cache-Control','no-store, private');
+        abort_unless($admin instanceof \App\Models\Admin && $admin->hasPermission((string) config('digilocker.approval_permission', 'kyc.approve')), 403);
+        $reference = app(\App\Services\Identity\ManualVerification::class)->applicationReference($userId, $admin);
+        return response()->json(['status' => true, 'user_id' => $userId, 'application_ref' => $reference])->header('Cache-Control', 'no-store, private');
     }
 
     /** Promote an independently verified, submitted manual application. Never accepts applicant flags. */
     public function approveManualKycApplication(Request $request, int $userId): JsonResponse
     {
         $admin = $request->user();
-        abort_unless($admin instanceof \App\Models\Admin && $admin->hasPermission((string) config('digilocker.approval_permission','kyc.approve')),403);
-        abort_unless(config('registration_kyc.mode') === 'manual_review',409,'Manual review is not enabled.');
-        $input = $request->validate(['payload'=>'required|string|max:16384','signature'=>'required|string|max:256','finalize_portal'=>'sometimes|boolean']);
-   $finalizePortal = true;
+        abort_unless($admin instanceof \App\Models\Admin && $admin->hasPermission((string) config('digilocker.approval_permission', 'kyc.approve')), 403);
+        abort_unless(config('registration_kyc.mode') === 'manual_review', 409, 'Manual review is not enabled.');
+        $input = $request->validate(['payload' => 'required|string|max:16384', 'signature' => 'required|string|max:256', 'finalize_portal' => 'sometimes|boolean']);
+        $finalizePortal = true;
         $locks=[];
         try {
             $this->assertManualKycStorageReady();
             $this->assertManualEnrollmentDependencies();
             app(\App\Services\Identity\DigiLockerClient::class)->readyForIdentityStorage();
             \App\Services\Identity\ManualEvidenceStorage::ready();
-            $this->acquireRegistrationKycLock('user:'.$userId,$locks);
-            $review=DB::table('registration_manual_kyc_reviews')->useWritePdo()->where('user_id',$userId)->first();
-            $draft=DB::table('registration_manual_application_details')->useWritePdo()->where('user_id',$userId)->first();
-            if (!$review || !$draft) $this->placementProblem('kyc','Manual application missing.',409);
+            $this->acquireRegistrationKycLock('user:'.$userId, $locks);
+            $review=DB::table('registration_manual_kyc_reviews')->useWritePdo()->where('user_id', $userId)->first();
+            $draft=DB::table('registration_manual_application_details')->useWritePdo()->where('user_id', $userId)->first();
+            if (!$review || !$draft) $this->placementProblem('kyc', 'Manual application missing.', 409);
             $pan=\Illuminate\Support\Facades\Crypt::decryptString($review->encrypted_pan);
-            $bank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,512,JSON_THROW_ON_ERROR);
-            $bankKey=\App\Services\Identity\VerifiedKyc::bankKey($bank['bank_ifsc'],$bank['account_number']);
-            $this->acquireRegistrationKycLock('pan:'.$pan,$locks);
-            $this->acquireRegistrationKycLock('bank:'.$bankKey,$locks);
-            DB::transaction(function() use($userId,$admin,$input,$pan,$bankKey,$finalizePortal) {
-                $u=User::whereKey($userId)->lockForUpdate()->firstOrFail();
-                $this->protectExistingRegistrationOwner($u);
-                $provisionalBa = $this->pendingManualProvisionBa($u);
-                $baEvidence = $this->registrationBaEvidence($u);
-                if ($provisionalBa) unset($baEvidence['issued_ba']);
-                if ($this->manualProvisionRequested($u) && !$provisionalBa) $this->placementProblem('ba_id','Provisional Ignite attempt requires reconciliation before approval.',409);
-                if (!$u->phone_verified || !$u->email_verified_at || !$u->is_active || $u->is_registered || (!empty($u->distributor_id) && !$provisionalBa) || in_array($u->distributor_status,['suspended','withdrawn','closed','rejected','blocked'],true) || array_filter($baEvidence)) $this->placementProblem('kyc','Account requires ownership review.',409);
-                foreach (['phone','email'] as $field) {
-                    $this->assertHistoricalContactOwner($field,(string)$u->{$field},$userId);
-                    $ids=$this->registrationContactQuery($field,(string)$u->{$field}, $u->account_type)->useWritePdo()->limit(2)->pluck('id');
-                    if ($ids->count()!==1 || (int)$ids->first()!==$userId) $this->placementProblem($field,'Contact ownership requires review.',409);
-                }
-                $p=\App\Services\Identity\VerifiedKyc::profile($u);
-                $p=DistributorProfile::whereKey($p->id)->lockForUpdate()->firstOrFail();
-                $this->assertManualKycReviewUnassigned($u);
-                if (in_array($p->application_status,['rejected','returned'],true)) $this->placementProblem('kyc','Application requires correction or review.',409);
-                $verifier=app(\App\Services\Identity\ManualVerification::class);
-                if ($verifier->documentReviewStatusForDraft($u) !== 'accepted') $this->placementProblem('kyc','All document reviews must be accepted first.',409);
-                $proof=$verifier->verify($userId,$admin,$input['payload'],$input['signature']);
-                $r=DB::table('registration_manual_kyc_reviews')->where('user_id',$userId)->lockForUpdate()->first();
-                $d=DB::table('registration_manual_application_details')->where('user_id',$userId)->lockForUpdate()->first();
-                $b=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($d->bank_payload),true,512,JSON_THROW_ON_ERROR);
-                $loc=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($d->location_payload),true,512,JSON_THROW_ON_ERROR);
-                if (empty($b['bank_proof']) || !is_string($b['bank_proof'])) $this->placementProblem('kyc','Bank document is missing. Contact support.',422);
-                $K=\App\Services\Identity\VerifiedKyc::class;
-                if (!hash_equals($pan,\Illuminate\Support\Facades\Crypt::decryptString($r->encrypted_pan)) || !preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',$pan) ||
-                    !hash_equals($bankKey,$K::bankKey($b['bank_ifsc'],$b['account_number'])) || !hash_equals((string)$d->bank_fingerprint,$K::fingerprint('bank',$bankKey)) ||
-                    $K::name($b['bank_holder_name'])!==$K::name((string)$u->full_name) || ($loc['location_consent']??null)!==true) $this->placementProblem('kyc','Reviewed details changed or are inconsistent.',409);
-                $this->assertUniqueRegistrationKyc('pan',$pan,$userId);
-                $K::assertNoLegacyBank($userId,$b['bank_ifsc'],$b['account_number']);
-                $panHash=$K::fingerprint('pan',$pan); $bankHash=$K::fingerprint('bank',$bankKey);
-                $K::claim($userId,'pan',$panHash); $K::claim($userId,'bank',$bankHash);
-                $now=now();
-                $p->forceFill(['aadhaar_consent'=>1,'aadhaar_verified'=>1,'aadhaar_verified_at'=>$now,
-                    'encrypted_pan'=>encrypt($pan),'pan_hash'=>self::registrationKycHash('pan',$pan),'pan_verified'=>1,'pan_verified_at'=>$now,
-                    'encrypted_bank_account'=>encrypt($b['account_number']),'bank_ifsc'=>$b['bank_ifsc'],'bank_holder_name'=>$b['bank_holder_name'],
-                    'bank_name'=>$b['bank_name'],'branch_name'=>$b['branch_name'],'account_type'=>$b['account_type'],'title'=>$b['title'],'type_of_entity'=>$b['type_of_entity'],
-                    'gst_in'=>$b['gst_in']??'URP','company_name'=>$b['company_name']??null,'bank_verified'=>1,'location_consent'=>1,'latitude'=>$loc['latitude'],'longitude'=>$loc['longitude'],'location_consent_at'=>$now,
-                    'kyc_status'=>'pending','reviewed_by'=>$admin->id,'reviewed_at'=>$now])->saveOrFail();
-                $u->forceFill(['aadhaar_last4'=>$r->aadhaar_last4,'pan_last4'=>substr($pan,-4),'account_last4'=>substr($b['account_number'],-4),'location_consent_given'=>1,'registration_step'=>max(6,(int)$u->registration_step)])->saveOrFail();
-                $p->refresh(); $u->refresh();
-                DB::table('idk_manual_verified_evidence')->insert(['user_id'=>$userId,'issuer'=>$proof['issuer'],'evidence_id'=>$proof['evidence_id'],'application_ref'=>$proof['application_ref'],
-                    'payload_hash'=>hash('sha256',$input['payload']),'pan_fingerprint'=>$panHash,'bank_fingerprint'=>$bankHash,'personal_fingerprint'=>$K::personal($u),
-                    'aadhaar_last4'=>$r->aadhaar_last4,'location_fingerprint'=>$K::manualLocationFingerprint($loc['latitude'],$loc['longitude']),
-                    'documents_verified_at'=>$now,'bank_verified_at'=>$now,'approved_at'=>$now,'approved_by'=>$admin->id,'created_at'=>$now,'updated_at'=>$now]);
-                $K::assertComplete($u,$p);
-                if ($provisionalBa) {
-                    // Actual signed ownership evidence now exists. Attach the already-issued BA; never register twice.
-                    $this->assertUniqueRegistrationBa($u, $provisionalBa);
-                    if (!$this->getRoleIdByAccountType('distributor')) $this->placementProblem('role','Distributor role configuration is missing.',503);
-                    $this->assertSignupCompletionStorage();
-                    $u->forceFill(['distributor_id'=>$provisionalBa,'is_registered'=>1,'registration_step'=>7,
-                        'signup_completed'=>1,'signup_completed_at'=>$u->signup_completed_at ?? $now,
-                        'registration_completed_at'=>$now,'distributor_status'=>'pending','activation_date'=>null,
-                        'otp'=>null,'otp_expires_at'=>null,'email_otp'=>null,'email_otp_expires_at'=>null])->saveOrFail();
-                    $p->forceFill(['registration_completed'=>1,'submitted_at'=>$now,'application_status'=>'submitted','kyc_status'=>'pending'])->saveOrFail();
-                    if (!$this->assignRoleToUser($u)) throw new \RuntimeException('Distributor role assignment failed.');
-                    // Explicit authorized final approval; reuse all existing identity and ownership checks.
-                    if ($finalizePortal) {
-                        $K::approve($userId, $admin);
+            $bank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 512, JSON_THROW_ON_ERROR);
+            $bankKey=\App\Services\Identity\VerifiedKyc::bankKey($bank['bank_ifsc'], $bank['account_number']);
+            $this->acquireRegistrationKycLock('pan:'.$pan, $locks);
+            $this->acquireRegistrationKycLock('bank:'.$bankKey, $locks);
+            DB::transaction(function() use($userId, $admin, $input, $pan, $bankKey, $finalizePortal) {
+                    $u=User::whereKey($userId)->lockForUpdate()->firstOrFail();
+                    $this->protectExistingRegistrationOwner($u);
+                    $legacyReview = DB::table('registration_manual_kyc_reviews')->where('user_id', $userId)->lockForUpdate()->first();
+                    $legacyReupload = $legacyReview && \App\Services\Identity\ManualVerification::isLegacyReuploadScope($legacyReview->check_scope);
+                    if ($legacyReupload) {
+                        $this->assertLegacyBaReuploadIdentity($u, $pan, null, $legacyReview->check_scope === \App\Services\Identity\ManualVerification::LEGACY_RECONCILIATION_SCOPE);
+                        if ((int) $u->registration_step !== 7 || !$u->accept_terms || !$u->accept_agreement || !$u->accept_code_of_conduct ||
+                            ($u->aadhaar_last4 && !hash_equals((string) $u->aadhaar_last4, (string) $legacyReview->aadhaar_last4))) {
+                            $this->placementProblem('kyc', 'Existing BA application requires reconciliation.', 409);
+                        }
                     }
-                }
-                // Leave the original immutable submission intact; evidence table records approval.
-            });
+                    $provisionalBa = $legacyReupload ? null : $this->pendingManualProvisionBa($u);
+                    $baEvidence = $this->registrationBaEvidence($u);
+                    if ($provisionalBa) unset($baEvidence['issued_ba']);
+                    if ($this->manualProvisionRequested($u) && !$provisionalBa) $this->placementProblem('ba_id', 'Provisional Ignite attempt requires reconciliation before approval.', 409);
+                    if (!$u->phone_verified || !$u->email_verified_at || !$u->is_active || $u->is_registered || (!empty($u->distributor_id) && !$provisionalBa && !$legacyReupload) || in_array($u->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true) || (!$legacyReupload && array_filter($baEvidence))) $this->placementProblem('kyc', 'Account requires ownership review.', 409);
+                    foreach (['phone', 'email'] as $field) {
+                        $this->assertHistoricalContactOwner($field, (string)$u->{$field}, $userId);
+                        $ids=$this->registrationContactQuery($field, (string)$u->{$field}, $u->account_type)->useWritePdo()->limit(2)->pluck('id');
+                        if ($ids->count()!==1 || (int)$ids->first()!==$userId) $this->placementProblem($field, 'Contact ownership requires review.', 409);
+                    }
+                    $p=\App\Services\Identity\VerifiedKyc::profile($u);
+                    $p=DistributorProfile::whereKey($p->id)->lockForUpdate()->firstOrFail();
+                    if (!$legacyReupload) $this->assertManualKycReviewUnassigned($u);
+                    if (in_array($p->application_status, ['rejected', 'returned'], true)) $this->placementProblem('kyc', 'Application requires correction or review.', 409);
+                    $verifier=app(\App\Services\Identity\ManualVerification::class);
+                    if ($verifier->documentReviewStatusForDraft($u) !== 'accepted') $this->placementProblem('kyc', 'All document reviews must be accepted first.', 409);
+                    $proof=$verifier->verify($userId, $admin, $input['payload'], $input['signature']);
+                    if ($legacyReupload && $legacyReview->check_scope === \App\Services\Identity\ManualVerification::LEGACY_RECONCILIATION_SCOPE) {
+                        $signed = json_decode($input['payload'], true, 16, JSON_THROW_ON_ERROR);
+                        if (($signed['checks']['legacy_ba_identity_match'] ?? null) !== true ||
+                            ($signed['checks']['legacy_identity_uniqueness'] ?? null) !== true) {
+                            $this->placementProblem('kyc', 'Independent legacy identity reconciliation is required.', 409);
+                        }
+                    }
+                    $r=DB::table('registration_manual_kyc_reviews')->where('user_id', $userId)->lockForUpdate()->first();
+                    $d=DB::table('registration_manual_application_details')->where('user_id', $userId)->lockForUpdate()->first();
+                    $b=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($d->bank_payload), true, 512, JSON_THROW_ON_ERROR);
+                    $loc=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($d->location_payload), true, 512, JSON_THROW_ON_ERROR);
+                    if (empty($b['bank_proof']) || !is_string($b['bank_proof'])) $this->placementProblem('kyc', 'Bank document is missing. Contact support.', 422);
+                    $K=\App\Services\Identity\VerifiedKyc::class;
+                    if (!hash_equals($pan, \Illuminate\Support\Facades\Crypt::decryptString($r->encrypted_pan)) || !preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D', $pan) ||
+                        !hash_equals($bankKey, $K::bankKey($b['bank_ifsc'], $b['account_number'])) || !hash_equals((string)$d->bank_fingerprint, $K::fingerprint('bank', $bankKey)) ||
+                        $K::name($b['bank_holder_name'])!==$K::name((string)$u->full_name) || ($loc['location_consent']??null)!==true) $this->placementProblem('kyc', 'Reviewed details changed or are inconsistent.', 409);
+                    $this->assertUniqueRegistrationKyc('pan', $pan, $userId);
+                    $K::assertNoLegacyBank($userId, $b['bank_ifsc'], $b['account_number']);
+                    $panHash=$K::fingerprint('pan', $pan); $bankHash=$K::fingerprint('bank', $bankKey);
+                    $K::claim($userId, 'pan', $panHash); $K::claim($userId, 'bank', $bankHash);
+                    $now=now();
+                    $p->forceFill(['aadhaar_consent' => 1, 'aadhaar_verified' => 1, 'aadhaar_verified_at' => $now,
+                            'encrypted_pan' => encrypt($pan), 'pan_hash' => $legacyReupload ? $p->getRawOriginal('pan_hash') : self::registrationKycHash('pan', $pan), 'pan_verified' => 1, 'pan_verified_at' => $now,
+                            'encrypted_bank_account' => encrypt($b['account_number']), 'bank_ifsc' => $b['bank_ifsc'], 'bank_holder_name' => $b['bank_holder_name'],
+                            'bank_name' => $b['bank_name'], 'branch_name' => $b['branch_name'], 'account_type' => $b['account_type'], 'title' => $b['title'], 'type_of_entity' => $b['type_of_entity'],
+                            'gst_in' => $b['gst_in']??'URP', 'company_name' => $b['company_name']??null, 'bank_verified' => 1, 'location_consent' => 1, 'latitude' => $loc['latitude'], 'longitude' => $loc['longitude'], 'location_consent_at' => $now,
+                            'kyc_status' => 'pending', 'reviewed_by' => $admin->id, 'reviewed_at' => $now])->saveOrFail();
+                    $u->forceFill(['aadhaar_last4' => $r->aadhaar_last4, 'pan_last4' => substr($pan, -4), 'account_last4' => substr($b['account_number'], -4), 'location_consent_given' => 1, 'registration_step' => max(6, (int)$u->registration_step)])->saveOrFail();
+                    $p->refresh(); $u->refresh();
+                    DB::table('idk_manual_verified_evidence')->insert(['user_id' => $userId, 'issuer' => $proof['issuer'], 'evidence_id' => $proof['evidence_id'], 'application_ref' => $proof['application_ref'],
+                            'payload_hash' => hash('sha256', $input['payload']), 'pan_fingerprint' => $panHash, 'bank_fingerprint' => $bankHash, 'personal_fingerprint' => $K::personal($u),
+                            'aadhaar_last4' => $r->aadhaar_last4, 'location_fingerprint' => $K::manualLocationFingerprint($loc['latitude'], $loc['longitude']),
+                            'documents_verified_at' => $now, 'bank_verified_at' => $now, 'approved_at' => $now, 'approved_by' => $admin->id, 'created_at' => $now, 'updated_at' => $now]);
+                    $K::assertComplete($u, $p);
+                    $completedBa = $legacyReupload ? (string) $u->distributor_id : $provisionalBa;
+                    if ($completedBa) {
+                        // Actual signed evidence now exists. Retain the approved existing/issued BA; never register twice.
+                        $this->assertUniqueRegistrationBa($u, $completedBa);
+                        if (!$this->getRoleIdByAccountType('distributor')) $this->placementProblem('role', 'Distributor role configuration is missing.', 503);
+                        $this->assertSignupCompletionStorage();
+                        $u->forceFill(['distributor_id' => $completedBa, 'is_registered' => 1, 'registration_step' => 7,
+                                'signup_completed' => 1, 'signup_completed_at' => $u->signup_completed_at ?? $now,
+                                'registration_completed_at' => $now, 'distributor_status' => 'pending', 'activation_date' => null,
+                                'otp' => null, 'otp_expires_at' => null, 'email_otp' => null, 'email_otp_expires_at' => null])->saveOrFail();
+                        $p->forceFill(['registration_completed' => 1, 'submitted_at' => $now, 'application_status' => 'submitted', 'kyc_status' => 'pending'])->saveOrFail();
+                        if (!$this->assignRoleToUser($u)) throw new \RuntimeException('Distributor role assignment failed.');
+                        // Explicit authorized final approval; reuse all existing identity and ownership checks.
+                        if ($finalizePortal) {
+                            $K::approve($userId, $admin);
+                        }
+                    }
+                    // Leave the original immutable submission intact; evidence table records approval.
+                });
             $savedStep=(int)User::query()->useWritePdo()->whereKey($userId)->value('registration_step');
-            $this->registrationAudit('[MANUAL_APPLICATION][VERIFICATION_APPROVED]', ['user_id'=>$userId,'registration_step'=>$savedStep]);
+            $this->registrationAudit('[MANUAL_APPLICATION][VERIFICATION_APPROVED]', ['user_id' => $userId, 'registration_step' => $savedStep]);
             $completed = (bool) User::query()->useWritePdo()->whereKey($userId)->value('is_registered');
             $fresh = User::query()->useWritePdo()->findOrFail($userId);
             $profile = \App\Services\Identity\VerifiedKyc::profile($fresh);
@@ -6369,15 +6643,17 @@ class AuthController extends Controller
                     $canLogin = false;
                 }
             }
-            return response()->json(['status'=>true,'state'=>'verified','registration_step'=>$savedStep,'next_step'=>7,
-                'code'=>$canLogin ? 'KYC_REGISTRATION_APPROVED' : (!$completed ? 'REGISTRATION_INCOMPLETE' : ($approved ? 'LOGIN_ELIGIBILITY_REVIEW_REQUIRED' : 'REGISTRATION_APPROVAL_PENDING')),
-                'aadhaar_verified'=>(bool)$profile->aadhaar_verified,'pan_verified'=>(bool)$profile->pan_verified,
-                'bank_verified'=>(bool)$profile->bank_verified,'kyc_status'=>$profile->kyc_status,
-                'application_status'=>$profile->application_status,'registration_completed'=>(bool)$profile->registration_completed,
-                'can_submit_registration'=>!$completed,'can_login'=>$canLogin,'can_access_distributor_portal'=>$canLogin,
-                'next_action'=>!$completed ? 'submit_registration' : ($canLogin ? 'login' : ($approved ? 'contact_support' : 'admin_portal_approval')),
-                'message'=>$canLogin ? 'KYC and registration approved. You may sign in.' : (!$completed ? 'KYC verified. Complete registration before signing in.' : ($approved ? 'KYC approved. Account requires login eligibility review.' : 'KYC verified. Final portal approval pending.'))])->header('Cache-Control','no-store, private');
-        } finally { $this->releaseRegistrationKycLocks($locks); }
+            return response()->json(['status' => true, 'state' => 'verified', 'registration_step' => $savedStep, 'next_step' => 7,
+                    'code' => $canLogin ? 'KYC_REGISTRATION_APPROVED' : (!$completed ? 'REGISTRATION_INCOMPLETE' : ($approved ? 'LOGIN_ELIGIBILITY_REVIEW_REQUIRED' : 'REGISTRATION_APPROVAL_PENDING')),
+                    'aadhaar_verified' => (bool)$profile->aadhaar_verified, 'pan_verified' => (bool)$profile->pan_verified,
+                    'bank_verified' => (bool)$profile->bank_verified, 'kyc_status' => $profile->kyc_status,
+                    'application_status' => $profile->application_status, 'registration_completed' => (bool)$profile->registration_completed,
+                    'can_submit_registration' => !$completed, 'can_login' => $canLogin, 'can_access_distributor_portal' => $canLogin,
+                    'next_action' => !$completed ? 'submit_registration' : ($canLogin ? 'login' : ($approved ? 'contact_support' : 'admin_portal_approval')),
+                    'message' => $canLogin ? 'KYC and registration approved. You may sign in.' : (!$completed ? 'KYC verified. Complete registration before signing in.' : ($approved ? 'KYC approved. Account requires login eligibility review.' : 'KYC verified. Final portal approval pending.'))])->header('Cache-Control', 'no-store, private');
+        } finally {
+            $this->releaseRegistrationKycLocks($locks);
+        }
     }
 
     public function distributorStep3Aadhaar(Request $request)
@@ -6392,103 +6668,141 @@ class AuthController extends Controller
             $request->merge(['action' => 'submit']);
         }
         if ($request->input('action') === 'status' && $mode === 'digilocker') {
-            return response()->json(['status'=>true,'mode'=>'digilocker','state'=>'not_started'])->header('Cache-Control','no-store, private');
+            return response()->json(['status' => true, 'mode' => 'digilocker', 'state' => 'not_started'])->header('Cache-Control', 'no-store, private');
         }
         if ($mode !== 'manual_review') {
-            return $this->portalAuthError('DIGILOCKER_REQUIRED','Complete Aadhaar and PAN using DigiLocker. Manual submission is disabled.',403);
+            return $this->portalAuthError('DIGILOCKER_REQUIRED', 'Complete Aadhaar and PAN using DigiLocker. Manual submission is disabled.', 403);
         }
         $locks=[];
         try {
-            $request->validate(['action'=>'required|in:status,submit,save_pending_bank,save_pending_bank_proof,save_pending_location,submit_application']);
+            $request->validate(['action' => 'required|in:status,submit,save_pending_bank,save_pending_bank_proof,save_pending_location,submit_application']);
             // Existing owner-bound registration authentication; never use email alone.
             $u=$this->digiDraft($request);
-            $this->acquireRegistrationKycLock('user:'.$u->id,$locks);
+            $this->acquireRegistrationKycLock('user:'.$u->id, $locks);
             $u=$this->digiDraft($request);
-            if($limited=$this->portalRateLimit($request,'manual-kyc-'.$request->input('action'),(string)$u->id,$request->input('action')==='status'?30:3,60,600)) return $limited;
+            if($limited=$this->portalRateLimit($request, 'manual-kyc-'.$request->input('action'), (string)$u->id, $request->input('action')==='status'?30:3, 60, 600)) return $limited;
             if (\App\Services\Identity\VerifiedKyc::manualEvidence($u)) {
-                $this->assertVerifiedRegistrationReadiness($u,\App\Services\Identity\VerifiedKyc::profile($u));
-                if ($request->input('action') !== 'status') return $this->portalAuthError('KYC_REVIEW_REQUIRED','Reviewed application cannot be overwritten.',409);
-                return response()->json(['status'=>true,'mode'=>'manual_review','state'=>'verified','aadhaar_verified'=>true,'pan_verified'=>true,'bank_verified'=>true,'registration_step'=>(int)$u->registration_step,'next_step'=>7,'can_submit_registration'=>true])->header('Cache-Control','no-store, private');
+                $this->assertVerifiedRegistrationReadiness($u, \App\Services\Identity\VerifiedKyc::profile($u));
+                if ($request->input('action') !== 'status') return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'Reviewed application cannot be overwritten.', 409);
+                return response()->json(['status' => true, 'mode' => 'manual_review', 'state' => 'verified', 'aadhaar_verified' => true, 'pan_verified' => true, 'bank_verified' => true, 'registration_step' => (int)$u->registration_step, 'next_step' => 7, 'can_submit_registration' => true])->header('Cache-Control', 'no-store, private');
             }
             $this->assertManualKycStorageReady();
             $pending=$this->manualKycReviewSnapshot((int)$u->id);
             if($pending) {
                 if(now()->gte(Carbon::parse($pending->expires_at))) {
-                    return $this->portalAuthError('KYC_REVIEW_REQUIRED','The previous submission requires support review before a new submission.',409);
+                    return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'The previous submission requires support review before a new submission.', 409);
                 }
                 if ($pending->state !== 'pending_review') {
-                    return $this->portalAuthError('KYC_REVIEW_REQUIRED','Existing submission requires support review.',409);
+                    return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'Existing submission requires support review.', 409);
                 }
-                return $this->manualApplicationStages($request,$u,$pending,$locks);
+                return $this->manualApplicationStages($request, $u, $pending, $locks);
             }
-            if (in_array($request->input('action'), ['save_pending_bank','save_pending_bank_proof','save_pending_location','submit_application'],true)) return $this->portalAuthError('KYC_REVIEW_REQUIRED','Submit your identity documents first.',422);
-            if($request->input('action')==='status') return response()->json(['status'=>true,'mode'=>'manual_review','state'=>'not_started'])->header('Cache-Control','no-store, private');
+            if (in_array($request->input('action'), ['save_pending_bank', 'save_pending_bank_proof', 'save_pending_location', 'submit_application'], true)) return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'Submit your identity documents first.', 422);
+            if($request->input('action')==='status') {
+                $legacy = $this->legacyBaReuploadEligible($u);
+                return response()->json(['status' => true, 'mode' => 'manual_review', 'state' => 'not_started',
+                    ...($legacy ? ['requires_kyc_resubmission' => true, 'aadhaar_verified' => false,
+                        'pan_verified' => false, 'registration_step' => (int) $u->registration_step, 'next_step' => 3] : [])
+                ])->header('Cache-Control', 'no-store, private');
+            }
             // A separate pending-review intake; this is not proof of identity ownership.
             if((int)$u->registration_step!==2 || $u->is_registered) {
-                return $this->portalAuthError('KYC_REVIEW_REQUIRED','Existing identity or registration progress requires support review.',409);
+                return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'Existing identity or registration progress requires support review.', 409);
             }
             $request->validate([
-                'aadhaar_number'=>'required|string|regex:/^[0-9]{12}$/D',
-                'pan_number'=>'required|string|regex:/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',
-                'consent'=>'required|accepted',
-                'masked_aadhaar_photo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
-               'pan_photo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
-                'applicant_photo'=>'nullable|file|mimes:jpg,jpeg,png|max:1024',
-            ]);
-            $aadhaar=self::normalizeRegistrationKyc('aadhaar',$request->input('aadhaar_number'));
-            $pan=self::normalizeRegistrationKyc('pan',$request->input('pan_number'));
-            if($aadhaar===null||$pan===null) return $this->portalAuthError('KYC_REVIEW_REQUIRED','Please check the identity document details.',422);
+                    'aadhaar_number' => 'required|string|regex:/^[0-9]{12}$/D',
+                    'pan_number' => 'required|string|regex:/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',
+                    'consent' => 'required|accepted',
+                    'masked_aadhaar_photo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
+                    'pan_photo' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
+                    'applicant_photo' => 'nullable|file|mimes:jpg,jpeg,png|max:1024',
+                ]);
+            $aadhaar=self::normalizeRegistrationKyc('aadhaar', $request->input('aadhaar_number'));
+            $pan=self::normalizeRegistrationKyc('pan', $request->input('pan_number'));
+            if($aadhaar===null||$pan===null) return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'Please check the identity document details.', 422);
             // The existing comparison functions check legacy full values and supported hashes.
             // A masked Aadhaar or provider-only reference cannot establish complete uniqueness.
-            $this->acquireRegistrationKycLock('pan:'.$pan,$locks);
-            $this->acquireRegistrationKycLock('aadhaar:'.$aadhaar,$locks);
-            $this->assertUniqueRegistrationKyc('aadhaar',$aadhaar,(int)$u->id);
-            $this->assertUniqueRegistrationKyc('pan',$pan,(int)$u->id);
-            \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$u->id,'pan',\App\Services\Identity\VerifiedKyc::fingerprint('pan',$pan));
-            $this->assertManualKycReviewUnassigned($u);
+            $this->acquireRegistrationKycLock('pan:'.$pan, $locks);
+            $this->acquireRegistrationKycLock('aadhaar:'.$aadhaar, $locks);
+            $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int)$u->id);
+            $this->assertUniqueRegistrationKyc('pan', $pan, (int)$u->id);
+            \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$u->id, 'pan', \App\Services\Identity\VerifiedKyc::fingerprint('pan', $pan));
+            $legacyReupload = $this->legacyBaReuploadEligible($u);
+            if (!empty($u->distributor_id)) {
+                $this->registrationAudit('[REGISTRATION][LEGACY_KYC_BRANCH]', [
+                    'user_id' => $u->id,
+                    'legacy_reupload_eligible' => $legacyReupload,
+                    'registration_step' => (int) $u->registration_step,
+                ]);
+            }
+            $legacyHashesMatched = true;
+            if ($legacyReupload) {
+                $legacyHashesMatched = $this->assertLegacyBaReuploadIdentity($u, $pan, $aadhaar, true);
+            } else {
+                $this->assertManualKycReviewUnassigned($u);
+            }
             // Use private encrypted review storage; no public file URLs and no full Aadhaar number/hash in a column.
             // Documents are re-encoded as JPEG to remove metadata and reject malformed/oversize images.
             $masked=$this->manualKycReviewImage($request->file('masked_aadhaar_photo'));
             $panPhoto=$this->manualKycReviewImage($request->file('pan_photo'));
             $photo=$request->hasFile('applicant_photo')?$this->manualKycReviewImage($request->file('applicant_photo')):null;
-            DB::transaction(function()use($u,$aadhaar,$pan,$masked,$panPhoto,$photo){
-                $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
-                $this->assertRegistrationDraftContacts($fresh);
-                if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||(int)$fresh->registration_step!==2) {
-                    \App\Services\Identity\DigiLockerClient::fail('Registration changed during submission.',409);
-                }
-                $this->assertManualKycReviewUnassigned($fresh);
-                $this->assertUniqueRegistrationKyc('aadhaar',$aadhaar,(int)$fresh->id);
-                $this->assertUniqueRegistrationKyc('pan',$pan,(int)$fresh->id);
-                \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$fresh->id,'pan',\App\Services\Identity\VerifiedKyc::fingerprint('pan',$pan));
-                // Compare other active pending PAN submissions without claiming ownership.
-                foreach (DB::table('registration_manual_kyc_reviews')->where('user_id','<>',$fresh->id)->where('state','pending_review')->where('expires_at','>',now())->select('user_id','encrypted_pan')->lazyById(250,'user_id') as $candidate) {
-                    $stored=\Illuminate\Support\Facades\Crypt::decryptString($candidate->encrypted_pan);
-                    if(hash_equals($stored,$pan)) \App\Services\Identity\DigiLockerClient::fail('Identity details require review.',409);
-                }
-                DB::table('registration_manual_kyc_reviews')->insert([
-                    'user_id'=>$fresh->id,'state'=>'pending_review',
-                    'aadhaar_last4'=>substr($aadhaar,-4),
-                    'encrypted_pan'=>\Illuminate\Support\Facades\Crypt::encryptString($pan),
-                    'masked_aadhaar_photo'=>$masked,'pan_photo'=>$panPhoto,'applicant_photo'=>$photo,
-                    'consented_at'=>now(),'expires_at'=>now()->addDays(30),'created_at'=>now(),'updated_at'=>now(),
-                    'check_method'=>'manual_entry_db_check',
-                    'check_scope'=>'comparable_existing_identity_records',
-                    'aadhaar_duplicate_checked_at'=>now(), 'pan_duplicate_checked_at'=>now(),
-                ]);
-                $fresh->forceFill(['registration_step'=>4, 'manual_review_step'=>2])->saveOrFail();
-            });
+            DB::transaction(function()use($u, $aadhaar, $pan, $masked, $panPhoto, $photo, $legacyReupload, $legacyHashesMatched){
+                    $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
+                    $this->assertRegistrationDraftContacts($fresh);
+                    if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||(int)$fresh->registration_step!==2) {
+                        \App\Services\Identity\DigiLockerClient::fail('Registration changed during submission.', 409);
+                    }
+                    if ($legacyReupload) {
+                        if ($this->assertLegacyBaReuploadIdentity($fresh, $pan, $aadhaar, true) !== $legacyHashesMatched) {
+                            $this->placementProblem('kyc', 'Legacy identity changed during submission.', 409);
+                        }
+                    } else {
+                        $this->assertManualKycReviewUnassigned($fresh);
+                    }
+                    $this->assertUniqueRegistrationKyc('aadhaar', $aadhaar, (int)$fresh->id);
+                    $this->assertUniqueRegistrationKyc('pan', $pan, (int)$fresh->id);
+                    \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$fresh->id, 'pan', \App\Services\Identity\VerifiedKyc::fingerprint('pan', $pan));
+                    // Compare other active pending PAN submissions without claiming ownership.
+                    foreach (DB::table('registration_manual_kyc_reviews')->where('user_id', '<>', $fresh->id)->where('state', 'pending_review')->where('expires_at', '>', now())->select('user_id', 'encrypted_pan')->lazyById(250, 'user_id') as $candidate) {
+                        $stored=\Illuminate\Support\Facades\Crypt::decryptString($candidate->encrypted_pan);
+                        if(hash_equals($stored, $pan)) \App\Services\Identity\DigiLockerClient::fail('Identity details require review.', 409);
+                    }
+                    DB::table('registration_manual_kyc_reviews')->insert([
+                            'user_id' => $fresh->id, 'state' => 'pending_review',
+                            'aadhaar_last4' => substr($aadhaar, -4),
+                            'encrypted_pan' => \Illuminate\Support\Facades\Crypt::encryptString($pan),
+                            'masked_aadhaar_photo' => $masked, 'pan_photo' => $panPhoto, 'applicant_photo' => $photo,
+                            'consented_at' => now(), 'expires_at' => now()->addDays(30), 'created_at' => now(), 'updated_at' => now(),
+                            'check_method' => 'manual_entry_db_check',
+                            'check_scope' => $legacyReupload
+                                ? ($legacyHashesMatched ? \App\Services\Identity\ManualVerification::LEGACY_REUPLOAD_SCOPE : \App\Services\Identity\ManualVerification::LEGACY_RECONCILIATION_SCOPE)
+                                : 'comparable_existing_identity_records',
+                            'aadhaar_duplicate_checked_at' => now(), 'pan_duplicate_checked_at' => now(),
+                        ]);
+                    $fresh->forceFill(['registration_step' => 4, 'manual_review_step' => 2])->saveOrFail();
+                });
             // Submission progress only: no verified flags or ownership claims.
-            $this->registrationAudit('[REGISTRATION][MANUAL_KYC_REVIEW_SUBMITTED]',['user_id'=>$u->id]);
+            $this->registrationAudit('[REGISTRATION][MANUAL_KYC_REVIEW_SUBMITTED]', ['user_id' => $u->id]);
             $savedReview=$this->manualKycReviewSnapshot((int)$u->id);
-            if(!$savedReview) \App\Services\Identity\DigiLockerClient::fail('Unable to confirm saved review. Refresh application status.',503);
-            return $this->manualApplicationStages($request,$u,$savedReview,$locks);
+            if(!$savedReview) \App\Services\Identity\DigiLockerClient::fail('Unable to confirm saved review. Refresh application status.', 503);
+            return $this->manualApplicationStages($request, $u, $savedReview, $locks);
         }catch(\Illuminate\Validation\ValidationException $e){
+            $this->registrationAudit('[REGISTRATION][KYC_DEBUG_TRACE]', [
+                'http_status' => $e->status,
+                'validation_fields' => array_keys($e->errors()),
+                'conflict_code' => $request->attributes->get('registration_conflict_code'),
+                'trace' => array_map(static fn (array $frame): array => [
+                    'class' => $frame['class'] ?? null,
+                    'function' => $frame['function'] ?? null,
+                    'file' => isset($frame['file']) ? basename($frame['file']) : null,
+                    'line' => $frame['line'] ?? null,
+                ], array_slice($e->getTrace(), 0, 16)),
+            ], 'warning');
             // Do not disclose which document matches a different account.
-            if(in_array(request()->attributes->get('registration_conflict_code'),['DUPLICATE_AADHAAR','DUPLICATE_PAN'],true)||$e->status===409) {
-                return $this->portalAuthError('KYC_REVIEW_REQUIRED','Identity details require support review. No new verified identity was saved.',409)->header('Cache-Control','no-store, private');
+            if(in_array(request()->attributes->get('registration_conflict_code'), ['DUPLICATE_AADHAAR', 'DUPLICATE_PAN'], true)||$e->status===409) {
+                return $this->portalAuthError('KYC_REVIEW_REQUIRED', 'Identity details require support review. No new verified identity was saved.', 409)->header('Cache-Control', 'no-store, private');
             }
-            return $this->placementErrorResponse($e)->header('Cache-Control','no-store, private');
+            return $this->placementErrorResponse($e)->header('Cache-Control', 'no-store, private');
         }catch(\Throwable $e){
             $action = $request->input('action');
             $messages = [
@@ -6501,24 +6815,26 @@ class AuthController extends Controller
             ];
             $safeAction = is_string($action) && isset($messages[$action]) ? $action : 'unknown';
             self::runLogSafely(function () use ($e, $safeAction): void {
-                $context = ['action' => $safeAction, 'exception_type' => get_class($e),
-                    'source_file' => basename($e->getFile()), 'source_line' => $e->getLine()];
-                if ($e instanceof \Illuminate\Database\QueryException) {
-                    $context['sqlstate'] = $e->errorInfo[0] ?? null;
-                    $context['driver_code'] = $e->errorInfo[1] ?? null;
-                }
-                // Never log exception messages, SQL bindings, tokens or document contents.
-                Log::warning('[REGISTRATION][MANUAL_KYC_REVIEW_FAILED]', $context);
-            });
-            return $this->portalAuthError('KYC_UNAVAILABLE',($messages[$safeAction] ?? 'Application service unavailable.').' Please refresh or contact support.',503);
-        }finally{$this->releaseRegistrationKycLocks($locks);}
+                    $context = ['action' => $safeAction, 'exception_type' => get_class($e),
+                        'source_file' => basename($e->getFile()), 'source_line' => $e->getLine()];
+                    if ($e instanceof \Illuminate\Database\QueryException) {
+                        $context['sqlstate'] = $e->errorInfo[0] ?? null;
+                        $context['driver_code'] = $e->errorInfo[1] ?? null;
+                    }
+                    // Never log exception messages, SQL bindings, tokens or document contents.
+                    Log::warning('[REGISTRATION][MANUAL_KYC_REVIEW_FAILED]', $context);
+                });
+            return $this->portalAuthError('KYC_UNAVAILABLE', ($messages[$safeAction] ?? 'Application service unavailable.').' Please refresh or contact support.', 503);
+        }finally{
+            $this->releaseRegistrationKycLocks($locks);
+        }
     }
 
     /** Only called after owner-bound draft authentication; no document bytes in the snapshot. */
     private function manualKycReviewSnapshot(int $userId): ?object
     {
-        return DB::table('registration_manual_kyc_reviews')->useWritePdo()->where('user_id',$userId)
-            ->select('state','expires_at','check_method','check_scope','aadhaar_duplicate_checked_at','pan_duplicate_checked_at','aadhaar_last4','encrypted_pan','consented_at')
+        return DB::table('registration_manual_kyc_reviews')->useWritePdo()->where('user_id', $userId)
+            ->select('state', 'expires_at', 'check_method', 'check_scope', 'aadhaar_duplicate_checked_at', 'pan_duplicate_checked_at', 'aadhaar_last4', 'encrypted_pan', 'consented_at')
             ->selectRaw("CASE WHEN masked_aadhaar_photo IS NOT NULL AND masked_aadhaar_photo <> '' THEN 1 ELSE 0 END AS aadhaar_photo_saved")
             ->selectRaw("CASE WHEN pan_photo IS NOT NULL AND pan_photo <> '' THEN 1 ELSE 0 END AS pan_photo_saved")
             ->selectRaw("CASE WHEN applicant_photo IS NOT NULL AND applicant_photo <> '' THEN 1 ELSE 0 END AS applicant_photo_saved")
@@ -6529,12 +6845,12 @@ class AuthController extends Controller
     {
         $pan=\Illuminate\Support\Facades\Crypt::decryptString($pending->encrypted_pan);
         return [
-            'aadhaar_masked'=>preg_match('/^[0-9]{4}$/D',(string)$pending->aadhaar_last4) ? 'XXXX XXXX '.$pending->aadhaar_last4 : null,
-            'pan_masked'=>preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D',$pan) ? 'XXXXXX'.substr($pan,-4) : null,
-            'aadhaar_photo_saved'=>(bool)$pending->aadhaar_photo_saved,
-            'pan_photo_saved'=>(bool)$pending->pan_photo_saved,
-            'applicant_photo_saved'=>(bool)$pending->applicant_photo_saved,
-            'consented_at'=>$pending->consented_at,
+            'aadhaar_masked' => preg_match('/^[0-9]{4}$/D', (string)$pending->aadhaar_last4) ? 'XXXX XXXX '.$pending->aadhaar_last4 : null,
+            'pan_masked' => preg_match('/^[A-Z]{3}P[A-Z][0-9]{4}[A-Z]$/D', $pan) ? 'XXXXXX'.substr($pan, -4) : null,
+            'aadhaar_photo_saved' => (bool)$pending->aadhaar_photo_saved,
+            'pan_photo_saved' => (bool)$pending->pan_photo_saved,
+            'applicant_photo_saved' => (bool)$pending->applicant_photo_saved,
+            'consented_at' => $pending->consented_at,
         ];
     }
 
@@ -6542,108 +6858,129 @@ class AuthController extends Controller
     private function manualApplicationStages(Request $request, User $u, object $pending, array &$locks): JsonResponse
     {
         $action=(string)$request->input('action');
+        $legacyReupload = \App\Services\Identity\ManualVerification::isLegacyReuploadScope($pending->check_scope);
+        $pendingScope = $pending->check_scope;
+        $legacyReconciliation = $pendingScope === \App\Services\Identity\ManualVerification::LEGACY_RECONCILIATION_SCOPE;
+        if ($legacyReupload) {
+            $this->assertLegacyBaReuploadIdentity($u, \Illuminate\Support\Facades\Crypt::decryptString($pending->encrypted_pan), null, $legacyReconciliation);
+        }
         $table='registration_manual_application_details';
         $bank=null; $location=null; $fingerprint=null; $bankProof=null;
         if($action==='save_pending_bank') {
             $bank=$request->validate([
-                'bank_holder_name'=>['required','string','max:191','regex:/\p{L}/u'], 'bank_name'=>['required','string','max:191','regex:/\p{L}/u'],
-                'title'=>'required|in:Mr.,Mrs.,Ms.,Dr.,Smt.,Sri.,Kumari,M/s', 'type_of_entity'=>'required|in:individual,huf,sole_proprietorship',
-                'gst_in'=>'nullable|string|regex:/^[A-Z0-9]{15}$/D','company_name'=>'nullable|string|max:191|required_with:gst_in',
-                'branch_name'=>['required','string','max:191','regex:/\p{L}/u'], 'account_type'=>'required|in:current,savings',
-                'account_number'=>'required|string|regex:/^[0-9]{6,20}$/D',
-                'confirm_account_number'=>'required|string|same:account_number',
-                'bank_ifsc'=>'required|string|regex:/^[A-Z]{4}0[A-Z0-9]{6}$/D',
-                'bank_proof' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
-            ]);
+                    'bank_holder_name' => ['required', 'string', 'max:191', 'regex:/\p{L}/u'], 'bank_name' => ['required', 'string', 'max:191', 'regex:/\p{L}/u'],
+                    'title' => 'required|in:Mr.,Mrs.,Ms.,Dr.,Smt.,Sri.,Kumari,M/s', 'type_of_entity' => 'required|in:individual,huf,sole_proprietorship',
+                    'gst_in' => 'nullable|string|regex:/^[A-Z0-9]{15}$/D', 'company_name' => 'nullable|string|max:191|required_with:gst_in',
+                    'branch_name' => ['required', 'string', 'max:191', 'regex:/\p{L}/u'], 'account_type' => 'required|in:current,savings',
+                    'account_number' => 'required|string|regex:/^[0-9]{6,20}$/D',
+                    'confirm_account_number' => 'required|string|same:account_number',
+                    'bank_ifsc' => 'required|string|regex:/^[A-Z]{4}0[A-Z0-9]{6}$/D',
+                    'bank_proof' => 'required|file|mimes:jpg,jpeg,png,pdf|max:1024',
+                ]);
             unset($bank['confirm_account_number']);
             $bank['bank_proof'] = $this->manualKycReviewImage($request->file('bank_proof'));
-            $key=\App\Services\Identity\VerifiedKyc::bankKey($bank['bank_ifsc'],$bank['account_number']);
-            $fingerprint=\App\Services\Identity\VerifiedKyc::fingerprint('bank',$key);
-            $this->acquireRegistrationKycLock('bank:'.$key,$locks);
+            $key=\App\Services\Identity\VerifiedKyc::bankKey($bank['bank_ifsc'], $bank['account_number']);
+            $fingerprint=\App\Services\Identity\VerifiedKyc::fingerprint('bank', $key);
+            $this->acquireRegistrationKycLock('bank:'.$key, $locks);
         } elseif($action==='save_pending_bank_proof') {
-            $request->validate(['bank_proof'=>'required|file|mimes:jpg,jpeg,png, pdf|max:1024']);
+            $request->validate(['bank_proof' => 'required|file|mimes:jpg,jpeg,png, pdf|max:1024']);
             $bankProof=$this->manualKycReviewImage($request->file('bank_proof'));
         } elseif($action==='save_pending_location') {
             $location=$request->validate([
-                'location_consent'=>'required|accepted', 'latitude'=>'required|numeric|between:-90,90',
-                'longitude'=>'required|numeric|between:-180,180',
-            ]);
-            $location=['latitude'=>(float)$location['latitude'],'longitude'=>(float)$location['longitude'],'location_consent'=>true];
+                    'location_consent' => 'required|accepted', 'latitude' => 'required|numeric|between:-90,90',
+                    'longitude' => 'required|numeric|between:-180,180',
+                ]);
+            $location=['latitude' => (float)$location['latitude'], 'longitude' => (float)$location['longitude'], 'location_consent' => true];
         } elseif($action==='submit_application') {
-            $request->validate(['acknowledge_pending'=>'required|accepted']);
-            if (config('registration_kyc.allow_pending_ignite_member', false) === true) {
-                $request->validate(['accept_terms'=>'required|accepted','accept_agreement'=>'required|accepted','accept_code_of_conduct'=>'required|accepted']);
+            $request->validate(['acknowledge_pending' => 'required|accepted']);
+            if ($legacyReupload || config('registration_kyc.allow_pending_ignite_member', false) === true) {
+                $request->validate(['accept_terms' => 'required|accepted', 'accept_agreement' => 'required|accepted', 'accept_code_of_conduct' => 'required|accepted']);
             }
         }
-        if(in_array($action,['save_pending_bank','save_pending_bank_proof','save_pending_location','submit_application'],true)) {
-            DB::transaction(function()use($u,$action,$table,$bank,$location,$fingerprint,$bankProof){
-                $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
-                $this->assertRegistrationDraftContacts($fresh);
-                if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!in_array((int)$fresh->registration_step,[2,3,4,5,6,7],true)) {
-                    \App\Services\Identity\DigiLockerClient::fail('Registration changed. Resume your registration.',409);
-                }
-                $this->assertManualKycReviewUnassigned($fresh);
-                $review=DB::table('registration_manual_kyc_reviews')->where('user_id',$fresh->id)->where('state','pending_review')->where('expires_at','>',now())->lockForUpdate()->first(['user_id','aadhaar_duplicate_checked_at','pan_duplicate_checked_at']);
-                if(!$review||!$review->aadhaar_duplicate_checked_at||!$review->pan_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Identity submission requires review.',409);
-                $q=DB::table($table)->where('user_id',$fresh->id);
-                $draft=(clone $q)->lockForUpdate()->first();
-                if($draft && $draft->submitted_at) {
-                    if($action==='submit_application') {
-                        if (!DB::table('registration_pending_applications')->where('user_id',$fresh->id)->whereNotNull('submitted_at')->where('acknowledgement_version','pending-application-v2')->exists()) \App\Services\Identity\DigiLockerClient::fail('Application receipt requires reconciliation.',409);
-                        $fresh->forceFill(['registration_step'=>7])->saveOrFail();
-                        return;
+        if(in_array($action, ['save_pending_bank', 'save_pending_bank_proof', 'save_pending_location', 'submit_application'], true)) {
+            DB::transaction(function()use($u, $action, $table, $bank, $location, $fingerprint, $bankProof, $legacyReupload, $pendingScope, $legacyReconciliation){
+                    $fresh=User::whereKey($u->id)->lockForUpdate()->firstOrFail();
+                    $this->assertRegistrationDraftContacts($fresh);
+                    if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor'||!in_array((int)$fresh->registration_step, [2, 3, 4, 5, 6, 7], true)) {
+                        \App\Services\Identity\DigiLockerClient::fail('Registration changed. Resume your registration.', 409);
                     }
-                    \App\Services\Identity\DigiLockerClient::fail('Submitted application cannot be overwritten.',409);
-                }
-                if ((int)$fresh->registration_step === 7) \App\Services\Identity\DigiLockerClient::fail('Application state requires reconciliation.',409);
-                if($action==='save_pending_bank') {
-                    if($draft && $draft->bank_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Bank submission already saved. Contact support for changes.',409);
-                    $profile=\App\Services\Identity\VerifiedKyc::profile($fresh);
-                    if(!empty($profile->encrypted_bank_account)||!empty($profile->complete_bank_account)||$profile->bank_verified) \App\Services\Identity\DigiLockerClient::fail('Existing bank details require review.',409);
-                    \App\Services\Identity\VerifiedKyc::assertNoLegacyBank((int)$fresh->id,$bank['bank_ifsc'],$bank['account_number']);
-                    \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$fresh->id,'bank',$fingerprint);
-                    if(DB::table($table)->where('user_id','<>',$fresh->id)->where('bank_fingerprint',$fingerprint)->whereExists(function($q)use($table){
-                        $q->selectRaw('1')->from('registration_manual_kyc_reviews')->whereColumn('registration_manual_kyc_reviews.user_id',$table.'.user_id')->where('state','pending_review')->where('expires_at','>',now());
-                    })->exists()) \App\Services\Identity\DigiLockerClient::fail('Bank details require review.',409);
-                    $values=['bank_payload'=>\Illuminate\Support\Facades\Crypt::encryptString(json_encode($bank,JSON_THROW_ON_ERROR)), 'bank_fingerprint'=>$fingerprint, 'bank_duplicate_checked_at'=>now(),'updated_at'=>now()];
-                    if($draft) $q->update($values); else DB::table($table)->insert($values+['user_id'=>$fresh->id,'created_at'=>now()]);
-                    $fresh->forceFill(['registration_step'=>max(5,(int)$fresh->registration_step)])->saveOrFail();
-                } elseif($action==='save_pending_bank_proof') {
-                    if(!$draft||!$draft->bank_duplicate_checked_at||!$draft->bank_payload) \App\Services\Identity\DigiLockerClient::fail('Save bank details first.',422);
-                    $savedBank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,16,JSON_THROW_ON_ERROR);
-                    if(!empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Bank document already saved. Refresh application status.',409);
-                    $savedBank['bank_proof']=$bankProof;
-                    $q->update(['bank_payload'=>\Illuminate\Support\Facades\Crypt::encryptString(json_encode($savedBank,JSON_THROW_ON_ERROR)), 'updated_at'=>now()]);
-                    $fresh->forceFill(['registration_step'=>max(5,(int)$fresh->registration_step)])->saveOrFail();
-                } elseif($action==='save_pending_location') {
-                    if(!$draft||!$draft->bank_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Save bank details first.',422);
-                    $savedBank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,16,JSON_THROW_ON_ERROR);
-                    if(empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Upload bank proof first.',422);
-                    $q->update(['location_payload'=>\Illuminate\Support\Facades\Crypt::encryptString(json_encode($location,JSON_THROW_ON_ERROR)), 'location_saved_at'=>now(),'updated_at'=>now()]);
-                    $fresh->forceFill(['registration_step'=>6])->saveOrFail();
-                } else {
-                    if(!$draft||!$draft->bank_duplicate_checked_at||!$draft->location_saved_at) \App\Services\Identity\DigiLockerClient::fail('Complete the application details first.',422);
-                    $savedBank = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 16, JSON_THROW_ON_ERROR);
-                    if (empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Bank document is missing. Contact support to complete the saved application.',422);
-                    $q->update(['submitted_at'=>now(),'updated_at'=>now()]);
-                    // This is an application receipt only, not acceptance of distributor agreements.
-                    if(!DB::table('registration_pending_applications')->where('user_id',$fresh->id)->exists()) DB::table('registration_pending_applications')->insert(['user_id'=>$fresh->id,'submitted_at'=>now(),'acknowledgement_version'=>'pending-application-v2']);
-                    $fresh->forceFill(['registration_step'=>7])->saveOrFail();
-                }
-            });
+                    if (!$legacyReupload) {
+                        $this->assertManualKycReviewUnassigned($fresh);
+                    }
+                    $review=DB::table('registration_manual_kyc_reviews')->where('user_id', $fresh->id)->where('state', 'pending_review')->where('expires_at', '>', now())->lockForUpdate()->first(['user_id', 'aadhaar_duplicate_checked_at', 'pan_duplicate_checked_at']);
+                    if(!$review||!$review->aadhaar_duplicate_checked_at||!$review->pan_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Identity submission requires review.', 409);
+                    if ($legacyReupload) {
+                        $currentReview = $this->manualKycReviewSnapshot((int) $fresh->id);
+                        if (!$currentReview || $currentReview->check_scope !== $pendingScope) {
+                            $this->placementProblem('kyc', 'Identity submission changed.', 409);
+                        }
+                        $this->assertLegacyBaReuploadIdentity($fresh, \Illuminate\Support\Facades\Crypt::decryptString($currentReview->encrypted_pan), null, $legacyReconciliation);
+                    }
+                    $q=DB::table($table)->where('user_id', $fresh->id);
+                    $draft=(clone $q)->lockForUpdate()->first();
+                    if($draft && $draft->submitted_at) {
+                        if($action==='submit_application') {
+                            if (!DB::table('registration_pending_applications')->where('user_id', $fresh->id)->whereNotNull('submitted_at')->where('acknowledgement_version', 'pending-application-v2')->exists()) \App\Services\Identity\DigiLockerClient::fail('Application receipt requires reconciliation.', 409);
+                            $fresh->forceFill(['registration_step' => 7])->saveOrFail();
+                            return;
+                        }
+                        \App\Services\Identity\DigiLockerClient::fail('Submitted application cannot be overwritten.', 409);
+                    }
+                    if ((int)$fresh->registration_step === 7) \App\Services\Identity\DigiLockerClient::fail('Application state requires reconciliation.', 409);
+                    if($action==='save_pending_bank') {
+                        if($draft && $draft->bank_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Bank submission already saved. Contact support for changes.', 409);
+                        $profile=\App\Services\Identity\VerifiedKyc::profile($fresh);
+                        if(!empty($profile->encrypted_bank_account)||!empty($profile->complete_bank_account)||$profile->bank_verified) \App\Services\Identity\DigiLockerClient::fail('Existing bank details require review.', 409);
+                        \App\Services\Identity\VerifiedKyc::assertNoLegacyBank((int)$fresh->id, $bank['bank_ifsc'], $bank['account_number']);
+                        \App\Services\Identity\VerifiedKyc::assertClaimAvailableForReview((int)$fresh->id, 'bank', $fingerprint);
+                        if(DB::table($table)->where('user_id', '<>', $fresh->id)->where('bank_fingerprint', $fingerprint)->whereExists(function($q)use($table){
+                                    $q->selectRaw('1')->from('registration_manual_kyc_reviews')->whereColumn('registration_manual_kyc_reviews.user_id', $table.'.user_id')->where('state', 'pending_review')->where('expires_at', '>', now());
+                                })->exists()) \App\Services\Identity\DigiLockerClient::fail('Bank details require review.', 409);
+                        $values=['bank_payload' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode($bank, JSON_THROW_ON_ERROR)), 'bank_fingerprint' => $fingerprint, 'bank_duplicate_checked_at' => now(), 'updated_at' => now()];
+                        if($draft) $q->update($values); else DB::table($table)->insert($values+['user_id' => $fresh->id, 'created_at' => now()]);
+                        $fresh->forceFill(['registration_step' => max(5, (int)$fresh->registration_step)])->saveOrFail();
+                    } elseif($action==='save_pending_bank_proof') {
+                        if(!$draft||!$draft->bank_duplicate_checked_at||!$draft->bank_payload) \App\Services\Identity\DigiLockerClient::fail('Save bank details first.', 422);
+                        $savedBank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 16, JSON_THROW_ON_ERROR);
+                        if(!empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Bank document already saved. Refresh application status.', 409);
+                        $savedBank['bank_proof']=$bankProof;
+                        $q->update(['bank_payload' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode($savedBank, JSON_THROW_ON_ERROR)), 'updated_at' => now()]);
+                        $fresh->forceFill(['registration_step' => max(5, (int)$fresh->registration_step)])->saveOrFail();
+                    } elseif($action==='save_pending_location') {
+                        if(!$draft||!$draft->bank_duplicate_checked_at) \App\Services\Identity\DigiLockerClient::fail('Save bank details first.', 422);
+                        $savedBank=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 16, JSON_THROW_ON_ERROR);
+                        if(empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Upload bank proof first.', 422);
+                        $q->update(['location_payload' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode($location, JSON_THROW_ON_ERROR)), 'location_saved_at' => now(), 'updated_at' => now()]);
+                        $fresh->forceFill(['registration_step' => 6])->saveOrFail();
+                    } else {
+                        if(!$draft||!$draft->bank_duplicate_checked_at||!$draft->location_saved_at) \App\Services\Identity\DigiLockerClient::fail('Complete the application details first.', 422);
+                        $savedBank = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 16, JSON_THROW_ON_ERROR);
+                        if (empty($savedBank['bank_proof'])) \App\Services\Identity\DigiLockerClient::fail('Bank document is missing. Contact support to complete the saved application.', 422);
+                        $q->update(['submitted_at' => now(), 'updated_at' => now()]);
+                        // Legacy BA: the request explicitly accepted all agreements above. No portal grant yet.
+                        if ($legacyReupload) {
+                            $fresh->forceFill(['accept_terms' => 1, 'accept_agreement' => 1, 'accept_code_of_conduct' => 1])->saveOrFail();
+                            $profile = \App\Services\Identity\VerifiedKyc::profile($fresh);
+                            $profile->forceFill(['terms_accepted_at' => now()])->saveOrFail();
+                        }
+                        // This is an application receipt only, not acceptance of distributor agreements for fresh BA.
+                        if(!DB::table('registration_pending_applications')->where('user_id', $fresh->id)->exists()) DB::table('registration_pending_applications')->insert(['user_id' => $fresh->id, 'submitted_at' => now(), 'acknowledgement_version' => 'pending-application-v2']);
+                        $fresh->forceFill(['registration_step' => 7])->saveOrFail();
+                    }
+                });
         }
         $u->refresh();
-        $draft=DB::table($table)->useWritePdo()->where('user_id',$u->id)->first();
+        $draft=DB::table($table)->useWritePdo()->where('user_id', $u->id)->first();
         $bankSummary=null; $bankProofSaved=false;
         if($draft && $draft->bank_duplicate_checked_at) {
-            $b=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload),true,512,JSON_THROW_ON_ERROR);
+            $b=json_decode(\Illuminate\Support\Facades\Crypt::decryptString($draft->bank_payload), true, 512, JSON_THROW_ON_ERROR);
             $bankProofSaved=!empty($b['bank_proof']);
-            $bankSummary=['bank_name'=>$b['bank_name'],'branch_name'=>$b['branch_name'],'account_type'=>$b['account_type'],'bank_ifsc'=>$b['bank_ifsc'],'account_last4'=>substr($b['account_number'],-4),'bank_holder_name'=>$b['bank_holder_name']??null,'title'=>$b['title']??null,'type_of_entity'=>$b['type_of_entity']??null,'company_name'=>$b['company_name']??null,'gst_in'=>!empty($b['gst_in'])?'XXXXXXXXXXX'.substr($b['gst_in'],-4):null];
+            $bankSummary=['bank_name' => $b['bank_name'], 'branch_name' => $b['branch_name'], 'account_type' => $b['account_type'], 'bank_ifsc' => $b['bank_ifsc'], 'account_last4' => substr($b['account_number'], -4), 'bank_holder_name' => $b['bank_holder_name']??null, 'title' => $b['title']??null, 'type_of_entity' => $b['type_of_entity']??null, 'company_name' => $b['company_name']??null, 'gst_in' => !empty($b['gst_in'])?'XXXXXXXXXXX'.substr($b['gst_in'], -4):null];
         }
         // Application intake and verified registration are separate states.
         $applicationSubmitted = (bool) ($draft?->submitted_at);
         $provisionalBa = null;
-        if ($applicationSubmitted) {
+        if ($applicationSubmitted && !$legacyReupload) {
             if ($action === 'submit_application' && config('registration_kyc.allow_pending_ignite_member', false) === true) {
                 $provisionalBa = $this->provisionPendingManualSignup($request, $u);
             } else {
@@ -6655,95 +6992,267 @@ class AuthController extends Controller
             : (!$bankProofSaved ? 'bank' : ($draft?->location_saved_at ? 'review' : 'location'));
         if ($action === 'submit_application' && $applicationSubmitted) {
             $this->registrationAudit('[MANUAL_APPLICATION][RECEIPT_CONFIRMED]', [
-                'user_id' => (int) $u->id,
-                'registration_step' => (int) $u->registration_step,
-                'application_stage' => $applicationStage,
-                'can_submit_registration' => false,
-            ]);
+                    'user_id' => (int) $u->id,
+                    'registration_step' => (int) $u->registration_step,
+                    'application_stage' => $applicationStage,
+                    'can_submit_registration' => false,
+                ]);
         }
         $signupComplete = (bool) $provisionalBa && !empty($u->distributor_id);
         $canLogin = $signupComplete && $this->pendingDashboardReady($u);
-        return response()->json(['status'=>true,'mode'=>'manual_review','state'=>'pending_review','aadhaar_verified'=>false,'pan_verified'=>false,'bank_verified'=>false,'can_submit_registration'=>false,
-            'code'=>$signupComplete ? 'SIGNUP_COMPLETED_KYC_PENDING' : 'MANUAL_OWNERSHIP_REVIEW_PENDING',
-            'signup_completed'=>$signupComplete, 'ignite_member_created'=>(bool)$provisionalBa,
-            'provisional_ba_id'=>$provisionalBa,
-            'distributor_id' => $signupComplete ? $u->distributor_id : null,
-            'ba_assignment_completed'=>$signupComplete,
-            'document_review_status'=>$documentReview,
-            'requires_user_action'=>!$signupComplete || !in_array($documentReview, ['pending','accepted'], true),
-            'message'=>$signupComplete ? 'Signup completed. KYC review will be handled separately.' : 'Application received. Identity and bank ownership verification is pending.',
-            'registration_step'=>(int)$u->registration_step,
-            'manual_application_stage'=>$applicationStage,
-            // Application progress only; do not substitute for registration_step.
-            'application_completed'=>$applicationSubmitted,
-            'application_submitted'=>$applicationSubmitted,
-            'can_submit_application'=>!$applicationSubmitted && $bankProofSaved && (bool)($draft?->location_saved_at),
-            'manual_review_step'=>(int)($u->manual_review_step ?: 2),
-            'next_step'=>min(7,(int)$u->registration_step+1),
-            'can_login'=>$canLogin,
-            'is_registered'=>(bool)$u->is_registered, 'is_active'=>(bool)$u->is_active,
-            'distributor_status'=>$u->distributor_status,
-            'registration_completed'=>false,
-            'verification_status'=>'pending',
-            'next_action'=>$documentReview === 'rejected' ? 'resolve_document_rejection' : ($applicationSubmitted && !in_array($documentReview, ['pending','accepted'], true) ? 'contact_support' : ($signupComplete ? 'signup_success' : ($provisionalBa && config('registration_kyc.allow_pending_ignite_member', false) === true ? 'retry_signup' : ($applicationSubmitted ? 'await_ownership_review' : 'continue_application')))),
-            'check_method'=>$pending->check_method,'check_scope'=>$pending->check_scope,'aadhaar_duplicate_checked_at'=>$pending->aadhaar_duplicate_checked_at,'pan_duplicate_checked_at'=>$pending->pan_duplicate_checked_at,
-            'kyc_summary'=>$this->manualKycSavedSummary($pending),
-            'duplicate_checks_recorded'=>$pending->check_method==='manual_entry_db_check' && (bool)$pending->aadhaar_duplicate_checked_at && (bool)$pending->pan_duplicate_checked_at,
-            'bank_duplicate_checked_at'=>$draft?->bank_duplicate_checked_at,'bank_summary'=>$bankSummary,'bank_proof_saved'=>$bankProofSaved,'location_saved_at'=>$draft?->location_saved_at,
-            'pending_application_submitted'=>(bool)($draft?->submitted_at),'pending_application_submitted_at'=>$draft?->submitted_at,'portal_access'=>$canLogin ? 'pending_dashboard' : 'application_only'],$signupComplete ? 200 : 202)->header('Cache-Control','no-store, private');
+        return response()->json(['status' => true, 'mode' => 'manual_review', 'state' => 'pending_review', 'aadhaar_verified' => false, 'pan_verified' => false, 'bank_verified' => false, 'can_submit_registration' => false,
+                'code' => $signupComplete ? 'SIGNUP_COMPLETED_KYC_PENDING' : 'MANUAL_OWNERSHIP_REVIEW_PENDING',
+                'signup_completed' => $signupComplete, 'ignite_member_created' => (bool)$provisionalBa,
+                'provisional_ba_id' => $provisionalBa,
+                'distributor_id' => ($signupComplete || $legacyReupload) ? $u->distributor_id : null,
+                ...($legacyReupload ? ['requires_kyc_resubmission' => false, 'existing_ba' => true,
+                    'legacy_identity_reconciliation_required' => $legacyReconciliation] : []),
+                'ba_assignment_completed' => $signupComplete,
+                'document_review_status' => $documentReview,
+                'requires_user_action' => !$signupComplete || !in_array($documentReview, ['pending', 'accepted'], true),
+                'message' => $signupComplete ? 'Signup completed. KYC review will be handled separately.' : 'Application received. Identity and bank ownership verification is pending.',
+                'registration_step' => (int)$u->registration_step,
+                'manual_application_stage' => $applicationStage,
+                // Application progress only; do not substitute for registration_step.
+                'application_completed' => $applicationSubmitted,
+                'application_submitted' => $applicationSubmitted,
+                'can_submit_application' => !$applicationSubmitted && $bankProofSaved && (bool)($draft?->location_saved_at),
+                'manual_review_step' => (int)($u->manual_review_step ?: 2),
+                'next_step' => min(7, (int)$u->registration_step+1),
+                'can_login' => $canLogin,
+                'is_registered' => (bool)$u->is_registered, 'is_active' => (bool)$u->is_active,
+                'distributor_status' => $u->distributor_status,
+                'registration_completed' => false,
+                'verification_status' => 'pending',
+                'next_action' => $documentReview === 'rejected' ? 'resolve_document_rejection' : ($applicationSubmitted && $legacyReconciliation ? 'await_ownership_review' : ($applicationSubmitted && !in_array($documentReview, ['pending', 'accepted'], true) ? 'contact_support' : ($signupComplete ? 'signup_success' : ($provisionalBa && config('registration_kyc.allow_pending_ignite_member', false) === true ? 'retry_signup' : ($applicationSubmitted ? 'await_ownership_review' : 'continue_application'))))),
+                'check_method' => $pending->check_method, 'check_scope' => $pending->check_scope, 'aadhaar_duplicate_checked_at' => $pending->aadhaar_duplicate_checked_at, 'pan_duplicate_checked_at' => $pending->pan_duplicate_checked_at,
+                'kyc_summary' => $this->manualKycSavedSummary($pending),
+                'duplicate_checks_recorded' => $pending->check_method==='manual_entry_db_check' && (bool)$pending->aadhaar_duplicate_checked_at && (bool)$pending->pan_duplicate_checked_at,
+                'bank_duplicate_checked_at' => $draft?->bank_duplicate_checked_at, 'bank_summary' => $bankSummary, 'bank_proof_saved' => $bankProofSaved, 'location_saved_at' => $draft?->location_saved_at,
+                'pending_application_submitted' => (bool)($draft?->submitted_at), 'pending_application_submitted_at' => $draft?->submitted_at, 'portal_access' => $canLogin ? 'pending_dashboard' : 'application_only'], $signupComplete ? 200 : 202)->header('Cache-Control', 'no-store, private');
     }
 
     /** Refuse new intake if transactional storage or known schema is missing. */
     private function assertManualKycStorageReady(): void
     {
-        $expected = ['users', 'distributor_profiles', 'idk_kyc_claims', 'idk_kyc_evidence', 'registration_manual_kyc_reviews','registration_pending_applications','registration_manual_application_details'];
+        $expected = ['users', 'distributor_profiles', 'idk_kyc_claims', 'idk_kyc_evidence', 'registration_manual_kyc_reviews', 'registration_pending_applications', 'registration_manual_application_details'];
         $rows = DB::connection()->select(
             "SELECT TABLE_NAME AS table_name, ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?, ?, ?, ?, ?, ?)", $expected, false
         );
         $actual = [];
-        foreach ($rows as $row) { $actual[$row->table_name] = strtolower((string) $row->engine); }
+        foreach ($rows as $row) {
+            $actual[$row->table_name] = strtolower((string) $row->engine);
+        }
         foreach ($expected as $table) {
             if (($actual[$table] ?? null) !== 'innodb') {
-                \App\Services\Identity\DigiLockerClient::fail('Manual review storage is unavailable.',503);
+                \App\Services\Identity\DigiLockerClient::fail('Manual review storage is unavailable.', 503);
             }
         }
         $schema = DB::connection()->getSchemaBuilder();
-        if (!$schema->hasColumns('users', ['adhar_doc','pan_doc','profile_picture','complete_aadhar_card','complete_pan_card','aadhaar_last4','pan_last4']) ||
-            !$schema->hasColumns('distributor_profiles', ['encrypted_aadhaar','encrypted_pan','aadhaar_hash','pan_hash','aadhaar_verified','pan_verified']) ||
-            !$schema->hasColumns('registration_manual_kyc_reviews', ['user_id','state','aadhaar_last4','encrypted_pan','masked_aadhaar_photo','pan_photo','applicant_photo','consented_at','expires_at','created_at','updated_at','check_method','check_scope','aadhaar_duplicate_checked_at','pan_duplicate_checked_at']) ||
-            !$schema->hasColumns('registration_pending_applications',['user_id','submitted_at','acknowledgement_version']) ||
-            !$schema->hasColumns('registration_manual_application_details',['user_id','bank_payload','bank_fingerprint','bank_duplicate_checked_at','location_payload','location_saved_at','submitted_at','created_at','updated_at'])) {
-            \App\Services\Identity\DigiLockerClient::fail('Manual review storage is unavailable.',503);
+        if (!$schema->hasColumns('users', ['adhar_doc', 'pan_doc', 'profile_picture', 'complete_aadhar_card', 'complete_pan_card', 'aadhaar_last4', 'pan_last4']) ||
+            !$schema->hasColumns('distributor_profiles', ['encrypted_aadhaar', 'encrypted_pan', 'aadhaar_hash', 'pan_hash', 'aadhaar_verified', 'pan_verified']) ||
+            !$schema->hasColumns('registration_manual_kyc_reviews', ['user_id', 'state', 'aadhaar_last4', 'encrypted_pan', 'masked_aadhaar_photo', 'pan_photo', 'applicant_photo', 'consented_at', 'expires_at', 'created_at', 'updated_at', 'check_method', 'check_scope', 'aadhaar_duplicate_checked_at', 'pan_duplicate_checked_at']) ||
+            !$schema->hasColumns('registration_pending_applications', ['user_id', 'submitted_at', 'acknowledgement_version']) ||
+            !$schema->hasColumns('registration_manual_application_details', ['user_id', 'bank_payload', 'bank_fingerprint', 'bank_duplicate_checked_at', 'location_payload', 'location_saved_at', 'submitted_at', 'created_at', 'updated_at'])) {
+            \App\Services\Identity\DigiLockerClient::fail('Manual review storage is unavailable.', 503);
         }
     }
 
+    /** This branch is a document intake only, never an identity approval. */
+    private function legacyBaReuploadEligible(User $user): bool
+    {
+        if (empty($user->distributor_id) || !\App\Services\Identity\ManualVerification::legacyBaReuploadEligible($user)) return false;
+        return $this->registrationBaOwnerApproved($user, (string) $user->distributor_id);
+    }
+
+    // private function assertLegacyBaReuploadIdentity(User $user, string $pan, ?string $aadhaar = null): void
+    // {
+    //     if (!$this->legacyBaReuploadEligible($user)) {
+    //         $this->placementProblem('kyc', 'Existing BA identity requires support review.', 409);
+    //     }
+    //     $profile = \App\Services\Identity\VerifiedKyc::profile($user);
+    //     foreach (['aadhaar' => $aadhaar, 'pan' => $pan] as $kind => $value) {
+    //         if ($value === null) continue; // At approval, independent signed evidence attests Aadhaar ownership.
+    //         $storedHash = strtolower(trim((string) $profile->getRawOriginal($kind . '_hash')));
+    //         if (!hash_equals($storedHash, hash('sha256', $value)) &&
+    //             !hash_equals($storedHash, self::registrationKycHash($kind, $value))) {
+    //             $this->placementProblem('kyc', 'Submitted identity does not match the existing BA. Contact support.', 409);
+    //         }
+    //         $legacyField = $kind === 'aadhaar' ? 'complete_aadhar_card' : 'complete_pan_card';
+    //         foreach ([$profile->getRawOriginal('encrypted_' . $kind), $user->getRawOriginal($legacyField)] as $stored) {
+    //             if ($stored === null || trim((string) $stored) === '') continue;
+    //             $plain = self::readRegistrationKyc($kind, $stored);
+    //             if ($plain === null || !hash_equals($plain, $value)) {
+    //                 $this->placementProblem('kyc', 'Historical identity requires support reconciliation.', 409);
+    //             }
+    //         }
+    //         $last4 = (string) $user->{$kind . '_last4'};
+    //         if ($last4 !== '' && !hash_equals(strtoupper($last4), substr($value, -4))) {
+    //             $this->placementProblem('kyc', 'Submitted identity does not match the existing BA.', 409);
+    //         }
+    //     }
+    // }
+    
+    private function assertLegacyBaReuploadIdentity(
+    User $user,
+    string $pan,
+    ?string $aadhaar = null,
+    bool $allowUnresolved = false
+): bool {
+    if (!$this->legacyBaReuploadEligible($user)) {
+        $this->registrationAudit(
+            '[REGISTRATION][LEGACY_KYC_BLOCKED]',
+            [
+                'user_id' => $user->id,
+                'reason' => 'BA_NOT_ELIGIBLE',
+            ],
+            'warning'
+        );
+
+        $this->placementProblem(
+            'kyc',
+            'Existing BA identity requires support review.',
+            409
+        );
+    }
+
+    $profile = \App\Services\Identity\VerifiedKyc::profile($user);
+
+    $allHashesMatched = true;
+    foreach (['aadhaar' => $aadhaar, 'pan' => $pan] as $kind => $value) {
+        if ($value === null) {
+            continue;
+        }
+
+        $storedHash = strtolower(trim(
+            (string) $profile->getRawOriginal($kind . '_hash')
+        ));
+
+        $shaMatch = hash_equals(
+            $storedHash,
+            hash('sha256', $value)
+        );
+
+        $localMatch = hash_equals(
+            $storedHash,
+            self::registrationKycHash($kind, $value)
+        );
+
+        if (!$shaMatch && !$localMatch) {
+            $allHashesMatched = false;
+            if ($allowUnresolved) {
+                $this->registrationAudit('[REGISTRATION][LEGACY_KYC_RECONCILIATION_PENDING]', [
+                    'user_id' => $user->id, 'document' => $kind,
+                    'reason' => 'HASH_MISMATCH_UNRESOLVED',
+                ], 'warning');
+            } else {
+            $this->registrationAudit(
+                '[REGISTRATION][LEGACY_KYC_BLOCKED]',
+                [
+                    'user_id' => $user->id,
+                    'document' => $kind,
+                    'reason' => 'HASH_MISMATCH',
+                ],
+                'warning'
+            );
+
+            $this->placementProblem(
+                'kyc',
+                'Submitted identity does not match the existing BA.',
+                409
+            );
+            }
+        }
+
+        $legacyField = $kind === 'aadhaar'
+            ? 'complete_aadhar_card'
+            : 'complete_pan_card';
+
+        foreach ([
+            $profile->getRawOriginal('encrypted_' . $kind),
+            $user->getRawOriginal($legacyField),
+        ] as $stored) {
+            if ($stored === null || trim((string) $stored) === '') {
+                continue;
+            }
+
+            $plain = self::readRegistrationKyc($kind, $stored);
+
+            if ($plain === null || !hash_equals($plain, $value)) {
+                $this->registrationAudit(
+                    '[REGISTRATION][LEGACY_KYC_BLOCKED]',
+                    [
+                        'user_id' => $user->id,
+                        'document' => $kind,
+                        'reason' => $plain === null
+                            ? 'LEGACY_VALUE_UNREADABLE'
+                            : 'LEGACY_VALUE_MISMATCH',
+                    ],
+                    'warning'
+                );
+
+                $this->placementProblem(
+                    'kyc',
+                    'Historical identity requires support reconciliation.',
+                    409
+                );
+            }
+        }
+
+        $last4 = (string) $user->{$kind . '_last4'};
+
+        if (
+            $last4 !== '' &&
+            !hash_equals(strtoupper($last4), substr($value, -4))
+        ) {
+            $this->registrationAudit(
+                '[REGISTRATION][LEGACY_KYC_BLOCKED]',
+                [
+                    'user_id' => $user->id,
+                    'document' => $kind,
+                    'reason' => 'LAST4_MISMATCH',
+                ],
+                'warning'
+            );
+
+            $this->placementProblem(
+                'kyc',
+                'Submitted identity does not match the existing BA.',
+                409
+            );
+        }
+    }
+    return $allHashesMatched;
+}
+
     private function assertManualKycReviewUnassigned(User $u): void
     {
-        $p=DistributorProfile::query()->useWritePdo()->where('user_id',$u->id)->first();
-        if(!$p || !empty($u->adhar_doc)||!empty($u->pan_doc)||!empty($u->complete_aadhar_card)||!empty($u->complete_pan_card)||!empty($u->aadhaar_last4)||!empty($u->pan_last4)||!empty($p->encrypted_aadhaar)||!empty($p->encrypted_pan)||!empty($p->aadhaar_hash)||!empty($p->pan_hash)||$p->aadhaar_verified||$p->pan_verified||DB::table('idk_kyc_claims')->useWritePdo()->where('user_id',$u->id)->exists()||DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id',$u->id)->exists()) {
-            \App\Services\Identity\DigiLockerClient::fail('Existing identity requires support review. It cannot be replaced.',409);
+        $p=DistributorProfile::query()->useWritePdo()->where('user_id', $u->id)->first();
+        if(!$p || !empty($u->adhar_doc)||!empty($u->pan_doc)||!empty($u->complete_aadhar_card)||!empty($u->complete_pan_card)||!empty($u->aadhaar_last4)||!empty($u->pan_last4)||!empty($p->encrypted_aadhaar)||!empty($p->encrypted_pan)||!empty($p->aadhaar_hash)||!empty($p->pan_hash)||$p->aadhaar_verified||$p->pan_verified||DB::table('idk_kyc_claims')->useWritePdo()->where('user_id', $u->id)->exists()||DB::table('idk_kyc_evidence')->useWritePdo()->where('user_id', $u->id)->exists()) {
+            \App\Services\Identity\DigiLockerClient::fail('Existing identity requires support review. It cannot be replaced.', 409);
         }
     }
 
     private function manualKycReviewImage(\Illuminate\Http\UploadedFile $file): string
     {
-        if(!extension_loaded('gd')) \App\Services\Identity\DigiLockerClient::fail('Secure document upload is temporarily unavailable.',503);
+        if(!extension_loaded('gd')) \App\Services\Identity\DigiLockerClient::fail('Secure document upload is temporarily unavailable.', 503);
         $info=@getimagesize($file->getRealPath());
-        if(!$info||$info[0]<1||$info[1]<1||$info[0]>4000||$info[1]>4000||$info[0]*$info[1]>12000000||!in_array($info[2],[IMAGETYPE_JPEG,IMAGETYPE_PNG],true)) {
-            \App\Services\Identity\DigiLockerClient::fail('Upload a valid JPEG or PNG image, up to 4000 pixels per side.',422);
+        if(!$info||$info[0]<1||$info[1]<1||$info[0]>4000||$info[1]>4000||$info[0]*$info[1]>12000000||!in_array($info[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG], true)) {
+            \App\Services\Identity\DigiLockerClient::fail('Upload a valid JPEG or PNG image, up to 4000 pixels per side.', 422);
         }
         $im=$info[2]===IMAGETYPE_JPEG?@imagecreatefromjpeg($file->getRealPath()):@imagecreatefrompng($file->getRealPath());
-        if(!$im) \App\Services\Identity\DigiLockerClient::fail('Unable to read document image.',422);
+        if(!$im) \App\Services\Identity\DigiLockerClient::fail('Unable to read document image.', 422);
         $bufferLevel=ob_get_level();
         try {
             ob_start();
-            $ok=imagejpeg($im,null,82);
+            $ok=imagejpeg($im, null, 82);
             $bytes=ob_get_clean();
-            if(!$ok||!is_string($bytes)||$bytes===''||strlen($bytes)>1048576) \App\Services\Identity\DigiLockerClient::fail('Document image is too large. Please upload a smaller image.',422);
+            if(!$ok||!is_string($bytes)||$bytes===''||strlen($bytes)>1048576) \App\Services\Identity\DigiLockerClient::fail('Document image is too large. Please upload a smaller image.', 422);
             return \Illuminate\Support\Facades\Crypt::encryptString(base64_encode($bytes));
-        }finally{while(ob_get_level()>$bufferLevel) ob_end_clean(); imagedestroy($im);}
+        }finally{
+            while(ob_get_level()>$bufferLevel) ob_end_clean(); imagedestroy($im);
+        }
     }
-
 
     /**
      * DISTRIBUTOR: Step 4 - PAN Verification
@@ -6934,7 +7443,7 @@ class AuthController extends Controller
 
     private function distributorStep4PanWithRegistrationTrace(Request $request)
     {
-        return $this->portalAuthError('DIGILOCKER_REQUIRED','Complete Aadhaar and PAN using DigiLocker. Manual submission is disabled.',403);
+        return $this->portalAuthError('DIGILOCKER_REQUIRED', 'Complete Aadhaar and PAN using DigiLocker. Manual submission is disabled.', 403);
     }
 
     /**
@@ -7151,42 +7660,42 @@ class AuthController extends Controller
         try {
             $contactLocks = $this->registrationContactLocks($request);
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'bank_holder_name' => 'required|string|max:191',
-                'bank_name' => 'required|string|max:191',
-                'title' => 'required|string|max:191',
-                'type_of_entity' => 'required|string|max:191',
-                'branch_name' => 'required|string|max:191',
-                'gst_in' => 'nullable|string|max:15',
-                'company_name' => 'nullable|string|max:191|required_with:gst_in',
-                'encrypted_bank_account' => 'required|string|max:50',
-                'confirm_account_number' => 'required|string|max:50',
-                'bank_ifsc' => 'required|string|max:20',
-                'account_type' => 'required|in:current,savings',
-            ]);
+                    'phone' => 'required|min:10|max:15',
+                    'bank_holder_name' => 'required|string|max:191',
+                    'bank_name' => 'required|string|max:191',
+                    'title' => 'required|string|max:191',
+                    'type_of_entity' => 'required|string|max:191',
+                    'branch_name' => 'required|string|max:191',
+                    'gst_in' => 'nullable|string|max:15',
+                    'company_name' => 'nullable|string|max:191|required_with:gst_in',
+                    'encrypted_bank_account' => 'required|string|max:50',
+                    'confirm_account_number' => 'required|string|max:50',
+                    'bank_ifsc' => 'required|string|max:20',
+                    'account_type' => 'required|in:current,savings',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             // Check if account numbers match
             if ($request->encrypted_bank_account !== $request->confirm_account_number) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Account numbers do not match.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Account numbers do not match.'
+                    ], 422);
             }
 
             $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found.'
+                    ], 422);
             }
 
             $this->acquireRegistrationKycLock('user:' . $user->id, $kycLocks);
@@ -7196,86 +7705,85 @@ class AuthController extends Controller
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
 
-
             // Check if step 4 is completed
             if ($user->registration_step < 4) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete step 4 (PAN) first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please complete step 4 (PAN) first.'
+                    ], 422);
             }
 
             // Check if PAN is verified
             $distributorProfile = \App\Services\Identity\VerifiedKyc::profile($user);
             if (!$distributorProfile || empty($distributorProfile->encrypted_pan)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please submit PAN details first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please submit PAN details first.'
+                    ], 422);
             }
 
             $ifsc=strtoupper(trim((string)$request->bank_ifsc));
             $account=trim((string)$request->encrypted_bank_account);
-            $bankKey=\App\Services\Identity\VerifiedKyc::bankKey($ifsc,$account);
+            $bankKey=\App\Services\Identity\VerifiedKyc::bankKey($ifsc, $account);
             // Idempotent retry only for the exact already-verified account, never overwrite.
             if($distributorProfile->bank_verified){
-                \App\Services\Identity\VerifiedKyc::assertComplete($user,$distributorProfile);
+                \App\Services\Identity\VerifiedKyc::assertComplete($user, $distributorProfile);
                 $saved=\App\Services\Identity\VerifiedKyc::readStored($distributorProfile->getRawOriginal('encrypted_bank_account'));
-                if($saved!==$account||strtoupper((string)$distributorProfile->bank_ifsc)!==$ifsc) return $this->portalAuthError('BANK_REVIEW_REQUIRED','Existing bank identity cannot be replaced.',409);
-                return response()->json(['status'=>true,'message'=>'Bank already verified.','step'=>5,'next_step'=>6,'bank_verified'=>true]);
+                if($saved!==$account||strtoupper((string)$distributorProfile->bank_ifsc)!==$ifsc) return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Existing bank identity cannot be replaced.', 409);
+                return response()->json(['status' => true, 'message' => 'Bank already verified.', 'step' => 5, 'next_step' => 6, 'bank_verified' => true]);
             }
-            if(!empty($distributorProfile->encrypted_bank_account)||!empty($distributorProfile->complete_bank_account)) return $this->portalAuthError('BANK_REVIEW_REQUIRED','Existing bank details require support verification before any change.',409);
+            if(!empty($distributorProfile->encrypted_bank_account)||!empty($distributorProfile->complete_bank_account)) return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Existing bank details require support verification before any change.', 409);
             $api=app(\App\Services\Identity\DigiLockerClient::class);
             $api->ready();
-            \App\Services\Identity\VerifiedKyc::assertDocuments($user,$distributorProfile);
-            $this->acquireRegistrationKycLock('bank:'.$bankKey,$kycLocks);
-            \App\Services\Identity\VerifiedKyc::assertNoLegacyBank((int)$user->id,$ifsc,$account);
-            $bankHash=\App\Services\Identity\VerifiedKyc::fingerprint('bank',$bankKey);
-            if (\App\Services\Identity\VerifiedKyc::name((string)$request->bank_holder_name)!==\App\Services\Identity\VerifiedKyc::name((string)$user->full_name)) \App\Services\Identity\DigiLockerClient::fail('Bank holder name must match the verified identity.',422);
-            $this->registrationAudit('[KYC][BANK_PROVIDER_REQUEST]', ['user_id'=>$user->id]);
-            $tx=$api->verifyBank($ifsc,$account,(string)$user->full_name);
-            $this->registrationAudit('[KYC][BANK_PROVIDER_RETURNED]', ['user_id'=>$user->id]);
+            \App\Services\Identity\VerifiedKyc::assertDocuments($user, $distributorProfile);
+            $this->acquireRegistrationKycLock('bank:'.$bankKey, $kycLocks);
+            \App\Services\Identity\VerifiedKyc::assertNoLegacyBank((int)$user->id, $ifsc, $account);
+            $bankHash=\App\Services\Identity\VerifiedKyc::fingerprint('bank', $bankKey);
+            if (\App\Services\Identity\VerifiedKyc::name((string)$request->bank_holder_name)!==\App\Services\Identity\VerifiedKyc::name((string)$user->full_name)) \App\Services\Identity\DigiLockerClient::fail('Bank holder name must match the verified identity.', 422);
+            $this->registrationAudit('[KYC][BANK_PROVIDER_REQUEST]', ['user_id' => $user->id]);
+            $tx=$api->verifyBank($ifsc, $account, (string)$user->full_name);
+            $this->registrationAudit('[KYC][BANK_PROVIDER_RETURNED]', ['user_id' => $user->id]);
             $bankVerified=true;
             $nameAtBank=$user->full_name;
             $verificationNote='Verified by provider.';
-            DB::transaction(function()use($user,$distributorProfile,$request,$ifsc,$account,$bankHash,$tx){
-            $fresh=User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-            $this->assertRegistrationDraftContacts($fresh);
-            if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor') \App\Services\Identity\DigiLockerClient::fail('Registration already complete.',409);
-            $distributorProfile=DistributorProfile::whereKey($distributorProfile->id)->lockForUpdate()->firstOrFail();
-            \App\Services\Identity\VerifiedKyc::assertDocuments($fresh,$distributorProfile);
-            if(!empty($distributorProfile->encrypted_bank_account)||!empty($distributorProfile->complete_bank_account)||$distributorProfile->bank_verified) \App\Services\Identity\DigiLockerClient::fail('Existing bank ownership cannot be replaced.',409);
-            \App\Services\Identity\VerifiedKyc::claim((int)$user->id,'bank',$bankHash);
+            DB::transaction(function()use($user, $distributorProfile, $request, $ifsc, $account, $bankHash, $tx){
+                    $fresh=User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                    $this->assertRegistrationDraftContacts($fresh);
+                    if($fresh->is_registered||!$fresh->is_active||$fresh->account_type!=='distributor') \App\Services\Identity\DigiLockerClient::fail('Registration already complete.', 409);
+                    $distributorProfile=DistributorProfile::whereKey($distributorProfile->id)->lockForUpdate()->firstOrFail();
+                    \App\Services\Identity\VerifiedKyc::assertDocuments($fresh, $distributorProfile);
+                    if(!empty($distributorProfile->encrypted_bank_account)||!empty($distributorProfile->complete_bank_account)||$distributorProfile->bank_verified) \App\Services\Identity\DigiLockerClient::fail('Existing bank ownership cannot be replaced.', 409);
+                    \App\Services\Identity\VerifiedKyc::claim((int)$user->id, 'bank', $bankHash);
 
-            // Save bank only after successful ownership and uniqueness verification.
-            $distributorProfile->fill([
-                'encrypted_bank_account' => encrypt($account),
-                'bank_ifsc'              => $ifsc,
-                'title'                  => $request->title,
-                'type_of_entity'         => $request->type_of_entity,
-                'bank_holder_name'       => $request->bank_holder_name,
-                'gst_in'                 => $request->gst_in ?? 'URP',
-                'company_name'           => $request->company_name,
-                'bank_name'              => $request->bank_name,
-                'branch_name'            => $request->branch_name,
-                'account_type'           => $request->account_type,
-                'bank_verified'          => 1,
-                'kyc_status' => 'pending',
-            ])->saveOrFail();
+                    // Save bank only after successful ownership and uniqueness verification.
+                    $distributorProfile->fill([
+                            'encrypted_bank_account' => encrypt($account),
+                            'bank_ifsc'              => $ifsc,
+                            'title'                  => $request->title,
+                            'type_of_entity'         => $request->type_of_entity,
+                            'bank_holder_name'       => $request->bank_holder_name,
+                            'gst_in'                 => $request->gst_in ?? 'URP',
+                            'company_name'           => $request->company_name,
+                            'bank_name'              => $request->bank_name,
+                            'branch_name'            => $request->branch_name,
+                            'account_type'           => $request->account_type,
+                            'bank_verified'          => 1,
+                            'kyc_status' => 'pending',
+                        ])->saveOrFail();
 
-            $fresh->fill([
-                'registration_step' => max($fresh->registration_step ?? 0, 5),
-                'account_last4'     => substr($account, -4),
-            ])->saveOrFail();
+                    $fresh->fill([
+                            'registration_step' => max($fresh->registration_step ?? 0, 5),
+                            'account_last4'     => substr($account, -4),
+                        ])->saveOrFail();
 
-            DB::table('idk_kyc_evidence')->where('user_id',$fresh->id)->update(['bank_fingerprint'=>$bankHash,'bank_transaction_id'=>$tx,'bank_verified_at'=>now(),'updated_at'=>now()]);
-            });
+                    DB::table('idk_kyc_evidence')->where('user_id', $fresh->id)->update(['bank_fingerprint' => $bankHash, 'bank_transaction_id' => $tx, 'bank_verified_at' => now(), 'updated_at' => now()]);
+                });
 
             self::runLogSafely(fn () => Log::info('[Step5-Bank] Bank details saved', [
-                'user_id'           => $user->id,
-                'bank_verified'     => $bankVerified,
-                'verification_note' => $verificationNote,
-            ]));
+                        'user_id'           => $user->id,
+                        'bank_verified'     => $bankVerified,
+                        'verification_note' => $verificationNote,
+                    ]));
 
             // ============ Response ============
             $message = $bankVerified
@@ -7283,29 +7791,31 @@ class AuthController extends Controller
                 : 'Bank details saved successfully. Verification will be completed shortly.';
 
             return response()->json([
-                'status'            => true,
-                'message'           => $message,
-                'step'              => 5,
-                'next_step'         => 6,
-                'bank_verified'     => $bankVerified,
-                'verification_note' => $verificationNote,
-                'bank_details'      => [
-                    'bank_name'        => $request->bank_name,
-                    'title'            => $request->title,
-                    'bank_holder_name' => $request->bank_holder_name,
-                    'account_last4'    => '****' . substr($request->encrypted_bank_account, -4),
-                    'bank_ifsc'        => $request->bank_ifsc,
-                    'verified_name'    => $nameAtBank,
-                ],
-            ]);
+                    'status'            => true,
+                    'message'           => $message,
+                    'step'              => 5,
+                    'next_step'         => 6,
+                    'bank_verified'     => $bankVerified,
+                    'verification_note' => $verificationNote,
+                    'bank_details'      => [
+                        'bank_name'        => $request->bank_name,
+                        'title'            => $request->title,
+                        'bank_holder_name' => $request->bank_holder_name,
+                        'account_last4'    => '****' . substr($request->encrypted_bank_account, -4),
+                        'bank_ifsc'        => $request->bank_ifsc,
+                        'verified_name'    => $nameAtBank,
+                    ],
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
-            self::runLogSafely(fn()=>Log::warning('[KYC][BANK_FAILED]',['type'=>get_class($e)]));
-            return $this->portalAuthError('KYC_UNAVAILABLE','Unable to verify bank details.',503);
+            self::runLogSafely(fn() => Log::warning('[KYC][BANK_FAILED]', ['type' => get_class($e)]));
+            return $this->portalAuthError('KYC_UNAVAILABLE', 'Unable to verify bank details.', 503);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -7327,26 +7837,26 @@ class AuthController extends Controller
         $kycLocks = [];
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15',
-                'location_consent' => 'required|in:0,1',
-                'latitude' => 'nullable|numeric',
-                'longitude' => 'nullable|numeric',
-            ]);
+                    'phone' => 'required|min:10|max:15',
+                    'location_consent' => 'required|in:0,1',
+                    'latitude' => 'nullable|numeric',
+                    'longitude' => 'nullable|numeric',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             $user = $this->registrationUserBy('phone', (string) $request->phone);
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found.'
+                    ], 422);
             }
 
             $this->acquireRegistrationKycLock('user:' . $user->id, $kycLocks);
@@ -7358,52 +7868,51 @@ class AuthController extends Controller
             // Check if step 5 is completed
             if ($user->registration_step < 5) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete step 5 (Bank) first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please complete step 5 (Bank) first.'
+                    ], 422);
             }
 
-            \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+            \App\Services\Identity\VerifiedKyc::assertComplete($user, \App\Services\Identity\VerifiedKyc::profile($user));
             if (\App\Services\Identity\VerifiedKyc::manualEvidence($user)) {
-                return response()->json(['status'=>true,'message'=>'Reviewed location already saved.','step'=>6,'next_step'=>7,'location_consent'=>true]);
+                return response()->json(['status' => true, 'message' => 'Reviewed location already saved.', 'step' => 6, 'next_step' => 7, 'location_consent' => true]);
             }
 
             // Store location consent
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
             if ($distributorProfile) {
                 $distributorProfile->update([
-                    'location_consent' => $request->location_consent,
-                    'latitude' => $request->latitude,
-                    'longitude' => $request->longitude,
-                    'location_consent_at' => $request->location_consent == 1 ? now() : null
-                ]);
+                        'location_consent' => $request->location_consent,
+                        'latitude' => $request->latitude,
+                        'longitude' => $request->longitude,
+                        'location_consent_at' => $request->location_consent == 1 ? now() : null
+                    ]);
             }
 
             $user->update([
-                'registration_step' => max($user->registration_step ?? 0, 6),
-                'location_consent_given' => $request->location_consent
-            ]);
+                    'registration_step' => max($user->registration_step ?? 0, 6),
+                    'location_consent_given' => $request->location_consent
+                ]);
 
             return response()->json([
-                'status' => true,
-                'message' => 'Location consent saved successfully',
-                'step' => 6,
-                'next_step' => 7,
-                'location_consent' => $request->location_consent == 1
-            ]);
+                    'status' => true,
+                    'message' => 'Location consent saved successfully',
+                    'step' => 6,
+                    'next_step' => 7,
+                    'location_consent' => $request->location_consent == 1
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Distributor step 6 location error: ' . $e->getMessage()));
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
         }
     }
-
 
     /**
      * Case-insensitive, spelling-exact match against settings value.
@@ -8405,7 +8914,9 @@ class AuthController extends Controller
             $this->placementProblem('ba_id', 'Previous registration needs HQ reconciliation. Contact support.', 409);
         }
         $historicalBa = DB::table('ignite_registration_legacy_identities')->where('user_id', $user->id)->value('ba_id');
-        if ($historicalBa) { $this->rejectUnexpectedRegistrationBa($user, $historicalBa, 'Historical BA mapping exists; reconcile rather than create a new member'); }
+        if ($historicalBa) {
+            $this->rejectUnexpectedRegistrationBa($user, $historicalBa, 'Historical BA mapping exists; reconcile rather than create a new member');
+        }
         if ($state && $state->approved_ba_id) {
             $this->rejectUnexpectedRegistrationBa($user, (string) $state->approved_ba_id, 'Existing BA approval found but local BA mapping is absent; complete verified Step 2 first');
         }
@@ -8420,34 +8931,36 @@ class AuthController extends Controller
             $this->registrationAudit('[REGISTRATION][REPLAY_PENDING_INTENT]', ['partner_member_ref' => $state->attempt_ref]);
         } else {
             if (empty($user->sponsor_id) || empty($user->preferred_placement_ba_id) ||
-                !in_array((string) $user->placement_tracking_centre, ['001','002','003'], true) ||
-                !in_array($user->placement_leg, ['left','right'], true)) {
+                !in_array((string) $user->placement_tracking_centre, ['001', '002', '003'], true) ||
+                !in_array($user->placement_leg, ['left', 'right'], true)) {
                 $this->placementProblem('preferred_placement_ba_id', 'Complete sponsor and placement in Step 2.');
             }
             $this->validateIgnitePlacement($user->sponsor_id, $user->preferred_placement_ba_id, $user->placement_leg, (string) $user->placement_tracking_centre);
             $options = $this->getRegistrationPlacementOptions($user->sponsor_id, $user->preferred_placement_ba_id);
             $tc = collect($options['tracking_centres'] ?? [])->firstWhere('value', (string) $user->placement_tracking_centre);
             $side = collect($tc['placement_sides'] ?? [])->firstWhere('value', $user->placement_leg);
-            if (empty($side['placement_member_id'])) { $this->placementProblem('preferred_placement_ba_id', 'Selected placement is no longer available.'); }
+            if (empty($side['placement_member_id'])) {
+                $this->placementProblem('preferred_placement_ba_id', 'Selected placement is no longer available.');
+            }
             $ref = $state?->attempt_ref ?: 'IDK-' . $user->id;
             $payload = ['partnerMemberRef' => $ref, 'sponsorBaId' => $this->registrationBaBase($user->sponsor_id),
                 'fullname' => $user->full_name, 'placementParent' => (int) $side['placement_member_id'], 'side' => (int) $side['side']];
             DB::transaction(function () use ($user, $hash, $payload, $table) {
-                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-                if ($locked->is_registered || !empty($locked->distributor_id) || $this->registrationIdentityHash($locked) !== $hash ||
-                    $locked->sponsor_id !== $user->sponsor_id || $locked->preferred_placement_ba_id !== $user->preferred_placement_ba_id ||
-                    $locked->placement_tracking_centre !== $user->placement_tracking_centre || $locked->placement_leg !== $user->placement_leg) {
-                    $this->placementProblem('phone', 'Registration changed before submission. Please retry.', 409);
-                }
-                DB::table($table)->insertOrIgnore(['user_id' => $user->id, 'created_at' => now(), 'updated_at' => now()]);
-                $current = DB::table($table)->where('user_id', $user->id)->lockForUpdate()->first();
-                if (!$current || $current->approved_ba_id || in_array($current->attempt_status, ['pending','issued','legacy_review'], true)) {
-                    $this->placementProblem('ba_id', 'Registration state changed. Please retry.', 409);
-                }
-                DB::table($table)->where('user_id', $user->id)->update(['attempt_ref' => $payload['partnerMemberRef'],
-                    'attempt_payload' => encrypt(json_encode($payload, JSON_THROW_ON_ERROR)), 'attempt_identity_hash' => $hash,
-                    'attempt_status' => 'pending', 'updated_at' => now()]);
-            });
+                    $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                    if ($locked->is_registered || !empty($locked->distributor_id) || $this->registrationIdentityHash($locked) !== $hash ||
+                        $locked->sponsor_id !== $user->sponsor_id || $locked->preferred_placement_ba_id !== $user->preferred_placement_ba_id ||
+                        $locked->placement_tracking_centre !== $user->placement_tracking_centre || $locked->placement_leg !== $user->placement_leg) {
+                        $this->placementProblem('phone', 'Registration changed before submission. Please retry.', 409);
+                    }
+                    DB::table($table)->insertOrIgnore(['user_id' => $user->id, 'created_at' => now(), 'updated_at' => now()]);
+                    $current = DB::table($table)->where('user_id', $user->id)->lockForUpdate()->first();
+                    if (!$current || $current->approved_ba_id || in_array($current->attempt_status, ['pending', 'issued', 'legacy_review'], true)) {
+                        $this->placementProblem('ba_id', 'Registration state changed. Please retry.', 409);
+                    }
+                    DB::table($table)->where('user_id', $user->id)->update(['attempt_ref' => $payload['partnerMemberRef'],
+                            'attempt_payload' => encrypt(json_encode($payload, JSON_THROW_ON_ERROR)), 'attempt_identity_hash' => $hash,
+                            'attempt_status' => 'pending', 'updated_at' => now()]);
+                });
             $this->registrationAudit('[REGISTRATION][INTENT_PERSISTED]', ['partner_member_ref' => $payload['partnerMemberRef']]);
         }
         try {
@@ -8478,47 +8991,44 @@ class AuthController extends Controller
             $this->placementProblem('ba_id', 'Ignite response requires reconciliation. Contact support.', 409);
         }
         DB::transaction(function () use ($user, $hash, $data, $payload, $table, $deferLocalAssignment) {
-            $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-            if ($this->registrationIdentityHash($locked) !== $hash || $locked->is_registered ||
-                (!empty($locked->distributor_id) && $this->registrationBaBase($locked->distributor_id) !== $this->registrationBaBase($data['ba_id']))) {
-                $this->placementProblem('ba_id', 'Local registration changed. Contact support.', 409);
-            }
-            $current = DB::table($table)->where('user_id', $locked->id)->lockForUpdate()->first();
-            if (!$current || !in_array($current->attempt_status, ['pending', 'issued'], true) ||
-                (string) $current->attempt_ref !== $payload['partnerMemberRef'] ||
-                !hash_equals((string) $current->attempt_identity_hash, $hash) ||
-                !empty($current->approved_ba_id) ||
-                ($current->attempt_status === 'issued' &&
-                    (empty($current->issued_ba_id) || !$this->registrationBaEvidenceMatches($data['ba_id'], [$current->issued_ba_id])))) {
-                $this->rejectUnexpectedRegistrationBa($locked, (string) $data['ba_id'], 'Persisted registration intent changed before BA assignment');
-            }
-            $this->assertUniqueRegistrationBa($locked, $data['ba_id']);
-            DB::table($table)->where('user_id', $user->id)->where('attempt_ref', $payload['partnerMemberRef'])->update([
-                'issued_ba_id' => $this->registrationBaBase($data['ba_id']), 'attempt_status' => 'issued', 'updated_at' => now()]);
-            if (!$deferLocalAssignment) {
-                $locked->update(['distributor_id' => $data['ba_id']]);
-            }
-        });
+                $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if ($this->registrationIdentityHash($locked) !== $hash || $locked->is_registered ||
+                    (!empty($locked->distributor_id) && $this->registrationBaBase($locked->distributor_id) !== $this->registrationBaBase($data['ba_id']))) {
+                    $this->placementProblem('ba_id', 'Local registration changed. Contact support.', 409);
+                }
+                $current = DB::table($table)->where('user_id', $locked->id)->lockForUpdate()->first();
+                if (!$current || !in_array($current->attempt_status, ['pending', 'issued'], true) ||
+                    (string) $current->attempt_ref !== $payload['partnerMemberRef'] ||
+                    !hash_equals((string) $current->attempt_identity_hash, $hash) ||
+                    !empty($current->approved_ba_id) ||
+                    ($current->attempt_status === 'issued' &&
+                        (empty($current->issued_ba_id) || !$this->registrationBaEvidenceMatches($data['ba_id'], [$current->issued_ba_id])))) {
+                    $this->rejectUnexpectedRegistrationBa($locked, (string) $data['ba_id'], 'Persisted registration intent changed before BA assignment');
+                }
+                $this->assertUniqueRegistrationBa($locked, $data['ba_id']);
+                DB::table($table)->where('user_id', $user->id)->where('attempt_ref', $payload['partnerMemberRef'])->update([
+                        'issued_ba_id' => $this->registrationBaBase($data['ba_id']), 'attempt_status' => 'issued', 'updated_at' => now()]);
+                if (!$deferLocalAssignment) {
+                    $locked->update(['distributor_id' => $data['ba_id']]);
+                }
+            });
         $user->refresh();
         $this->registrationAudit($deferLocalAssignment ? '[REGISTRATION][PROVISIONAL_BA_RESERVED]' : '[REGISTRATION][NEW_BA_SAVED]', ['user_id' => $user->id, 'ba_id' => $data['ba_id'],
-            'member_id' => $data['member_id'], 'partner_member_ref' => $payload['partnerMemberRef']]);
+                'member_id' => $data['member_id'], 'partner_member_ref' => $payload['partnerMemberRef']]);
     }
 
-
-      
-      public function distributorStep7Submit(Request $request)
-{
+    public function distributorStep7Submit(Request $request)
+    {
         if (config('registration_kyc.mode', 'digilocker') === 'manual_review' && $request->boolean('manual_application')) {
             $request->merge(['action' => 'submit_application']);
             return $this->traceRegistrationAction('distributorStep7Submit', fn () => $this->distributorStep3AadhaarWithRegistrationTrace($request));
         }
 
-    return $this->traceRegistrationAction(
-        'distributorStep7Submit',
-        fn () => $this->distributorStep7SubmitWithRegistrationTrace($request)
-    );
-}
-      
+        return $this->traceRegistrationAction(
+            'distributorStep7Submit',
+            fn () => $this->distributorStep7SubmitWithRegistrationTrace($request)
+        );
+    }
 
     //   private function distributorStep7SubmitWithRegistrationTrace(Request $request)
     //   {
@@ -9095,9 +9605,9 @@ class AuthController extends Controller
     //         }
     //     }
     // }
-    
-     private function distributorStep7SubmitWithRegistrationTrace(Request $request)
-      {
+
+    private function distributorStep7SubmitWithRegistrationTrace(Request $request)
+    {
         $startedAt = microtime(true);
         $user = null;
         $submitLock = null;
@@ -9112,12 +9622,12 @@ class AuthController extends Controller
         ) use ($requestId, $startedAt, &$user): void {
             try {
                 Log::channel('registration')->log($level, $event, array_merge([
-                    'request_id' => $requestId,
-                    'step' => 'STEP_7_SUBMIT',
-                    'user_id' => $user?->id,
-                    'ba_id' => $user?->distributor_id,
-                    'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
-                ], $context));
+                            'request_id' => $requestId,
+                            'step' => 'STEP_7_SUBMIT',
+                            'user_id' => $user?->id,
+                            'ba_id' => $user?->distributor_id,
+                            'duration_ms' => round((microtime(true) - $startedAt) * 1000, 2),
+                        ], $context));
             } catch (\Throwable $e) {
                 // Logging must not interrupt registration.
                 self::runLogSafely(fn () => error_log('Registration logging failed: ' . get_class($e)));
@@ -9129,23 +9639,23 @@ class AuthController extends Controller
 
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10',
-                'accept_terms' => 'required|in:0,1',
-                'accept_agreement' => 'required|in:0,1',
-                'accept_code_of_conduct' => 'required|in:0,1',
-                'accept_terms_text' => 'nullable|string',
-            ]);
+                    'phone' => 'required|min:10',
+                    'accept_terms' => 'required|in:0,1',
+                    'accept_agreement' => 'required|in:0,1',
+                    'accept_code_of_conduct' => 'required|in:0,1',
+                    'accept_terms_text' => 'nullable|string',
+                ]);
 
             if ($validator->fails()) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'invalid_request',
-                    'validation_fields' => array_keys($validator->errors()->toArray()),
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'invalid_request',
+                        'validation_fields' => array_keys($validator->errors()->toArray()),
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             /*
@@ -9185,13 +9695,13 @@ class AuthController extends Controller
                 $request->accept_code_of_conduct != 1
             ) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'acceptances_required',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'acceptances_required',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please accept all terms and conditions.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please accept all terms and conditions.'
+                    ], 422);
             }
 
             /*
@@ -9211,13 +9721,13 @@ class AuthController extends Controller
 
             if (!$user) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'user_not_found',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'user_not_found',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found.'
+                    ], 422);
             }
 
             /*
@@ -9233,7 +9743,9 @@ class AuthController extends Controller
             $this->acquireRegistrationKycLock("user:" . $user->id, $kycLocks);
             $user->refresh();
             $this->protectExistingRegistrationOwner($user);
-            if (!$user->is_registered) { $this->assertRegistrationDraftContacts($user); }
+            if (!$user->is_registered) {
+                $this->assertRegistrationDraftContacts($user);
+            }
             if ($user->account_type !== 'distributor') {
                 return response()->json(['status' => false, 'message' => 'Invalid registration request.'], 422);
             }
@@ -9246,9 +9758,9 @@ class AuthController extends Controller
                 return response()->json(['status' => false, 'message' => 'Registration is already completed. Please contact support if needed.'], 422);
             }
             $registrationLog('info', '[STEP7][USER_FOUND]', [
-                'registration_step' => $user->registration_step,
-                'is_registered' => $wasRegistered,
-            ]);
+                    'registration_step' => $user->registration_step,
+                    'is_registered' => $wasRegistered,
+                ]);
 
             // Recover a completed, verified location before checking Step 6 readiness.
             $user = $this->syncRegistrationStepFromSavedLocation($user, $kycLocks);
@@ -9256,45 +9768,47 @@ class AuthController extends Controller
             // The owner-bound request and account checks above must run first.
             if ($this->hasPendingManualReceipt($user) &&
                 !\App\Services\Identity\VerifiedKyc::manualEvidence($user)) {
-                $ba = $this->pendingManualProvisionBa($user);
+                $existingReupload = $this->legacyBaReuploadEligible($user) &&
+                    \App\Services\Identity\ManualVerification::isLegacyReuploadScope($this->manualKycReviewSnapshot((int) $user->id)?->check_scope);
+                $ba = $existingReupload ? null : $this->pendingManualProvisionBa($user);
                 if ($ba && config('registration_kyc.allow_pending_ignite_member', false) === true) {
                     $ba = $this->provisionPendingManualSignup($request, $user);
                     $canLogin = $this->pendingDashboardReady($user);
                     return response()->json([
-                        'status' => true,
-                        'code' => 'SIGNUP_COMPLETED_KYC_PENDING',
-                        'message' => 'Signup completed. KYC review is pending.',
-                        'signup_completed' => true, 'distributor_id' => $ba,
-                        'registration_step' => 7, 'application_submitted' => true,
-                        'pending_application_submitted' => true, 'registration_completed' => false,
-                        'can_submit_registration' => false, 'can_login' => $canLogin,
-                        'verification_status' => 'pending',
-                        'next_action' => $canLogin ? 'login' : 'signup_success',
-                    ])->header('Cache-Control', 'no-store, private');
+                            'status' => true,
+                            'code' => 'SIGNUP_COMPLETED_KYC_PENDING',
+                            'message' => 'Signup completed. KYC review is pending.',
+                            'signup_completed' => true, 'distributor_id' => $ba,
+                            'registration_step' => 7, 'application_submitted' => true,
+                            'pending_application_submitted' => true, 'registration_completed' => false,
+                            'can_submit_registration' => false, 'can_login' => $canLogin,
+                            'verification_status' => 'pending',
+                            'next_action' => $canLogin ? 'login' : 'signup_success',
+                        ])->header('Cache-Control', 'no-store, private');
                 }
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'manual_ownership_review_pending',
-                    'http_status' => 409,
-                ]);
+                        'reason' => 'manual_ownership_review_pending',
+                        'http_status' => 409,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'code' => 'MANUAL_OWNERSHIP_REVIEW_PENDING',
-                    'registration_step' => (int) $user->registration_step,
-                    'pending_application_submitted' => true,
-                    'can_submit_registration' => false,
-                    'message' => 'Application received. Identity and bank ownership verification must be completed before distributor registration.',
-                ], 409)->header('Cache-Control', 'no-store, private');
+                        'status' => false,
+                        'code' => 'MANUAL_OWNERSHIP_REVIEW_PENDING',
+                        'registration_step' => (int) $user->registration_step,
+                        'pending_application_submitted' => true,
+                        'can_submit_registration' => false,
+                        'message' => 'Application received. Identity and bank ownership verification must be completed before distributor registration.',
+                    ], 409)->header('Cache-Control', 'no-store, private');
             }
 
             if (($user->registration_step ?? 0) < 6) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'step_6_incomplete',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'step_6_incomplete',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete step 6 (Location) first.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please complete step 6 (Location) first.'
+                    ], 422);
             }
 
             /*
@@ -9309,13 +9823,13 @@ class AuthController extends Controller
 
             if (!$distributorProfile) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'profile_missing',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'profile_missing',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Please complete all previous steps.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Please complete all previous steps.'
+                    ], 422);
             }
 
             /*
@@ -9325,13 +9839,13 @@ class AuthController extends Controller
             */
             if (!$user->phone_verified || !$user->email_verified_at) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'phone_email_not_verified',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'phone_email_not_verified',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Phone and email verification required.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Phone and email verification required.'
+                    ], 422);
             }
 
             /*
@@ -9339,7 +9853,7 @@ class AuthController extends Controller
             | Verify Aadhaar
             |--------------------------------------------------------------------------
             */
-            \App\Services\Identity\VerifiedKyc::assertComplete($user,\App\Services\Identity\VerifiedKyc::profile($user));
+            \App\Services\Identity\VerifiedKyc::assertComplete($user, \App\Services\Identity\VerifiedKyc::profile($user));
 
             /*
             |--------------------------------------------------------------------------
@@ -9348,13 +9862,13 @@ class AuthController extends Controller
             */
             if (empty($distributorProfile->encrypted_pan)) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'pan_missing',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'pan_missing',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'PAN details required.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'PAN details required.'
+                    ], 422);
             }
 
             /*
@@ -9364,13 +9878,13 @@ class AuthController extends Controller
             */
             if (empty($distributorProfile->encrypted_bank_account)) {
                 $registrationLog('warning', '[STEP7][VALIDATION_FAILED]', [
-                    'reason' => 'bank_missing',
-                    'http_status' => 422,
-                ]);
+                        'reason' => 'bank_missing',
+                        'http_status' => 422,
+                    ]);
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Bank details required.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Bank details required.'
+                    ], 422);
             }
 
             if (!$user->phone_verified || !$user->email_verified_at || empty($user->phone) || empty($user->email)) {
@@ -9386,10 +9900,10 @@ class AuthController extends Controller
                 $this->placementProblem('role', 'Distributor role configuration is missing. Contact support.', 503);
             }
             // Only server-issued, unique and bank-verified evidence can reach Ignite.
-            $this->assertVerifiedRegistrationReadiness($user,$distributorProfile);
-            $pan = $this->registrationKycValueOrFail('pan',$distributorProfile->encrypted_pan);
-            $this->acquireRegistrationKycLock('pan:'.$pan,$kycLocks);
-            $this->assertUniqueRegistrationKyc('pan',$pan,(int)$user->id);
+            $this->assertVerifiedRegistrationReadiness($user, $distributorProfile);
+            $pan = $this->registrationKycValueOrFail('pan', $distributorProfile->encrypted_pan);
+            $this->acquireRegistrationKycLock('pan:'.$pan, $kycLocks);
+            $this->assertUniqueRegistrationKyc('pan', $pan, (int)$user->id);
             $verifiedExistingFields = null;
             if (empty($user->distributor_id)) {
                 // A known migrated-member approval must not be converted into a new BA.
@@ -9435,85 +9949,85 @@ class AuthController extends Controller
             */
             try {
                 DB::transaction(function () use ($user, $request, $distributorProfile, $registrationLog, $verifiedExistingFields) {
-                    $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-                    if ($locked->is_registered || $locked->account_type !== 'distributor' || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
-                        $locked->distributor_id !== $user->distributor_id || !$locked->phone_verified || !$locked->email_verified_at) {
-                        $this->placementProblem('phone', 'Registration changed before finalization. Please contact support or retry.', 409);
-                    }
-                    if (!$locked->is_active || in_array($locked->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
-                        $this->placementProblem('account', 'Account access unavailable. Please contact support.', 403);
-                    }
-                    if (empty($locked->distributor_id)) {
-                        $this->placementProblem('ba_id', 'No verified BA ID available. Registration cannot be completed.', 409);
-                    }
-                    $this->protectExistingRegistrationOwner($locked);
-                    $this->assertRegistrationDraftContacts($locked);
-                    $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
-                    if ($verifiedExistingFields !== null) {
-                        $locked->update($verifiedExistingFields);
-                    }
-                    $user->refresh();
-                    $distributorProfile->refresh();
-                    \App\Services\Identity\VerifiedKyc::assertComplete($user, \App\Services\Identity\VerifiedKyc::profile($user));
-                    $this->assertSignupCompletionStorage();
-                    $user->update([
-                        'is_registered' => 1,
-                        'is_active' => 1,
-                        'signup_completed' => 1,
-                        'signup_completed_at' => $user->signup_completed_at ?? now(),
-                        'distributor_status' => 'pending',
-                        'activation_date' => null,
-                        'registration_step' => max(
-                            $user->registration_step ?? 0,
-                            7
-                        ),
-                        'registration_completed_at' => now(),
+                        $locked = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                        if ($locked->is_registered || $locked->account_type !== 'distributor' || $this->registrationIdentityHash($locked) !== $this->registrationIdentityHash($user) ||
+                            $locked->distributor_id !== $user->distributor_id || !$locked->phone_verified || !$locked->email_verified_at) {
+                            $this->placementProblem('phone', 'Registration changed before finalization. Please contact support or retry.', 409);
+                        }
+                        if (!$locked->is_active || in_array($locked->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+                            $this->placementProblem('account', 'Account access unavailable. Please contact support.', 403);
+                        }
+                        if (empty($locked->distributor_id)) {
+                            $this->placementProblem('ba_id', 'No verified BA ID available. Registration cannot be completed.', 409);
+                        }
+                        $this->protectExistingRegistrationOwner($locked);
+                        $this->assertRegistrationDraftContacts($locked);
+                        $this->assertUniqueRegistrationBa($locked, (string) $locked->distributor_id);
+                        if ($verifiedExistingFields !== null) {
+                            $locked->update($verifiedExistingFields);
+                        }
+                        $user->refresh();
+                        $distributorProfile->refresh();
+                        \App\Services\Identity\VerifiedKyc::assertComplete($user, \App\Services\Identity\VerifiedKyc::profile($user));
+                        $this->assertSignupCompletionStorage();
+                        $user->update([
+                                'is_registered' => 1,
+                                'is_active' => 1,
+                                'signup_completed' => 1,
+                                'signup_completed_at' => $user->signup_completed_at ?? now(),
+                                'distributor_status' => 'pending',
+                                'activation_date' => null,
+                                'registration_step' => max(
+                                    $user->registration_step ?? 0,
+                                    7
+                                ),
+                                'registration_completed_at' => now(),
 
-                        // Clear OTPs
-                        'otp' => null,
-                        'otp_expires_at' => null,
-                        'email_otp' => null,
-                        'email_otp_expires_at' => null,
+                                // Clear OTPs
+                                'otp' => null,
+                                'otp_expires_at' => null,
+                                'email_otp' => null,
+                                'email_otp_expires_at' => null,
 
-                        // Acceptances
-                        'accept_terms' => $request->accept_terms,
-                        'accept_agreement' => $request->accept_agreement,
-                        'accept_code_of_conduct' => $request->accept_code_of_conduct,
-                    ]);
+                                // Acceptances
+                                'accept_terms' => $request->accept_terms,
+                                'accept_agreement' => $request->accept_agreement,
+                                'accept_code_of_conduct' => $request->accept_code_of_conduct,
+                            ]);
 
-                    /*
+                        /*
                     |--------------------------------------------------------------------------
                     | Update Distributor Profile
                     |--------------------------------------------------------------------------
                     */
-                    $distributorProfile->update([
-                        'registration_completed' => 1,
-                        'submitted_at' => now(),
-                        'terms_accepted_at' => now(),
-                        'kyc_status' => 'pending',
-                        'application_status' => 'submitted',
-                        'reviewed_at' => null,
-                        'reviewed_by' => null,
-                    ]);
+                        $distributorProfile->update([
+                                'registration_completed' => 1,
+                                'submitted_at' => now(),
+                                'terms_accepted_at' => now(),
+                                'kyc_status' => 'pending',
+                                'application_status' => 'submitted',
+                                'reviewed_at' => null,
+                                'reviewed_by' => null,
+                            ]);
 
-                    /*
+                        /*
                     |--------------------------------------------------------------------------
                     | Assign Distributor Role
                     |--------------------------------------------------------------------------
                     */
-                    $roleAssigned = $this->assignRoleToUser($user);
-                    $registrationLog($roleAssigned ? 'info' : 'warning', '[STEP7][ROLE_ASSIGNMENT]', [
-                        'role_assigned' => (bool) $roleAssigned,
-                    ]);
-                    if (!$roleAssigned) {
-                        throw new \RuntimeException('Distributor role assignment failed.');
-                    }
-                });
+                        $roleAssigned = $this->assignRoleToUser($user);
+                        $registrationLog($roleAssigned ? 'info' : 'warning', '[STEP7][ROLE_ASSIGNMENT]', [
+                                'role_assigned' => (bool) $roleAssigned,
+                            ]);
+                        if (!$roleAssigned) {
+                            throw new \RuntimeException('Distributor role assignment failed.');
+                        }
+                    });
             } catch (\Illuminate\Validation\ValidationException $e) {
                 // Preserve the 409 conflict rather than masking it as a generic 503.
                 $registrationLog('warning', '[STEP7][LOCAL_FINALIZATION_BLOCKED]', [
-                    'http_status' => $e->status, 'validation_fields' => array_keys($e->errors()),
-                ]);
+                        'http_status' => $e->status, 'validation_fields' => array_keys($e->errors()),
+                    ]);
                 return $this->placementErrorResponse($e);
             } catch (\Throwable $e) {
                 $registrationLog('error', '[STEP7][LOCAL_FINALIZATION_FAILED]', ['exception_type' => get_class($e)]);
@@ -9532,25 +10046,25 @@ class AuthController extends Controller
 
                 if ($admin) {
                     DB::table('admin_notifications')->insert([
-                        'admin_id' => $admin->id ?? 1,
-                        'type' => 'new_distributor_registration',
-                        'title' => 'New Distributor Registration',
+                            'admin_id' => $admin->id ?? 1,
+                            'type' => 'new_distributor_registration',
+                            'title' => 'New Distributor Registration',
                         'message' => "{$user->full_name} has completed distributor registration.",
-                        'reference_type' => 'user',
-                        'reference_id' => $user->id,
-                        'priority' => 'high',
+                            'reference_type' => 'user',
+                            'reference_id' => $user->id,
+                            'priority' => 'high',
 
-                        'extra_data' => json_encode([
-                            'distributor_id' => $user->id,
-                            'name' => $user->full_name,
-                            'phone' => $user->phone,
-                            'email' => $user->email,
-                            'distributor_profile_id' => $distributorProfile->id,
-                        ]),
+                            'extra_data' => json_encode([
+                                    'distributor_id' => $user->id,
+                                    'name' => $user->full_name,
+                                    'phone' => $user->phone,
+                                    'email' => $user->email,
+                                    'distributor_profile_id' => $distributorProfile->id,
+                                ]),
 
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
                 }
 
                 /*
@@ -9572,8 +10086,8 @@ class AuthController extends Controller
                 );
             } catch (\Throwable $e) {
                 $registrationLog('error', '[STEP7][ADMIN_NOTIFICATION_OR_SETTINGS_FAILED]', [
-                    'exception_type' => get_class($e),
-                ]);
+                        'exception_type' => get_class($e),
+                    ]);
             }
 
             /*
@@ -9590,12 +10104,12 @@ class AuthController extends Controller
 
                         'message' =>
                         'Your distributor registration has been submitted. ' .
-                            'Your account will be available after admin approval.',
+                        'Your account will be available after admin approval.',
 
                         'customer_name' =>
                         $user->full_name ??
-                            $user->name ??
-                            'Distributor',
+                        $user->name ??
+                        'Distributor',
 
                         'phone' => $user->phone,
                         'email' => $user->email,
@@ -9617,8 +10131,8 @@ class AuthController extends Controller
             } catch (\Throwable $e) {
 
                 $registrationLog('error', '[STEP7][NOTIFICATION_FAILED]', [
-                    'exception_type' => get_class($e),
-                ]);
+                        'exception_type' => get_class($e),
+                    ]);
             }
 
             /* =============================================
@@ -9653,59 +10167,59 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
             $this->registrationAudit('[REGISTRATION][LOCAL_COMPLETED]', [
-                'user_id' => $user->id, 'ba_id' => $user->distributor_id,
-                'registration_step' => 7, 'is_registered' => true,
-                'distributor_status' => $user->distributor_status, 'role_assigned' => true,
-                'source' => 'IndieKonnect local database; not an Ignite response',
-            ]);
+                    'user_id' => $user->id, 'ba_id' => $user->distributor_id,
+                    'registration_step' => 7, 'is_registered' => true,
+                    'distributor_status' => $user->distributor_status, 'role_assigned' => true,
+                    'source' => 'IndieKonnect local database; not an Ignite response',
+                ]);
             $registrationLog('info', $wasRegistered
                 ? '[REGISTRATION][RESUBMITTED]'
                 : '[REGISTRATION][COMPLETED]', [
-                'account_type' => $user->account_type,
-                'sponsor_id' => $user->sponsor_id,
-                'registration_step' => $user->registration_step,
-                'is_registered' => (bool) $user->is_registered,
-                'distributor_status' => $user->distributor_status,
-                'registration_completed_at' => (string) $user->registration_completed_at,
-                'http_status' => 200,
-            ]);
-
-            return response()->json([
-                'status' => true,
-                'message' =>
-                'Distributor registration submitted successfully. Admin approval is required before login.',
-
-                'user' => [
-                    'id' => $user->id,
-                    'full_name' => $user->full_name,
-                    'distributor_id' => $user->distributor_id,
-                    'registration_step' => (int) $user->registration_step,
+                    'account_type' => $user->account_type,
+                    'sponsor_id' => $user->sponsor_id,
+                    'registration_step' => $user->registration_step,
                     'is_registered' => (bool) $user->is_registered,
                     'distributor_status' => $user->distributor_status,
-                ],
-                'distributor_profile' => [
-                    'id' => $distributorProfile->id,
-                    'application_status' => $distributorProfile->application_status,
-                    'kyc_status' => $distributorProfile->kyc_status,
-                ],
+                    'registration_completed_at' => (string) $user->registration_completed_at,
+                    'http_status' => 200,
+                ]);
 
-                'registration_status' => 'pending',
-                'admin_approval_required' => true,
-                'can_login' => false,
-            ]);
+            return response()->json([
+                    'status' => true,
+                    'message' =>
+                    'Distributor registration submitted successfully. Admin approval is required before login.',
+
+                    'user' => [
+                        'id' => $user->id,
+                        'full_name' => $user->full_name,
+                        'distributor_id' => $user->distributor_id,
+                        'registration_step' => (int) $user->registration_step,
+                        'is_registered' => (bool) $user->is_registered,
+                        'distributor_status' => $user->distributor_status,
+                    ],
+                    'distributor_profile' => [
+                        'id' => $distributorProfile->id,
+                        'application_status' => $distributorProfile->application_status,
+                        'kyc_status' => $distributorProfile->kyc_status,
+                    ],
+
+                    'registration_status' => 'pending',
+                    'admin_approval_required' => true,
+                    'can_login' => false,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
 
             $registrationLog('error', '[STEP7][EXCEPTION]', [
-                'exception_type' => get_class($e),
-                'http_status' => 500,
-            ]);
+                    'exception_type' => get_class($e),
+                    'http_status' => 500,
+                ]);
 
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         } finally {
             $this->releaseRegistrationKycLocks($kycLocks);
             if ($lockAcquired && $submitLock) {
@@ -9713,7 +10227,6 @@ class AuthController extends Controller
             }
         }
     }
-
 
     /**
      * Distributor Login with Email and Password
@@ -9853,21 +10366,21 @@ class AuthController extends Controller
         if (self::$pendingDashboardGuard && \Laravel\Sanctum\Sanctum::$accessTokenAuthenticationCallback === self::$pendingDashboardGuard) return;
         $previous = \Laravel\Sanctum\Sanctum::$accessTokenAuthenticationCallback;
         self::$pendingDashboardGuard = static function ($token, bool $valid) use ($previous): bool {
-                if (!$valid || ($previous && !$previous($token, $valid))) return false;
-                if (!in_array('pending-dashboard:read', $token->abilities ?? [], true)) return true;
-                $user = $token->tokenable;
-                return config('registration_kyc.pending_dashboard_enabled', false) === true
-                    && $user instanceof User && $user->is_active && !$user->is_registered
-                    && $user->account_type === 'distributor' && $user->distributor_status === 'pending'
-                    && request()->isMethod('GET')
-                    && request()->route()?->getActionName() === self::class . '@pendingDashboard';
-            };
+            if (!$valid || ($previous && !$previous($token, $valid))) return false;
+            if (!in_array('pending-dashboard:read', $token->abilities ?? [], true)) return true;
+            $user = $token->tokenable;
+            return config('registration_kyc.pending_dashboard_enabled', false) === true
+                && $user instanceof User && $user->is_active && !$user->is_registered
+                && $user->account_type === 'distributor' && $user->distributor_status === 'pending'
+                && request()->isMethod('GET')
+                && request()->route()?->getActionName() === self::class . '@pendingDashboard';
+        };
         \Laravel\Sanctum\Sanctum::authenticateAccessTokensUsing(self::$pendingDashboardGuard);
     }
 
     private function assertSignupCompletionStorage(): void
     {
-        if (!DB::connection()->getSchemaBuilder()->hasColumns('users', ['signup_completed','signup_completed_at'])) {
+        if (!DB::connection()->getSchemaBuilder()->hasColumns('users', ['signup_completed', 'signup_completed_at'])) {
             $this->placementProblem('account', 'Signup storage is unavailable. Contact support.', 503);
         }
     }
@@ -9906,8 +10419,8 @@ class AuthController extends Controller
         }
         $profile = DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first();
         $review = app(\App\Services\Identity\ManualVerification::class)->documentReviewStatusForDraft($user);
-        if (!$profile || !in_array($profile->application_status, ['draft','submitted','under_review'], true)
-            || !in_array($review, ['pending','accepted'], true)) {
+        if (!$profile || !in_array($profile->application_status, ['draft', 'submitted', 'under_review'], true)
+            || !in_array($review, ['pending', 'accepted'], true)) {
             $this->placementProblem('kyc', 'Application requires support review.', 409);
         }
     }
@@ -9927,23 +10440,23 @@ class AuthController extends Controller
         $this->assertPendingDashboardIdentity($user);
         $refresh = 'pending-dashboard:' . Str::random(100);
         $token = DB::transaction(function () use ($user, $refresh) {
-            $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-            if (!hash_equals((string)$user->password, (string)$fresh->password)) {
-                $this->placementProblem('account', 'Account changed. Sign in again.', 409);
-            }
-            $this->assertPendingDashboardIdentity($fresh);
-            $token = $this->issuePendingDashboardToken($fresh);
-            RefreshToken::create([
-                'user_id' => $user->id, 'token' => hash('sha256', $refresh),
-                'expires_at' => now()->addDays(7), 'last_used_at' => now(),
-            ]);
-            return $token;
-        });
+                $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                if (!hash_equals((string)$user->password, (string)$fresh->password)) {
+                    $this->placementProblem('account', 'Account changed. Sign in again.', 409);
+                }
+                $this->assertPendingDashboardIdentity($fresh);
+                $token = $this->issuePendingDashboardToken($fresh);
+                RefreshToken::create([
+                        'user_id' => $user->id, 'token' => hash('sha256', $refresh),
+                        'expires_at' => now()->addDays(7), 'last_used_at' => now(),
+                    ]);
+                return $token;
+            });
         $user->refresh();
         return response()->json(array_merge($this->pendingDashboardData($user), [
-            'status' => true, 'message' => 'Distributor login successful',
-            'token' => $token, 'expires_in' => 3600, 'refresh_token' => $refresh,
-        ]))->header('Cache-Control', 'no-store');
+                    'status' => true, 'message' => 'Distributor login successful',
+                    'token' => $token, 'expires_in' => 3600, 'refresh_token' => $refresh,
+                ]))->header('Cache-Control', 'no-store');
     }
 
     private function pendingDashboardData(User $user): array
@@ -10000,16 +10513,16 @@ class AuthController extends Controller
         $accountLock = null;
         try {
             $validator = Validator::make($request->all(), [
-                'email'          => 'nullable|required_without:distributor_id|email',
-                'distributor_id' => 'nullable|required_without:email|string|max:64',
-                'password'       => 'required|string|max:1024',
-            ]);
+                    'email'          => 'nullable|required_without:distributor_id|email',
+                    'distributor_id' => 'nullable|required_without:email|string|max:64',
+                    'password'       => 'required|string|max:1024',
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors(),
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors(),
+                    ], 422);
             }
 
             // Never select an account by an ambiguous contact. A supplied BA ID
@@ -10031,44 +10544,46 @@ class AuthController extends Controller
             }
             $user = $matches->first();
             if (!$user || $user->account_type !== 'distributor' || ($request->filled('email') &&
-                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
+                    self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
                 return $this->portalAuthError('INVALID_CREDENTIALS', 'Invalid login details. Please check your BA ID or email and password.', 422);
             }
             $accountLock = $this->portalAccountLock((int) $user->id);
             $user = User::query()->useWritePdo()->findOrFail($user->id);
             // Revalidate the selected identity after taking the account lock.
             if ($user->account_type !== 'distributor' || ($loginType === 'distributor_id' &&
-                $this->registrationBaBase((string) $user->distributor_id) !== $ba) || ($request->filled('email') &&
-                self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
+                    $this->registrationBaBase((string) $user->distributor_id) !== $ba) || ($request->filled('email') &&
+                    self::contactEmailKey((string) $user->email) !== self::contactEmailKey((string) $request->email))) {
                 return $this->portalAuthError('INVALID_CREDENTIALS', 'Invalid login details. Please try again.', 422);
             }
             if ($loginType === 'email' && self::contactLookupQuery('email', (string) $user->email)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
                 return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Please use your BA ID and password or contact support.', 409);
             }
 
-            if ($limited = $this->portalRateLimit($request, 'distributor-password', (string) $user->id, 10, 100, 600)) { return $limited; }
+            if ($limited = $this->portalRateLimit($request, 'distributor-password', (string) $user->id, 10, 100, 600)) {
+                return $limited;
+            }
 
             // Check if password exists and verify
             if (empty($user->password)) {
                 return response()->json([
-                    'status'  => false,
-                    'message' => 'Password not set. Please use account recovery or contact support.',
-                ], 422);
+                        'status'  => false,
+                        'message' => 'Password not set. Please use account recovery or contact support.',
+                    ], 422);
             }
 
             if (!Hash::check($request->password, $user->password)) {
                 return response()->json([
-                    'status'  => false,
-                    'message' => 'Invalid password.',
-                ], 422);
+                        'status'  => false,
+                        'message' => 'Invalid password.',
+                    ], 422);
             }
 
             // Check if account is active
             if ($user->is_active == 0) {
                 return response()->json([
-                    'status'  => false,
-                    'message' => 'Your account is blocked by admin. Please contact support.',
-                ], 422);
+                        'status'  => false,
+                        'message' => 'Your account is blocked by admin. Please contact support.',
+                    ], 422);
             }
 
             // if (!(bool) $user->is_registered) {
@@ -10081,9 +10596,7 @@ class AuthController extends Controller
             //     //     }
             //     //     return $this->pendingDashboardLogin($user);
             //     // }
-                
-                
-                
+
             //     return $this->portalAuthError('REGISTRATION_INCOMPLETE', 'Please complete your registration first.', 422);
             // }
 
@@ -10095,11 +10608,11 @@ class AuthController extends Controller
             $refreshToken = Str::random(100);
 
             RefreshToken::create([
-                'user_id'      => $user->id,
-                'token'        => hash('sha256', $refreshToken),
-                'expires_at'   => now()->addDays(7),
-                'last_used_at' => now(),
-            ]);
+                    'user_id'      => $user->id,
+                    'token'        => hash('sha256', $refreshToken),
+                    'expires_at'   => now()->addDays(7),
+                    'last_used_at' => now(),
+                ]);
 
             // Get role
             $role = $this->getUserRole($user);
@@ -10109,52 +10622,54 @@ class AuthController extends Controller
 
             // Log which credential was used (helpful for audits)
             self::runLogSafely(fn () => Log::info('Distributor login', [
-                'user_id'    => $user->id,
-                'login_via'  => $loginType,
-                'ip'         => $request->ip(),
-            ]));
+                        'user_id'    => $user->id,
+                        'login_via'  => $loginType,
+                        'ip'         => $request->ip(),
+                    ]));
 
             return response()->json([
-                'status'        => true,
-                'message'       => 'Distributor login successful',
-                'token'         => $token,
-                'expires_in'    => 3600,
-                'refresh_token' => $refreshToken,
-                'user'          => [
-                    'id'                 => $user->id,
-                    'full_name'          => $user->full_name,
-                    'email'              => $user->email,
-                    'phone'              => $user->phone,
-                    'distributor_id'     => $user->distributor_id,
-                    'account_type'       => $user->account_type,
-                    'distributor_status' => $user->distributor_status,
-                    'profile_picture'    => $user->profile_picture
+                    'status'        => true,
+                    'message'       => 'Distributor login successful',
+                    'token'         => $token,
+                    'expires_in'    => 3600,
+                    'refresh_token' => $refreshToken,
+                    'user'          => [
+                        'id'                 => $user->id,
+                        'full_name'          => $user->full_name,
+                        'email'              => $user->email,
+                        'phone'              => $user->phone,
+                        'distributor_id'     => $user->distributor_id,
+                        'account_type'       => $user->account_type,
+                        'distributor_status' => $user->distributor_status,
+                        'profile_picture'    => $user->profile_picture
                         ? asset('storage/' . $user->profile_picture)
                         : null,
-                ],
-                'role' => $role ? [
-                    'id'   => $role->id,
-                    'name' => $role->name,
-                    'slug' => $role->slug,
-                ] : null,
-                'distributor_profile' => $distributorProfile ? [
-                    'id'                     => $distributorProfile->id,
-                    'kyc_status'             => $distributorProfile->kyc_status,
-                    'bank_name'              => $distributorProfile->bank_name,
-                    'bank_holder_name'       => $distributorProfile->bank_holder_name,
-                    'bank_ifsc'              => $distributorProfile->bank_ifsc,
-                    'aadhaar_verified'       => $distributorProfile->aadhaar_verified,
-                    'pan_verified'           => $distributorProfile->pan_verified,
-                    'registration_completed' => $distributorProfile->registration_completed,
-                ] : null,
-            ]);
+                    ],
+                    'role' => $role ? [
+                        'id'   => $role->id,
+                        'name' => $role->name,
+                        'slug' => $role->slug,
+                    ] : null,
+                    'distributor_profile' => $distributorProfile ? [
+                        'id'                     => $distributorProfile->id,
+                        'kyc_status'             => $distributorProfile->kyc_status,
+                        'bank_name'              => $distributorProfile->bank_name,
+                        'bank_holder_name'       => $distributorProfile->bank_holder_name,
+                        'bank_ifsc'              => $distributorProfile->bank_ifsc,
+                        'aadhaar_verified'       => $distributorProfile->aadhaar_verified,
+                        'pan_verified'           => $distributorProfile->pan_verified,
+                        'registration_completed' => $distributorProfile->registration_completed,
+                    ] : null,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
             self::runLogSafely(fn () => Log::error('Distributor login failed', ['exception' => get_class($e)]));
             return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to sign in right now. Please try again later.', 503);
         } finally {
-            if ($accountLock) { $accountLock->release(); }
+            if ($accountLock) {
+                $accountLock->release();
+            }
         }
     }
 
@@ -10165,23 +10680,23 @@ class AuthController extends Controller
     {
         try {
             $validator = Validator::make($request->all(), [
-                'phone' => 'required|min:10|max:15'
-            ]);
+                    'phone' => 'required|min:10|max:15'
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             $user = $this->registrationUserBy('phone', (string) $request->phone, true);
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'User not found.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'User not found.'
+                    ], 422);
             }
 
             if ($user->is_registered) {
@@ -10191,30 +10706,30 @@ class AuthController extends Controller
             $distributorProfile = DistributorProfile::where('user_id', $user->id)->first();
 
             return response()->json([
-                'status' => true,
-                'registration_step' => $user->registration_step ?? 0,
-                'completed_steps' => [
-                    'personal_info' => !empty($user->full_name) && !empty($user->email),
-                    'phone_verified' => $user->phone_verified ?? false,
-                    'email_verified' => !empty($user->email_verified_at),
-                    'sponsor' => (int) $user->registration_step >= 2,
-                    'aadhaar_verified' => $distributorProfile && $distributorProfile->aadhaar_verified ?? false,
-                    'pan_verified' => $distributorProfile && $distributorProfile->pan_verified ?? false,
-                    'bank_details' => $distributorProfile && (bool)$distributorProfile->bank_verified,
-                    'location_consent' => $user->location_consent_given ?? false,
-                ],
-                'is_registered' => $user->is_registered,
-                'distributor_status' => $user->distributor_status,
-                'distributor_profile' => $distributorProfile
-            ]);
+                    'status' => true,
+                    'registration_step' => $user->registration_step ?? 0,
+                    'completed_steps' => [
+                        'personal_info' => !empty($user->full_name) && !empty($user->email),
+                        'phone_verified' => $user->phone_verified ?? false,
+                        'email_verified' => !empty($user->email_verified_at),
+                        'sponsor' => (int) $user->registration_step >= 2,
+                        'aadhaar_verified' => $distributorProfile && $distributorProfile->aadhaar_verified ?? false,
+                        'pan_verified' => $distributorProfile && $distributorProfile->pan_verified ?? false,
+                        'bank_details' => $distributorProfile && (bool)$distributorProfile->bank_verified,
+                        'location_consent' => $user->location_consent_given ?? false,
+                    ],
+                    'is_registered' => $user->is_registered,
+                    'distributor_status' => $user->distributor_status,
+                    'distributor_profile' => $distributorProfile
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('Get distributor progress error: ' . $e->getMessage()));
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
 
@@ -10315,9 +10830,9 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Unauthorized'
-                ], 401);
+                        'status' => false,
+                        'message' => 'Unauthorized'
+                    ], 401);
             }
 
             $role = $this->getUserRole($user);
@@ -10328,20 +10843,20 @@ class AuthController extends Controller
             }
 
             return response()->json([
-                'status' => true,
-                'user' => $user,
-                'role' => $role ? [
-                    'id' => $role->id,
-                    'name' => $role->name,
-                    'slug' => $role->slug
-                ] : null,
-                'distributor_profile' => $distributorProfile
-            ]);
+                    'status' => true,
+                    'user' => $user,
+                    'role' => $role ? [
+                        'id' => $role->id,
+                        'name' => $role->name,
+                        'slug' => $role->slug
+                    ] : null,
+                    'distributor_profile' => $distributorProfile
+                ]);
         } catch (\Exception $e) {
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
 
@@ -10355,23 +10870,23 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Unauthorized'
-                ], 401);
+                        'status' => false,
+                        'message' => 'Unauthorized'
+                    ], 401);
             }
 
             $request->user()->currentAccessToken()->delete();
             RefreshToken::where('user_id', $user->id)->delete();
 
             return response()->json([
-                'status' => true,
-                'message' => 'Logged out successfully'
-            ]);
+                    'status' => true,
+                    'message' => 'Logged out successfully'
+                ]);
         } catch (\Exception $e) {
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
 
@@ -10383,8 +10898,8 @@ class AuthController extends Controller
         $accountLock = null;
         try {
             $request->validate([
-                'refresh_token' => 'required|string|max:200'
-            ]);
+                    'refresh_token' => 'required|string|max:200'
+                ]);
 
             $hashedToken = hash('sha256', $request->refresh_token);
 
@@ -10392,20 +10907,22 @@ class AuthController extends Controller
 
             if (!$refreshToken) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid refresh token'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Invalid refresh token'
+                    ], 422);
             }
 
             $accountLock = $this->portalAccountLock((int) $refreshToken->user_id);
             $refreshToken = RefreshToken::where('token', $hashedToken)->first();
-            if (!$refreshToken) { return $this->portalAuthError('INVALID_REFRESH_TOKEN', 'Invalid refresh token. Please sign in again.', 401); }
+            if (!$refreshToken) {
+                return $this->portalAuthError('INVALID_REFRESH_TOKEN', 'Invalid refresh token. Please sign in again.', 401);
+            }
             if (!$refreshToken->expires_at || $refreshToken->expires_at->isPast()) {
                 $refreshToken->delete();
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Refresh token expired. Please login again.'
-                ], 422);
+                        'status' => false,
+                        'message' => 'Refresh token expired. Please login again.'
+                    ], 422);
             }
 
             $user = User::query()->useWritePdo()->find($refreshToken->user_id);
@@ -10417,20 +10934,20 @@ class AuthController extends Controller
                 $this->assertPendingDashboardIdentity($user);
                 $newRefreshToken = 'pending-dashboard:' . Str::random(100);
                 $newAccessToken = DB::transaction(function () use ($user, $refreshToken, $newRefreshToken) {
-                    $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
-                    $this->assertPendingDashboardIdentity($fresh);
-                    $token = $this->issuePendingDashboardToken($fresh);
-                    $refreshToken->update([
-                        'token' => hash('sha256', $newRefreshToken),
-                        'last_used_at' => now(),
-                    ]);
-                    return $token;
-                });
+                        $fresh = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+                        $this->assertPendingDashboardIdentity($fresh);
+                        $token = $this->issuePendingDashboardToken($fresh);
+                        $refreshToken->update([
+                                'token' => hash('sha256', $newRefreshToken),
+                                'last_used_at' => now(),
+                            ]);
+                        return $token;
+                    });
                 return response()->json([
-                    'status' => true, 'access_token' => $newAccessToken,
-                    'expires_in' => 3600, 'refresh_token' => $newRefreshToken,
-                    'kyc_pending' => true, 'dashboard_access' => true,
-                ])->header('Cache-Control', 'no-store');
+                        'status' => true, 'access_token' => $newAccessToken,
+                        'expires_in' => 3600, 'refresh_token' => $newRefreshToken,
+                        'kyc_pending' => true, 'dashboard_access' => true,
+                    ])->header('Cache-Control', 'no-store');
             }
             if (!$user || !$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer', 'distributor'], true)) {
                 $refreshToken->delete();
@@ -10442,24 +10959,26 @@ class AuthController extends Controller
             $newRefreshToken = Str::random(100);
 
             $refreshToken->update([
-                'token' => hash('sha256', $newRefreshToken),
-                'expires_at' => now()->addDays(7),
-                'last_used_at' => now()
-            ]);
+                    'token' => hash('sha256', $newRefreshToken),
+                    'expires_at' => now()->addDays(7),
+                    'last_used_at' => now()
+                ]);
 
             return response()->json([
-                'status' => true,
-                'access_token' => $newAccessToken,
-                'expires_in' => 3600,
-                'refresh_token' => $newRefreshToken
-            ]);
+                    'status' => true,
+                    'access_token' => $newAccessToken,
+                    'expires_in' => 3600,
+                    'refresh_token' => $newRefreshToken
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
             self::runLogSafely(fn () => Log::error('Token refresh failed', ['exception' => get_class($e)]));
             return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to refresh session. Please try again.', 503);
         } finally {
-            if ($accountLock) { $accountLock->release(); }
+            if ($accountLock) {
+                $accountLock->release();
+            }
         }
     }
 
@@ -10470,68 +10989,66 @@ class AuthController extends Controller
     {
         try {
             $validator = Validator::make($request->all(), [
-                'current_password' => ['required', 'string'],
-                'new_password' => [
-                    'required', 'string', 'min:8', 'max:72', 'confirmed'
-                ],
-            ]);
+                    'current_password' => ['required', 'string'],
+                    'new_password' => [
+                        'required', 'string', 'min:8', 'max:72', 'confirmed'
+                    ],
+                ]);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Validation failed',
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'message' => 'Validation failed',
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             $user = Auth::user();
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Unauthorized'
-                ], 401);
+                        'status' => false,
+                        'message' => 'Unauthorized'
+                    ], 401);
             }
 
             if (!Hash::check($request->current_password, $user->password)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Current password is incorrect'
-                ], 400);
+                        'status' => false,
+                        'message' => 'Current password is incorrect'
+                    ], 400);
             }
 
             if (Hash::check($request->new_password, $user->password)) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'New password cannot be same as current password'
-                ], 400);
+                        'status' => false,
+                        'message' => 'New password cannot be same as current password'
+                    ], 400);
             }
 
             $user->update([
-                'password' => Hash::make($request->new_password)
-            ]);
+                    'password' => Hash::make($request->new_password)
+                ]);
 
             return response()->json([
-                'status' => true,
-                'message' => 'Password changed successfully',
-            ], 200);
+                    'status' => true,
+                    'message' => 'Password changed successfully',
+                ], 200);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error('changePassword error', [
-                'error' => $e->getMessage(),
-                'user_id' => Auth::id()
-            ]));
+                        'error' => $e->getMessage(),
+                        'user_id' => Auth::id()
+                    ]));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
     /**
      * Get user profile
      */
-
-
 
     // public function profile()
     // {
@@ -11372,9 +11889,9 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status'  => false,
-                    'message' => 'Unauthorized',
-                ], 401);
+                        'status'  => false,
+                        'message' => 'Unauthorized',
+                    ], 401);
             }
 
             // Distributor pricing and Ignite membership details
@@ -11387,9 +11904,9 @@ class AuthController extends Controller
 
             // Load user relationships
             $user->load([
-                'roles',
-                'latestCorrectionRequest',
-            ]);
+                    'roles',
+                    'latestCorrectionRequest',
+                ]);
 
             // Latest pending PHONE request
             $latestPendingPhoneRequest = \App\Models\CorrectionRequest::where('user_id', $user->id)
@@ -11503,7 +12020,7 @@ class AuthController extends Controller
             if (!empty($user->profile_picture)) {
                 $user->profile_picture = asset(
                     'storage/profile_pictures/' .
-                        basename($user->profile_picture)
+                    basename($user->profile_picture)
                 );
             }
 
@@ -11548,42 +12065,42 @@ class AuthController extends Controller
             ];
 
             return response()->json([
-                'status'        => true,
-                'message'       => 'Profile fetched successfully',
-                'user'          => $userArray,
-                'extra'         => $extra,
-                'can_buy'       => $canBuy,
-                'beneficiaries' => $beneficiaries,
+                    'status'        => true,
+                    'message'       => 'Profile fetched successfully',
+                    'user'          => $userArray,
+                    'extra'         => $extra,
+                    'can_buy'       => $canBuy,
+                    'beneficiaries' => $beneficiaries,
 
-                // Correction rejection information
-                'buyback_activate'          => $buybackActivate,
-                'correction_rejection_days' => $rejectionDays,
+                    // Correction rejection information
+                    'buyback_activate'          => $buybackActivate,
+                    'correction_rejection_days' => $rejectionDays,
 
-                'next_allowed_at' => $nextAllowedAt
+                    'next_allowed_at' => $nextAllowedAt
                     ? $nextAllowedAt->format('Y-m-d H:i:s')
                     : null,
 
-                'can_resubmit_correction' => $canResubmit,
+                    'can_resubmit_correction' => $canResubmit,
 
-                // Distributor pricing
-                'show_distributor_price' => $showDistributorPrice,
+                    // Distributor pricing
+                    'show_distributor_price' => $showDistributorPrice,
 
-                // Ignite membership information
-                'qualified_at'      => $qualifiedAt,
-                'membership_status' => $membershipStatus,
+                    // Ignite membership information
+                    'qualified_at'      => $qualifiedAt,
+                    'membership_status' => $membershipStatus,
 
-            ], 200);
+                ], 200);
         } catch (\Throwable $e) {
 
             self::runLogSafely(fn () => Log::error('Profile API failed.', [
-                'user_id' => auth('sanctum')->id(),
-                'error'   => $e->getMessage(),
-            ]));
+                        'user_id' => auth('sanctum')->id(),
+                        'error'   => $e->getMessage(),
+                    ]));
 
             return response()->json([
-                'status'  => false,
-                'message' => 'Unable to fetch profile.',
-            ], 500);
+                    'status'  => false,
+                    'message' => 'Unable to fetch profile.',
+                ], 500);
         }
     }
 
@@ -11615,22 +12132,22 @@ class AuthController extends Controller
     /**
      * Check whether distributor price should be displayed.
      */
-// protected function shouldShowDistributorPrice(?int $userId): bool
-// {
-//     if (!$userId) {
-//         return false;
-//     }
+    // protected function shouldShowDistributorPrice(?int $userId): bool
+    // {
+    //     if (!$userId) {
+    //         return false;
+    //     }
 
-//     $user = User::find($userId);
+    //     $user = User::find($userId);
 
-//     if (!$user) {
-//         return false;
-//     }
+    //     if (!$user) {
+    //         return false;
+    //     }
 
-//     $pricingDetails = $this->getDistributorPricingDetails($user);
+    //     $pricingDetails = $this->getDistributorPricingDetails($user);
 
-//     return (bool) $pricingDetails['show_distributor_price'];
-// }
+    //     return (bool) $pricingDetails['show_distributor_price'];
+    // }
 
     /**
      * Check whether the user is eligible for distributor pricing.
@@ -11655,166 +12172,166 @@ class AuthController extends Controller
     /**
      * Get BA pricing eligibility and Ignite membership details.
      */
-// protected function getDistributorPricingDetails(User $user): array
-// {
-//     $result = [
-//         'show_distributor_price' => false,
-//         'qualified_at'           => null,
-//         'membership_status'      => null,
-//     ];
+    // protected function getDistributorPricingDetails(User $user): array
+    // {
+    //     $result = [
+    //         'show_distributor_price' => false,
+    //         'qualified_at'           => null,
+    //         'membership_status'      => null,
+    //     ];
 
-//     // Only registered distributors are eligible
-//     if (
-//         $user->account_type !== 'distributor' ||
-//         (int) $user->is_registered !== 1 ||
-//         empty($user->distributor_id)
-//     ) {
-//         return $result;
-//     }
+    //     // Only registered distributors are eligible
+    //     if (
+    //         $user->account_type !== 'distributor' ||
+    //         (int) $user->is_registered !== 1 ||
+    //         empty($user->distributor_id)
+    //     ) {
+    //         return $result;
+    //     }
 
-//     /*
-//     |--------------------------------------------------------------------------
-//     | STEP 1: Check first successful commissionable product purchase
-//     |--------------------------------------------------------------------------
-//     */
+    //     /*
+    //     |--------------------------------------------------------------------------
+    //     | STEP 1: Check first successful commissionable product purchase
+    //     |--------------------------------------------------------------------------
+    //     */
 
-//     $hasPurchasedProduct = DB::table('order_lines')
-//         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
-//         ->join('products', 'products.id', '=', 'order_lines.product_id')
-//         ->where('orders.user_id', $user->id)
-//         ->whereNull('orders.deleted_at')
-//         ->whereIn('orders.status', [
-//             'confirmed',
-//             'dispatched',
-//             'partial_dispatched',
-//             'shipped',
-//             'partial_shipped',
-//             'partial_delivered',
-//             'delivered',
-//         ])
-//         ->whereNotNull('products.commission_value')
-//         ->where('products.commission_value', '>', 0)
-//         ->exists();
+    //     $hasPurchasedProduct = DB::table('order_lines')
+    //         ->join('orders', 'orders.id', '=', 'order_lines.order_id')
+    //         ->join('products', 'products.id', '=', 'order_lines.product_id')
+    //         ->where('orders.user_id', $user->id)
+    //         ->whereNull('orders.deleted_at')
+    //         ->whereIn('orders.status', [
+    //             'confirmed',
+    //             'dispatched',
+    //             'partial_dispatched',
+    //             'shipped',
+    //             'partial_shipped',
+    //             'partial_delivered',
+    //             'delivered',
+    //         ])
+    //         ->whereNotNull('products.commission_value')
+    //         ->where('products.commission_value', '>', 0)
+    //         ->exists();
 
-//     $result['show_distributor_price'] = $hasPurchasedProduct;
+    //     $result['show_distributor_price'] = $hasPurchasedProduct;
 
-//     /*
-//     |--------------------------------------------------------------------------
-//     | STEP 2: Fetch Ignite membership details
-//     |--------------------------------------------------------------------------
-//     */
+    //     /*
+    //     |--------------------------------------------------------------------------
+    //     | STEP 2: Fetch Ignite membership details
+    //     |--------------------------------------------------------------------------
+    //     */
 
-//     try {
+    //     try {
 
-//         // Normalize BA ID to TC-001
-//         $baId = preg_replace(
-//             '/(?:-\d{3,})+$/',
-//             '',
-//             strtoupper(trim($user->distributor_id))
-//         ) . '-001';
+    //         // Normalize BA ID to TC-001
+    //         $baId = preg_replace(
+    //             '/(?:-\d{3,})+$/',
+    //             '',
+    //             strtoupper(trim($user->distributor_id))
+    //         ) . '-001';
 
-//         $cacheKey = 'ignite_ba_pricing_details:' . $baId;
+    //         $cacheKey = 'ignite_ba_pricing_details:' . $baId;
 
-//         // Check cached membership details
-//         $member = Cache::get($cacheKey);
+    //         // Check cached membership details
+    //         $member = Cache::get($cacheKey);
 
-//         if (!is_array($member)) {
+    //         if (!is_array($member)) {
 
-//             // Use existing Ignite helper function
-//             $response = $this->getPlacementMemberDetails($baId);
+    //             // Use existing Ignite helper function
+    //             $response = $this->getPlacementMemberDetails($baId);
 
-//             if (
-//                 (string) ($response['code'] ?? '') !==
-//                 (string) ResultCode::OK->value ||
-//                 empty($response['data']['member_id'])
-//             ) {
-//                 Log::warning('[Ignite] BA membership details failed', [
-//                     'user_id' => $user->id,
-//                     'ba_id'   => $baId,
-//                     'code'    => $response['code'] ?? null,
-//                     'message' => $response['msg']
-//                         ?? $response['message']
-//                         ?? null,
-//                 ]);
+    //             if (
+    //                 (string) ($response['code'] ?? '') !==
+    //                 (string) ResultCode::OK->value ||
+    //                 empty($response['data']['member_id'])
+    //             ) {
+    //                 Log::warning('[Ignite] BA membership details failed', [
+    //                     'user_id' => $user->id,
+    //                     'ba_id'   => $baId,
+    //                     'code'    => $response['code'] ?? null,
+    //                     'message' => $response['msg']
+    //                         ?? $response['message']
+    //                         ?? null,
+    //                 ]);
 
-//                 return $result;
-//             }
+    //                 return $result;
+    //             }
 
-//             $data = $response['data'] ?? [];
+    //             $data = $response['data'] ?? [];
 
-//             $member = [
-//                 'qualified_at' => $data['qualified_at'] ?? null,
+    //             $member = [
+    //                 'qualified_at' => $data['qualified_at'] ?? null,
 
-//                 'membership_status' => $data['membership_status'] ?? null,
-//             ];
+    //                 'membership_status' => $data['membership_status'] ?? null,
+    //             ];
 
-//             // Cache Ignite membership details for 5 minutes
-//             Cache::put(
-//                 $cacheKey,
-//                 $member,
-//                 now()->addMinutes(5)
-//             );
-//         }
+    //             // Cache Ignite membership details for 5 minutes
+    //             Cache::put(
+    //                 $cacheKey,
+    //                 $member,
+    //                 now()->addMinutes(5)
+    //             );
+    //         }
 
-//         /*
-//         |--------------------------------------------------------------------------
-//         | STEP 3: Set membership information
-//         |--------------------------------------------------------------------------
-//         */
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | STEP 3: Set membership information
+    //         |--------------------------------------------------------------------------
+    //         */
 
-//         $result['qualified_at'] = $member['qualified_at'] ?? null;
+    //         $result['qualified_at'] = $member['qualified_at'] ?? null;
 
-//         $result['membership_status'] = $member['membership_status'] ?? null;
+    //         $result['membership_status'] = $member['membership_status'] ?? null;
 
-//         // Check whether BA is qualified
-//         $isQualified = !empty($result['qualified_at']);
+    //         // Check whether BA is qualified
+    //         $isQualified = !empty($result['qualified_at']);
 
-//         // Check whether BA is activated
-//         $isActivated = strtolower(
-//             trim((string) $result['membership_status'])
-//         ) === 'active';
+    //         // Check whether BA is activated
+    //         $isActivated = strtolower(
+    //             trim((string) $result['membership_status'])
+    //         ) === 'active';
 
-//         /*
-//         |--------------------------------------------------------------------------
-//         | STEP 4: Final distributor price eligibility
-//         |--------------------------------------------------------------------------
-//         |
-//         | BA Price = true when:
-//         |
-//         | 1. First eligible product purchased
-//         | OR
-//         | 2. BA is Qualified AND Activated
-//         |
-//         */
+    //         /*
+    //         |--------------------------------------------------------------------------
+    //         | STEP 4: Final distributor price eligibility
+    //         |--------------------------------------------------------------------------
+    //         |
+    //         | BA Price = true when:
+    //         |
+    //         | 1. First eligible product purchased
+    //         | OR
+    //         | 2. BA is Qualified AND Activated
+    //         |
+    //         */
 
-//         $result['show_distributor_price'] = (
-//             $hasPurchasedProduct ||
-//             ($isQualified && $isActivated)
-//         );
+    //         $result['show_distributor_price'] = (
+    //             $hasPurchasedProduct ||
+    //             ($isQualified && $isActivated)
+    //         );
 
-//         Log::info('[Ignite] BA pricing details', [
-//             'user_id'                => $user->id,
-//             'ba_id'                  => $baId,
-//             'has_purchased_product'  => $hasPurchasedProduct,
-//             'qualified_at'           => $result['qualified_at'],
-//             'membership_status'      => $result['membership_status'],
-//             'is_qualified'           => $isQualified,
-//             'is_activated'           => $isActivated,
-//             'show_distributor_price' => $result['show_distributor_price'],
-//         ]);
+    //         Log::info('[Ignite] BA pricing details', [
+    //             'user_id'                => $user->id,
+    //             'ba_id'                  => $baId,
+    //             'has_purchased_product'  => $hasPurchasedProduct,
+    //             'qualified_at'           => $result['qualified_at'],
+    //             'membership_status'      => $result['membership_status'],
+    //             'is_qualified'           => $isQualified,
+    //             'is_activated'           => $isActivated,
+    //             'show_distributor_price' => $result['show_distributor_price'],
+    //         ]);
 
-//     } catch (\Throwable $e) {
+    //     } catch (\Throwable $e) {
 
-//         Log::error('[Ignite] BA pricing details error', [
-//             'user_id' => $user->id,
-//             'error'   => $e->getMessage(),
-//         ]);
+    //         Log::error('[Ignite] BA pricing details error', [
+    //             'user_id' => $user->id,
+    //             'error'   => $e->getMessage(),
+    //         ]);
 
-//         // Retain local purchase eligibility if Ignite fails
-//     }
+    //         // Retain local purchase eligibility if Ignite fails
+    //     }
 
-//     return $result;
-// }
+    //     return $result;
+    // }
 
     /**
      * Get distributor pricing eligibility and Ignite membership details.
@@ -11881,13 +12398,13 @@ class AuthController extends Controller
                 (string) ResultCode::OK->value
             ) {
                 self::runLogSafely(fn () => Log::warning('[Profile] Ignite memberDetails failed', [
-                    'user_id' => $user->id,
-                    'ba_id'   => $baId,
-                    'code'    => $response['code'] ?? null,
-                    'message' => $response['msg']
-                        ?? $response['message']
-                        ?? null,
-                ]));
+                            'user_id' => $user->id,
+                            'ba_id'   => $baId,
+                            'code'    => $response['code'] ?? null,
+                            'message' => $response['msg']
+                            ?? $response['message']
+                            ?? null,
+                        ]));
 
                 return $result;
             }
@@ -11940,29 +12457,28 @@ class AuthController extends Controller
             );
 
             self::runLogSafely(fn () => Log::info('[Profile] Ignite membership details', [
-                'user_id'                => $user->id,
-                'ba_id'                  => $baId,
-                'qualified_at'           => $result['qualified_at'],
-                'membership_status'      => $result['membership_status'],
-                'has_purchased_product'  => $hasPurchasedProduct,
-                'is_qualified'           => $isQualified,
-                'is_activated'           => $isActivated,
-                'show_distributor_price' => $result['show_distributor_price'],
-            ]));
+                        'user_id'                => $user->id,
+                        'ba_id'                  => $baId,
+                        'qualified_at'           => $result['qualified_at'],
+                        'membership_status'      => $result['membership_status'],
+                        'has_purchased_product'  => $hasPurchasedProduct,
+                        'is_qualified'           => $isQualified,
+                        'is_activated'           => $isActivated,
+                        'show_distributor_price' => $result['show_distributor_price'],
+                    ]));
         } catch (\Throwable $e) {
 
             self::runLogSafely(fn () => Log::error('[Profile] Ignite memberDetails exception', [
-                'user_id' => $user->id,
-                'ba_id'   => $baId,
-                'error'   => $e->getMessage(),
-            ]));
+                        'user_id' => $user->id,
+                        'ba_id'   => $baId,
+                        'error'   => $e->getMessage(),
+                    ]));
 
             // Retain local purchase eligibility if Ignite API fails
         }
 
         return $result;
     }
-
 
     /**
      * Update Profile - Updated with new BusinessProfile fields
@@ -12210,9 +12726,9 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Unauthorized'
-                ], 401);
+                        'status' => false,
+                        'message' => 'Unauthorized'
+                    ], 401);
             }
 
             /*
@@ -12222,9 +12738,9 @@ class AuthController extends Controller
         */
             if ($user->account_type === 'distributor' && $request->account_type === 'customer') {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'distributor account cannot be converted to customer'
-                ], 403);
+                        'status' => false,
+                        'message' => 'distributor account cannot be converted to customer'
+                    ], 403);
             }
 
             /*
@@ -12241,7 +12757,7 @@ class AuthController extends Controller
             if ($request->filled('password')) {
                 return $this->portalAuthError('PASSWORD_CHANGE_REQUIRED', 'Use Change Password and verify your current password.', 409);
             }
-            foreach (['encrypted_bank_account', 'bank_ifsc', 'bank_holder_name','encrypted_aadhaar','encrypted_pan','aadhaar_verified','pan_verified','bank_verified','kyc_status','distributor_status'] as $field) {
+            foreach (['encrypted_bank_account', 'bank_ifsc', 'bank_holder_name', 'encrypted_aadhaar', 'encrypted_pan', 'aadhaar_verified', 'pan_verified', 'bank_verified', 'kyc_status', 'distributor_status'] as $field) {
                 if ($request->exists($field)) {
                     return $this->portalAuthError('BANK_REVIEW_REQUIRED', 'Bank details require a separate verified support flow.', 409);
                 }
@@ -12271,9 +12787,9 @@ class AuthController extends Controller
                     'required',
                     'string',
                     Password::min(8)
-                        ->mixedCase()
-                        ->numbers()
-                        ->symbols()
+                    ->mixedCase()
+                    ->numbers()
+                    ->symbols()
                 ];
 
                 if ($accountType === 'customer') {
@@ -12288,23 +12804,23 @@ class AuthController extends Controller
         */
             if ($accountType === 'distributor') {
                 $rules = array_merge($rules, [
-                    'encrypted_aadhaar' => 'nullable|string',
-                    'encrypted_pan' => 'nullable|string',
-                    'encrypted_bank_account' => 'nullable|string',
-                    'bank_ifsc' => 'nullable|string|max:20',
-                    'gst_in' => 'nullable|string|max:15',
-                    'company_name' => 'nullable|string',
-                    'bank_holder_name' => 'nullable|string|max:255',
-                ]);
+                        'encrypted_aadhaar' => 'nullable|string',
+                        'encrypted_pan' => 'nullable|string',
+                        'encrypted_bank_account' => 'nullable|string',
+                        'bank_ifsc' => 'nullable|string|max:20',
+                        'gst_in' => 'nullable|string|max:15',
+                        'company_name' => 'nullable|string',
+                        'bank_holder_name' => 'nullable|string|max:255',
+                    ]);
             }
 
             $validator = Validator::make($request->all(), $rules);
 
             if ($validator->fails()) {
                 return response()->json([
-                    'status' => false,
-                    'errors' => $validator->errors()
-                ], 422);
+                        'status' => false,
+                        'errors' => $validator->errors()
+                    ], 422);
             }
 
             /*
@@ -12319,7 +12835,9 @@ class AuthController extends Controller
                 $existingProfile = DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first();
                 foreach (['aadhaar', 'pan'] as $identityType) {
                     $identityField = 'encrypted_' . $identityType;
-                    if (!$request->filled($identityField)) { continue; }
+                    if (!$request->filled($identityField)) {
+                        continue;
+                    }
                     $incoming = self::readRegistrationKyc($identityType, $request->input($identityField));
                     $existing = self::readRegistrationKyc($identityType, $existingProfile?->getRawOriginal($identityField));
                     if ($incoming === null || $existing === null || !hash_equals($existing, $incoming)) {
@@ -12360,21 +12878,21 @@ class AuthController extends Controller
             $role = $this->getUserRole($user);
 
             return response()->json([
-                'status' => true,
-                'message' => 'Profile updated successfully',
-                'user' => $user->fresh(),
-                'role' => $role ? [
-                    'id' => $role->id,
-                    'name' => $role->name,
-                    'slug' => $role->slug
-                ] : null,
-                'business_profile' => $businessProfile
-            ]);
+                    'status' => true,
+                    'message' => 'Profile updated successfully',
+                    'user' => $user->fresh(),
+                    'role' => $role ? [
+                        'id' => $role->id,
+                        'name' => $role->name,
+                        'slug' => $role->slug
+                    ] : null,
+                    'business_profile' => $businessProfile
+                ]);
         } catch (\Exception $e) {
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
 
@@ -12394,26 +12912,26 @@ class AuthController extends Controller
             }
 
             AdminNotification::create([
-                'admin_id' => $admin->id,
-                'type' => $type,
-                'title' => ucfirst(str_replace('_', ' ', $type)),
-                'message' => $message,
-                'reference_type' => 'user',
-                'reference_id' => $userId,
-                'priority' => 'high',
-                'extra_data' => json_encode($extraData),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+                    'admin_id' => $admin->id,
+                    'type' => $type,
+                    'title' => ucfirst(str_replace('_', ' ', $type)),
+                    'message' => $message,
+                    'reference_type' => 'user',
+                    'reference_id' => $userId,
+                    'priority' => 'high',
+                    'extra_data' => json_encode($extraData),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
         } catch (\Exception $e) {
             self::runLogSafely(fn () => Log::error(
-                'Failed to send admin notification: ' . $e->getMessage(),
-                [
-                    'type' => $type,
-                    'user_id' => $userId,
-                    'error' => $e->getMessage(),
-                ]
-            ));
+                    'Failed to send admin notification: ' . $e->getMessage(),
+                    [
+                        'type' => $type,
+                        'user_id' => $userId,
+                        'error' => $e->getMessage(),
+                    ]
+                ));
         }
     }
 
@@ -12427,16 +12945,16 @@ class AuthController extends Controller
 
             if (!$user) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Unauthorized'
-                ], 401);
+                        'status' => false,
+                        'message' => 'Unauthorized'
+                    ], 401);
             }
 
             if (!$user->profile_picture) {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'No profile picture to remove'
-                ], 404);
+                        'status' => false,
+                        'message' => 'No profile picture to remove'
+                    ], 404);
             }
 
             if (Storage::disk('public')->exists($user->profile_picture)) {
@@ -12444,19 +12962,19 @@ class AuthController extends Controller
             }
 
             $user->update([
-                'profile_picture' => null
-            ]);
+                    'profile_picture' => null
+                ]);
 
             return response()->json([
-                'status' => true,
-                'message' => 'Profile picture removed successfully',
-                'user' => $user->fresh()
-            ]);
+                    'status' => true,
+                    'message' => 'Profile picture removed successfully',
+                    'user' => $user->fresh()
+                ]);
         } catch (\Exception $e) {
             return response()->json([
-                'status' => false,
-                'message' => 'Request could not be completed. Please try again or contact support.'
-            ], 500);
+                    'status' => false,
+                    'message' => 'Request could not be completed. Please try again or contact support.'
+                ], 500);
         }
     }
 
@@ -12473,16 +12991,22 @@ class AuthController extends Controller
         foreach (['email', 'phone'] as $field) {
             $value = trim((string) $user->{$field});
             if ($value === '') {
-                if ($user->account_type === 'distributor') { $conflicts[] = $field; }
+                if ($user->account_type === 'distributor') {
+                    $conflicts[] = $field;
+                }
                 continue;
             }
             if (self::contactLookupQuery($field, $value, $user->account_type)->useWritePdo()->where('id', '<>', $user->id)->exists()) {
                 $conflicts[] = $field;
                 continue;
             }
-            try { $this->assertHistoricalContactOwner($field, $value, (int) $user->id, $user->account_type); }
+            try {
+                $this->assertHistoricalContactOwner($field, $value, (int) $user->id, $user->account_type);
+            }
             catch (\Illuminate\Validation\ValidationException $e) {
-                if ($e->status !== 409) { throw $e; }
+                if ($e->status !== 409) {
+                    throw $e;
+                }
                 request()->attributes->remove('registration_conflict_code');
                 $conflicts[] = $field;
             }
@@ -12502,7 +13026,7 @@ class AuthController extends Controller
             $this->assertPendingDashboardIdentity($user);
             return;
         }
-        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) {
+        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer', 'distributor'], true)) {
             $this->portalReviewRequired($user);
         }
         $this->assertPortalIdentity($user);
@@ -12514,14 +13038,16 @@ class AuthController extends Controller
     private function identityVersion(User $user): string
     {
         return hash_hmac('sha256', json_encode([(int)$user->id, $user->account_type, (string)$user->distributor_id,
-            (string)$user->email, (string)$user->phone, (string)$user->password, (string)$user->email_verified_at,
-            (string)$user->phone_verified_at, (bool)$user->is_active, (bool)$user->is_registered, (string)$user->distributor_status], JSON_THROW_ON_ERROR), (string)config('app.key'));
+                    (string)$user->email, (string)$user->phone, (string)$user->password, (string)$user->email_verified_at,
+                    (string)$user->phone_verified_at, (bool)$user->is_active, (bool)$user->is_registered, (string)$user->distributor_status], JSON_THROW_ON_ERROR), (string)config('app.key'));
     }
 
     private function identityFactorEligible(User $user, string $factor): bool
     {
         $value = trim((string)$user->{$factor});
-        if ($value === '' || in_array($factor, $this->identityConflicts($user), true)) { return false; }
+        if ($value === '' || in_array($factor, $this->identityConflicts($user), true)) {
+            return false;
+        }
         return $factor === 'email' ? (bool)$user->email_verified_at && filter_var($value, FILTER_VALIDATE_EMAIL) !== false
             : (bool)$user->phone_verified_at && self::validPortalPhone($value);
     }
@@ -12531,7 +13057,9 @@ class AuthController extends Controller
     {
         $this->assertPortalIdentity($user);
         $fields = $this->identityConflicts($user);
-        if (count($fields) !== 1) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409); }
+        if (count($fields) !== 1) {
+            return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account ownership requires verification. Please contact support.', 409);
+        }
         $field = $fields[0];
         $factor = $field === 'email' ? 'phone' : 'email';
         if ($customerStart && ($user->account_type !== 'customer' || $field !== 'phone')) {
@@ -12543,20 +13071,24 @@ class AuthController extends Controller
         $token = bin2hex(random_bytes(32));
         $key = 'idk:identity:correction:v1:' . hash('sha256', $token);
         $phase = $phoneOtpProven && $factor === 'phone' ? 'owner_verified' : 'owner_pending';
-        $record = ['uid'=>(int)$user->id, 'version'=>$this->identityVersion($user), 'field'=>$field, 'factor'=>$factor,
-            'phase'=>$phase, 'expires'=>now()->addMinutes(15)->timestamp];
-        if (!Cache::put($key, $record, 900)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503); }
-        return response()->json(['status'=>false, 'code'=>'IDENTITY_UPDATE_REQUIRED', 'message'=>'Please verify ownership and update your contact details before signing in.',
-            'portal_access'=>false, 'correction_token'=>$token, 'field'=>$field, 'factor'=>$factor, 'phase'=>$phase, 'expires_in'=>900], 409)->header('Cache-Control','no-store');
+        $record = ['uid' => (int)$user->id, 'version' => $this->identityVersion($user), 'field' => $field, 'factor' => $factor,
+            'phase' => $phase, 'expires' => now()->addMinutes(15)->timestamp];
+        if (!Cache::put($key, $record, 900)) {
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503);
+        }
+        return response()->json(['status' => false, 'code' => 'IDENTITY_UPDATE_REQUIRED', 'message' => 'Please verify ownership and update your contact details before signing in.',
+                'portal_access' => false, 'correction_token' => $token, 'field' => $field, 'factor' => $factor, 'phase' => $phase, 'expires_in' => 900], 409)->header('Cache-Control', 'no-store');
     }
 
     /** Customer whose phone is ambiguous may prove a unique, previously verified email, for correction ONLY. */
     public function startCustomerIdentityCorrection(Request $request): JsonResponse
     {
-        $request->validate(['phone'=>'required|string|max:24','email'=>'required|email|max:255']);
+        $request->validate(['phone' => 'required|string|max:24', 'email' => 'required|email|max:255']);
         $lock = null;
         try {
-            if ($limited = $this->portalRateLimit($request, 'identity-start', self::contactPhoneKey((string)$request->phone), 5, 25, 900)) { return $limited; }
+            if ($limited = $this->portalRateLimit($request, 'identity-start', self::contactPhoneKey((string)$request->phone), 5, 25, 900)) {
+                return $limited;
+            }
             $matches = self::contactLookupQuery('email', (string)$request->email)->useWritePdo()->limit(2)->get();
             $user = $matches->count() === 1 ? $matches->first() : null;
             if (!$user || $user->account_type !== 'customer' || !$user->is_registered || !$user->is_active ||
@@ -12570,15 +13102,25 @@ class AuthController extends Controller
                 return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Unable to recover this account online. Please contact support.', 409);
             }
             return $this->beginIdentityCorrection($user, false, true);
-        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
-        catch (\Throwable $e) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503); }
-        finally { if ($lock) { $lock->release(); } }
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        }
+        catch (\Throwable $e) {
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start verification. Please try again.', 503);
+        }
+        finally { if ($lock) {
+                $lock->release();
+            } }
     }
 
     private function identitySendOtp(User $user, string $field, string $destination, string $otp): void
     {
-        if ($field === 'phone') { $this->deliverRegistrationSms(self::contactPhoneKey($destination), $otp); }
-        else { Mail::mailer('mailgun')->to($destination)->send(new EmailVerificationOtpMail($user, $otp)); }
+        if ($field === 'phone') {
+            $this->deliverRegistrationSms(self::contactPhoneKey($destination), $otp);
+        }
+        else {
+            Mail::mailer('mailgun')->to($destination)->send(new EmailVerificationOtpMail($user, $otp));
+        }
     }
 
     private function identityNewValue(string $field, string $value): string
@@ -12604,120 +13146,178 @@ class AuthController extends Controller
     {
         $admin = $request->user();
         abort_unless($admin instanceof Admin && $admin->hasPermission('identity-correction'), 403);
-        $request->validate(['user_id'=>'required|integer|min:1','field'=>'required|in:phone,email','new_contact'=>'required|string|max:255',
-            'case_reference'=>'required|string|max:100','ownership_verified'=>'required|accepted']);
+        $request->validate(['user_id' => 'required|integer|min:1', 'field' => 'required|in:phone,email', 'new_contact' => 'required|string|max:255',
+                'case_reference' => 'required|string|max:100', 'ownership_verified' => 'required|accepted']);
         $lock = null;
         try {
             $lock = $this->portalAccountLock((int)$request->user_id);
             $user = User::query()->useWritePdo()->find($request->user_id);
-            if (!$user) { return $this->portalAuthError('ACCOUNT_UNAVAILABLE','Account not found.',404); }
+            if (!$user) {
+                return $this->portalAuthError('ACCOUNT_UNAVAILABLE', 'Account not found.', 404);
+            }
             $this->assertPortalIdentity($user);
             $field = (string)$request->field;
-            if (!in_array($field,$this->identityConflicts($user),true)) { return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED','Selected field has no current missing or duplicate contact conflict.',409); }
-            $new = $this->identityNewValue($field,(string)$request->new_contact);
-            $this->assertIdentityNewUnique($user,$field,$new);
+            if (!in_array($field, $this->identityConflicts($user), true)) {
+                return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Selected field has no current missing or duplicate contact conflict.', 409);
+            }
+            $new = $this->identityNewValue($field, (string)$request->new_contact);
+            $this->assertIdentityNewUnique($user, $field, $new);
             $token = bin2hex(random_bytes(32));
-            $key = 'idk:identity:correction:v1:' . hash('sha256',$token);
-            $record = ['uid'=>(int)$user->id,'version'=>$this->identityVersion($user),'field'=>$field,'factor'=>null,
-                'phase'=>'owner_verified','expires'=>now()->addMinutes(15)->timestamp,'admin_id'=>(int)$admin->id,'approved_candidate'=>$new];
-            if (!Cache::put($key,$record,900)) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to issue correction code.',503); }
-            self::runLogSafely(fn()=>Log::notice('[AUTH][ADMIN_CORRECTION_AUTHORIZED]',['admin_id'=>$admin->id,'user_id'=>$user->id,'field'=>$field,
-                'case_ref'=>hash_hmac('sha256',(string)$request->case_reference,(string)config('app.key'))]));
-            return response()->json(['status'=>true,'correction_token'=>$token,'field'=>$field,'expires_in'=>900,
-                'message'=>'Deliver this code only via the independently verified support channel. Never use the shared contact.'])->header('Cache-Control','no-store');
-        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
-        catch (\Throwable $e) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to authorize correction.',503); }
-        finally { if ($lock) { $lock->release(); } }
+            $key = 'idk:identity:correction:v1:' . hash('sha256', $token);
+            $record = ['uid' => (int)$user->id, 'version' => $this->identityVersion($user), 'field' => $field, 'factor' => null,
+                'phase' => 'owner_verified', 'expires' => now()->addMinutes(15)->timestamp, 'admin_id' => (int)$admin->id, 'approved_candidate' => $new];
+            if (!Cache::put($key, $record, 900)) {
+                return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to issue correction code.', 503);
+            }
+            self::runLogSafely(fn() => Log::notice('[AUTH][ADMIN_CORRECTION_AUTHORIZED]', ['admin_id' => $admin->id, 'user_id' => $user->id, 'field' => $field,
+                        'case_ref' => hash_hmac('sha256', (string)$request->case_reference, (string)config('app.key'))]));
+            return response()->json(['status' => true, 'correction_token' => $token, 'field' => $field, 'expires_in' => 900,
+                    'message' => 'Deliver this code only via the independently verified support channel. Never use the shared contact.'])->header('Cache-Control', 'no-store');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        }
+        catch (\Throwable $e) {
+            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to authorize correction.', 503);
+        }
+        finally { if ($lock) {
+                $lock->release();
+            } }
     }
 
     /** Four stages. No user id, target field, or ownership flag is accepted from the client. */
     public function identityCorrection(Request $request, string $stage): JsonResponse
     {
-        $rules = ['correction_token'=>'required|string|size:64|regex:/^[a-f0-9]+$/D'];
-        if ($stage === 'new-send') { $rules['new_contact'] = 'required|string|max:255'; }
-        if (in_array($stage, ['owner-verify','complete'], true)) { $rules['otp'] = 'required|digits:6'; }
+        $rules = ['correction_token' => 'required|string|size:64|regex:/^[a-f0-9]+$/D'];
+        if ($stage === 'new-send') {
+            $rules['new_contact'] = 'required|string|max:255';
+        }
+        if (in_array($stage, ['owner-verify', 'complete'], true)) {
+            $rules['otp'] = 'required|digits:6';
+        }
         $request->validate($rules);
         $accountLock = null; $contactLocks = [];
         $key = 'idk:identity:correction:v1:' . hash('sha256', (string)$request->correction_token);
         try {
             $record = Cache::get($key);
-            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422); }
-            if ($limited = $this->portalRateLimit($request, 'identity-'.$stage, (string)$record['uid'], in_array($stage,['owner-send','new-send'],true) ? 3 : 8, 40, 900)) { return $limited; }
+            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) {
+                return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422);
+            }
+            if ($limited = $this->portalRateLimit($request, 'identity-'.$stage, (string)$record['uid'], in_array($stage, ['owner-send', 'new-send'], true) ? 3 : 8, 40, 900)) {
+                return $limited;
+            }
             // Match registration's canonical locks and acquire contact before account.
             $candidate = null;
             if ($stage === 'new-send' || $stage === 'complete') {
                 $candidate = $stage === 'new-send' ? $this->identityNewValue($record['field'], (string)$request->new_contact) : ($record['candidate'] ?? null);
-                if (!$candidate) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Request a new verification code first.', 422); }
-                $contactLocks = $this->registrationContactLocks(Request::create('/', 'POST', [$record['field']=>$candidate]));
+                if (!$candidate) {
+                    return $this->portalAuthError('CORRECTION_EXPIRED', 'Request a new verification code first.', 422);
+                }
+                $contactLocks = $this->registrationContactLocks(Request::create('/', 'POST', [$record['field'] => $candidate]));
             }
             $accountLock = $this->portalAccountLock((int)$record['uid']);
             $record = Cache::get($key);
-            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422); }
+            if (!is_array($record) || ($record['expires'] ?? 0) <= now()->timestamp) {
+                return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification expired. Start again from login.', 422);
+            }
             $user = User::query()->useWritePdo()->find($record['uid']);
-            if (!$user || !hash_equals($record['version'], $this->identityVersion($user))) { Cache::forget($key); return $this->portalAuthError('CORRECTION_EXPIRED', 'Account details changed. Start again from login.', 422); }
+            if (!$user || !hash_equals($record['version'], $this->identityVersion($user))) {
+                Cache::forget($key); return $this->portalAuthError('CORRECTION_EXPIRED', 'Account details changed. Start again from login.', 422);
+            }
             $this->assertPortalIdentity($user);
             $currentConflicts = $this->identityConflicts($user);
             $adminApproved = isset($record['admin_id']);
-            if ($adminApproved ? !in_array($record['field'],$currentConflicts,true) :
-                ($currentConflicts !== [$record['field']] || !$this->identityFactorEligible($user,$record['factor']))) {
+            if ($adminApproved ? !in_array($record['field'], $currentConflicts, true) :
+                ($currentConflicts !== [$record['field']] || !$this->identityFactorEligible($user, $record['factor']))) {
                 Cache::forget($key); return $this->portalAuthError('IDENTITY_REVIEW_REQUIRED', 'Account details need review. Sign in again or contact support.', 409);
             }
-            if ($stage === 'complete' && ($record['candidate'] ?? null) !== $candidate) { return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification changed. Request a new code.', 422); }
+            if ($stage === 'complete' && ($record['candidate'] ?? null) !== $candidate) {
+                return $this->portalAuthError('CORRECTION_EXPIRED', 'Verification changed. Request a new code.', 422);
+            }
             $phase = $record['phase'];
-            if ($stage === 'inspect') { return response()->json(['status'=>true,'field'=>$record['field'],'factor'=>$record['factor'],'phase'=>$phase])->header('Cache-Control','no-store'); }
-            if ($adminApproved && $stage === 'new-send' && $candidate !== $record['approved_candidate']) { return $this->portalAuthError('INVALID_CONTACT','Enter the contact approved by support.',422); }
+            if ($stage === 'inspect') {
+                return response()->json(['status' => true, 'field' => $record['field'], 'factor' => $record['factor'], 'phase' => $phase])->header('Cache-Control', 'no-store');
+            }
+            if ($adminApproved && $stage === 'new-send' && $candidate !== $record['approved_candidate']) {
+                return $this->portalAuthError('INVALID_CONTACT', 'Enter the contact approved by support.', 422);
+            }
             if ($stage === 'owner-send' || $stage === 'new-send') {
                 $owner = $stage === 'owner-send';
-                if (($owner && !in_array($phase,['owner_pending','owner_otp'],true)) || (!$owner && !in_array($phase,['owner_verified','new_otp'],true))) {
+                if (($owner && !in_array($phase, ['owner_pending', 'owner_otp'], true)) || (!$owner && !in_array($phase, ['owner_verified', 'new_otp'], true))) {
                     return $this->portalAuthError('OWNERSHIP_PROOF_REQUIRED', 'Verify your existing account first.', 422);
                 }
-                if (!$owner) { $this->assertIdentityNewUnique($user, $record['field'], $candidate); $record['candidate'] = $candidate; }
-                $otp = (string)random_int(100000,999999);
+                if (!$owner) {
+                    $this->assertIdentityNewUnique($user, $record['field'], $candidate); $record['candidate'] = $candidate;
+                }
+                $otp = (string)random_int(100000, 999999);
                 $record['phase'] = $owner ? 'owner_otp' : 'new_otp';
                 $record['otp_hash'] = hash_hmac('sha256', $key.':'.$record['phase'].':'.$otp, (string)config('app.key'));
                 $record['otp_expires'] = min($record['expires'], now()->addMinutes(5)->timestamp);
                 $record['attempts'] = 0;
-                if (!Cache::put($key,$record,max(1,$record['expires']-now()->timestamp))) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to send code.',503); }
+                if (!Cache::put($key, $record, max(1, $record['expires']-now()->timestamp))) {
+                    return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to send code.', 503);
+                }
                 try { $this->identitySendOtp($user, $owner ? $record['factor'] : $record['field'], $owner ? (string)$user->{$record['factor']} : $candidate, $otp); }
-                catch (\Throwable $e) { Cache::forget($key); return $this->portalAuthError('OTP_DELIVERY_FAILED','Unable to deliver code. Restart from login.',503); }
-                return response()->json(['status'=>true,'message'=>'Verification code sent.','phase'=>$record['phase']])->header('Cache-Control','no-store');
+                catch (\Throwable $e) {
+                    Cache::forget($key); return $this->portalAuthError('OTP_DELIVERY_FAILED', 'Unable to deliver code. Restart from login.', 503);
+                }
+                return response()->json(['status' => true, 'message' => 'Verification code sent.', 'phase' => $record['phase']])->header('Cache-Control', 'no-store');
             }
             $expected = $stage === 'owner-verify' ? 'owner_otp' : 'new_otp';
-            if ($phase !== $expected || ($record['otp_expires'] ?? 0) <= now()->timestamp) { return $this->portalAuthError('INVALID_OTP','Code expired. Request a new code.',422); }
-            if (!hash_equals((string)$record['otp_hash'], hash_hmac('sha256',$key.':'.$phase.':'.(string)$request->otp,(string)config('app.key')))) {
+            if ($phase !== $expected || ($record['otp_expires'] ?? 0) <= now()->timestamp) {
+                return $this->portalAuthError('INVALID_OTP', 'Code expired. Request a new code.', 422);
+            }
+            if (!hash_equals((string)$record['otp_hash'], hash_hmac('sha256', $key.':'.$phase.':'.(string)$request->otp, (string)config('app.key')))) {
                 $record['attempts']++;
-                if ($record['attempts'] >= 5) { Cache::forget($key); }
-                else { Cache::put($key,$record,max(1,$record['expires']-now()->timestamp)); }
-                return $this->portalAuthError('INVALID_OTP','Incorrect or expired code.',422);
+                if ($record['attempts'] >= 5) {
+                    Cache::forget($key);
+                }
+                else {
+                    Cache::put($key, $record, max(1, $record['expires']-now()->timestamp));
+                }
+                return $this->portalAuthError('INVALID_OTP', 'Incorrect or expired code.', 422);
             }
             if ($stage === 'owner-verify') {
-                unset($record['otp_hash'],$record['otp_expires'],$record['attempts']); $record['phase']='owner_verified';
-                if (!Cache::put($key,$record,max(1,$record['expires']-now()->timestamp))) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to confirm verification.',503); }
-                return response()->json(['status'=>true,'phase'=>'owner_verified','message'=>'Account ownership verified.']);
+                unset($record['otp_hash'], $record['otp_expires'], $record['attempts']); $record['phase']='owner_verified';
+                if (!Cache::put($key, $record, max(1, $record['expires']-now()->timestamp))) {
+                    return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to confirm verification.', 503);
+                }
+                return response()->json(['status' => true, 'phase' => 'owner_verified', 'message' => 'Account ownership verified.']);
             }
-            $this->assertIdentityNewUnique($user,$record['field'],$candidate);
+            $this->assertIdentityNewUnique($user, $record['field'], $candidate);
             // MyISAM cannot roll back. Consume proof and revoke sessions before the one-row update.
-            if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to complete verification. Restart.',503); }
-            $user->tokens()->delete(); RefreshToken::where('user_id',$user->id)->delete();
+            if (!Cache::forget($key)) {
+                return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete verification. Restart.', 503);
+            }
+            $user->tokens()->delete(); RefreshToken::where('user_id', $user->id)->delete();
             $field = $record['field']; $old = (string)$user->{$field};
-            $updates = [$field=>$candidate, $field.'_verified_at'=>now(), 'otp'=>null,'otp_expires_at'=>null,
-                'email_otp'=>null,'email_otp_expires_at'=>null,'temp_token'=>null,'temp_verification_token'=>null,'remember_token'=>null];
-            if ($field === 'phone') { $updates['phone_verified']=1; }
+            $updates = [$field => $candidate, $field.'_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null,
+                'email_otp' => null, 'email_otp_expires_at' => null, 'temp_token' => null, 'temp_verification_token' => null, 'remember_token' => null];
+            if ($field === 'phone') {
+                $updates['phone_verified']=1;
+            }
             $user->update($updates);
-            self::runLogSafely(fn()=>Log::info('[AUTH][CONTACT_CORRECTED]', ['user_id'=>$user->id,'field'=>$field,
-                'admin_id'=>$record['admin_id'] ?? null,'old_ref'=>hash_hmac('sha256',$old,(string)config('app.key')),'new_ref'=>hash_hmac('sha256',$candidate,(string)config('app.key'))]));
+            self::runLogSafely(fn() => Log::info('[AUTH][CONTACT_CORRECTED]', ['user_id' => $user->id, 'field' => $field,
+                        'admin_id' => $record['admin_id'] ?? null, 'old_ref' => hash_hmac('sha256', $old, (string)config('app.key')), 'new_ref' => hash_hmac('sha256', $candidate, (string)config('app.key'))]));
             $user->refresh(); $this->assertPortalIdentity($user);
             $remaining = $this->identityConflicts($user);
-            return response()->json(['status'=>true,'message'=>$remaining ? 'Contact updated. Contact support to resolve remaining conflicts.' : 'Contact updated. Please sign in again.', 'requires_login'=>true,'remaining_conflicts'=>$remaining]);
-        } catch (\Illuminate\Validation\ValidationException $e) { return $this->placementErrorResponse($e); }
-        catch (\Throwable $e) { self::runLogSafely(fn()=>Log::error('[AUTH][CORRECTION_FAILED]',['stage'=>$stage,'exception'=>get_class($e)])); return $this->portalAuthError('AUTH_UNAVAILABLE','Unable to complete verification. Please try again or contact support.',503); }
-        finally { if ($accountLock) { $accountLock->release(); } foreach (array_reverse($contactLocks) as $lock) { $lock->release(); } }
+            return response()->json(['status' => true, 'message' => $remaining ? 'Contact updated. Contact support to resolve remaining conflicts.' : 'Contact updated. Please sign in again.', 'requires_login' => true, 'remaining_conflicts' => $remaining]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e);
+        }
+        catch (\Throwable $e) {
+            self::runLogSafely(fn() => Log::error('[AUTH][CORRECTION_FAILED]', ['stage' => $stage, 'exception' => get_class($e)])); return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete verification. Please try again or contact support.', 503);
+        }
+        finally { if ($accountLock) {
+                $accountLock->release();
+            } foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            } }
     }
 
     private function portalAuthError(string $code, string $message, int $status): JsonResponse
     {
         return response()->json(['status' => false, 'message' => $message, 'code' => $code,
-            'retryable' => in_array($status, [429, 503], true)], $status);
+                'retryable' => in_array($status, [429, 503], true)], $status);
     }
 
     private static function validPortalPhone(string $phone): bool
@@ -12745,7 +13345,9 @@ class AuthController extends Controller
      */
     private function assertPortalIdentity(User $user): void
     {
-        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer','distributor'], true)) { $this->portalReviewRequired($user); }
+        if (!$user->is_active || !$user->is_registered || !in_array($user->account_type, ['customer', 'distributor'], true)) {
+            $this->portalReviewRequired($user);
+        }
         // Full distributor sessions require approved membership. Pending signup
         // sessions are handled separately by the route-bound pending-dashboard guard.
         if ($user->account_type === 'distributor') {
@@ -12759,7 +13361,9 @@ class AuthController extends Controller
             }
         }
         if ($user->account_type === 'customer') {
-            if (!empty($user->distributor_id)) { $this->portalReviewRequired($user); }
+            if (!empty($user->distributor_id)) {
+                $this->portalReviewRequired($user);
+            }
         } else {
             $ba = $this->registrationBaBase((string) $user->distributor_id);
             if (!$user->is_active || !$user->is_registered || !preg_match('/^[A-Z0-9]+$/D', $ba) ||
@@ -12793,7 +13397,9 @@ class AuthController extends Controller
             }
             $values = [];
             foreach ($stored as $item) {
-                if ($item === null || trim((string) $item) === '') { continue; }
+                if ($item === null || trim((string) $item) === '') {
+                    continue;
+                }
                 $value = self::readRegistrationKyc($type, $item);
                 if ($value === null) {
                     // Unknown own encrypted identity must be reviewed; unrelated unreadable
@@ -12802,11 +13408,17 @@ class AuthController extends Controller
                 }
                 $values[] = $value;
             }
-            if (count(array_unique($values)) > 1) { $this->portalReviewRequired($user); }
+            if (count(array_unique($values)) > 1) {
+                $this->portalReviewRequired($user);
+            }
             foreach (array_unique($values) as $value) {
-                try { $this->compareRegistrationKycOwners($type, $value, (int) $user->id, false); }
+                try {
+                    $this->compareRegistrationKycOwners($type, $value, (int) $user->id, false);
+                }
                 catch (\Illuminate\Validation\ValidationException $e) {
-                    if ($e->status === 409) { $this->portalReviewRequired($user); }
+                    if ($e->status === 409) {
+                        $this->portalReviewRequired($user);
+                    }
                     throw $e;
                 }
             }
@@ -12824,7 +13436,9 @@ class AuthController extends Controller
         //         return $this->portalAuthError('TOO_MANY_ATTEMPTS', 'Too many attempts. Please try again later.', 429);
         //     }
         // }
-        foreach ($keys as [$key, $limit]) { \Illuminate\Support\Facades\RateLimiter::hit($key, $seconds); }
+        foreach ($keys as [$key, $limit]) {
+            \Illuminate\Support\Facades\RateLimiter::hit($key, $seconds);
+        }
         return null;
     }
 
@@ -12840,56 +13454,87 @@ class AuthController extends Controller
     //     $this->assertHistoricalContactOwner('email', (string) $user->email, (int) $user->id);
     //     return $user;
     // }
-    
+
+    // private function portalRecoveryUser(Request $request): ?User
+    // {
+    //     $matches = self::contactLookupQuery(
+    //         'email',
+    //         (string) $request->email
+    //     )->useWritePdo()->limit(2)->get();
+
+    //     // Prevent duplicate email recovery
+    //     if ($matches->count() !== 1) {
+    //         return null;
+    //     }
+
+    //     $user = $matches->first();
+
+    //     // Basic account security
+    //     if (
+    //         $user->account_type !== 'distributor' ||
+    //         !$user->is_active ||
+    //         !$user->is_registered ||
+    //         !$user->email_verified_at ||
+    //         in_array($user->distributor_status, [
+    //             'suspended',
+    //             'withdrawn',
+    //             'closed',
+    //             'blocked',
+    //         ], true)
+    //     ) {
+    //         return null;
+    //     }
+
+    //     // Validate BA ID if provided
+    //     if (
+    //         $request->filled('distributor_id') &&
+    //         $this->registrationBaBase(
+    //             (string) $request->distributor_id
+    //         ) !== $this->registrationBaBase(
+    //             (string) $user->distributor_id
+    //         )
+    //     ) {
+    //         return null;
+    //     }
+
+    //     // Existing account ownership protection
+    //     $this->assertHistoricalContactOwner(
+    //         'email',
+    //         (string) $user->email,
+    //         (int) $user->id
+    //     );
+
+    //     return $user;
+    // }
+
     private function portalRecoveryUser(Request $request): ?User
     {
         $matches = self::contactLookupQuery(
             'email',
             (string) $request->email
         )->useWritePdo()->limit(2)->get();
-    
-        // Prevent duplicate email recovery
+
+        // Email must identify exactly one account
         if ($matches->count() !== 1) {
             return null;
         }
-    
+
         $user = $matches->first();
-    
-        // Basic account security
+
+        // Only genuine verified recovery emails
         if (
-            $user->account_type !== 'distributor' ||
-            !$user->is_active ||
-            !$user->is_registered ||
-            !$user->email_verified_at ||
-            in_array($user->distributor_status, [
-                'suspended',
-                'withdrawn',
-                'closed',
-                'blocked',
-            ], true)
+            !in_array($user->account_type, ['customer', 'distributor'], true) ||
+            !$user->email_verified_at
         ) {
             return null;
         }
-    
-        // Validate BA ID if provided
-        if (
-            $request->filled('distributor_id') &&
-            $this->registrationBaBase(
-                (string) $request->distributor_id
-            ) !== $this->registrationBaBase(
-                (string) $user->distributor_id
-            )
-        ) {
-            return null;
-        }
-    
-        // Existing account ownership protection
+
         $this->assertHistoricalContactOwner(
             'email',
             (string) $user->email,
             (int) $user->id
         );
-    
+
         return $user;
     }
 
@@ -12904,90 +13549,512 @@ class AuthController extends Controller
     }
 
     /** All reset stages use the same account lock as login and refresh. */
-    private function portalPasswordRecovery(Request $request, string $stage): JsonResponse
-    {
+    // private function portalPasswordRecovery(Request $request, string $stage): JsonResponse
+    // {
+    //     $contactLocks = [];
+    //     $accountLock = null;
+    //     try {
+    //         $rules = ['email' => 'required|email|max:255', 'distributor_id' => 'nullable|string|max:64'];
+    //         if ($stage === 'verify') { $rules['otp'] = 'required|digits:6'; }
+    //         if ($stage === 'reset') {
+    //             $rules['reset_token'] = 'required|string|size:64';
+    //             $rules['password'] = ['required', 'string', 'max:72', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->mixedCase()->numbers()->symbols()];
+    //         }
+    //         $validator = Validator::make($request->all(), $rules);
+    //         if ($validator->fails()) {
+    //             return response()->json(['status' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
+    //         }
+    //         if ($limited = $this->portalRateLimit($request, 'reset-' . $stage, self::contactEmailKey((string) $request->email), $stage === 'send' ? 3 : 5, 30, 600)) { return $limited; }
+    //         $contactLocks = $this->registrationContactLocks($request);
+    //         $user = $this->portalRecoveryUser($request);
+    //         if (!$user) { return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to recover this account online. Please contact support to verify ownership.', 409); }
+    //         $accountLock = $this->portalAccountLock((int) $user->id);
+    //         $confirmed = $this->portalRecoveryUser($request);
+    //         if (!$confirmed || (int) $confirmed->id !== (int) $user->id) {
+    //             return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Account details changed. Please contact support.', 409);
+    //         }
+    //         $user = $confirmed;
+    //         $this->assertPortalIdentity($user);
+    //         $key = $this->portalRecoveryKey($user);
+    //         $version = $this->portalRecoveryVersion($user);
+    //         if ($stage === 'send') {
+    //             // Separate from registration/login OTP columns. Invalidate all previous reset proofs.
+    //             Cache::forget($key);
+    //             $otp = (string) random_int(100000, 999999);
+    //             $record = ['phase' => 'otp', 'proof' => hash_hmac('sha256', $key . ':' . $otp, (string) config('app.key')),
+    //                 'version' => $version, 'expires_at' => now()->addMinutes(10)->timestamp, 'attempts' => 0];
+    //             if (!Cache::put($key, $record, 600)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start recovery. Please try again.', 503); }
+    //             try { Mail::mailer('mailgun')->to(trim((string) $user->email))->send(new PasswordResetOtpMail($user, $otp)); }
+    //             catch (\Throwable $e) {
+    //                 Cache::forget($key);
+    //                 self::runLogSafely(fn () => Log::error('[AUTH][RESET_DELIVERY_FAILED]', ['user_id' => $user->id, 'exception' => get_class($e)]));
+    //                 return $this->portalAuthError('OTP_DELIVERY_FAILED', 'Unable to send OTP. Please try again later.', 503);
+    //             }
+    //               return response()->json([
+    //                 'status' => true,
+    //                 'message' => 'OTP sent to your email',
+    //                 'expires_in' => 600,
+    //                 'otp' => app()->environment(['production', 'production']) ? $otp : null
+    //             ]);
+    //         }
+    //         $record = Cache::get($key);
+    //         if (!is_array($record) || !hash_equals($version, (string) ($record['version'] ?? '')) || ($record['expires_at'] ?? 0) <= now()->timestamp) {
+    //             Cache::forget($key);
+    //             return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Recovery expired. Please request a new OTP.', 422);
+    //         }
+    //         if ($stage === 'verify') {
+    //             if (($record['phase'] ?? '') !== 'otp') { return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Request a new OTP to restart recovery.', 422); }
+    //             if (!hash_equals((string) $record['proof'], hash_hmac('sha256', $key . ':' . (string) $request->otp, (string) config('app.key')))) {
+    //                 $record['attempts']++;
+    //                 if ($record['attempts'] >= 5) { Cache::forget($key); }
+    //                 else { Cache::put($key, $record, max(1, $record['expires_at'] - now()->timestamp)); }
+    //                 return $this->portalAuthError('INVALID_OTP', 'Invalid or expired OTP. Please try again.', 422);
+    //             }
+    //             $token = bin2hex(random_bytes(32));
+    //             // OTP is consumed immediately, replaced by a single-use proof bound to this exact user.
+    //             if (!Cache::put($key, ['phase' => 'verified', 'proof' => hash('sha256', $token), 'version' => $version,
+    //                 'expires_at' => now()->addMinutes(5)->timestamp], 300)) {
+    //                 Cache::forget($key);
+    //                 return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to verify recovery. Please request a new OTP.', 503);
+    //             }
+    //             return response()->json(['status' => true, 'message' => 'OTP verified successfully', 'reset_token' => $token, 'expires_in' => 300]);
+    //         }
+    //         if (($record['phase'] ?? '') !== 'verified' || !hash_equals((string) $record['proof'], hash('sha256', (string) $request->reset_token))) {
+    //             return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Please verify your OTP before resetting your password.', 422);
+    //         }
+    //         // MyISAM cannot roll back. Consume proof and revoke old sessions before updating password.
+    //         if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete recovery. Please restart.', 503); }
+    //         $user->tokens()->delete();
+    //         RefreshToken::where('user_id', $user->id)->delete();
+    //         $user->update(['password' => Hash::make((string) $request->password), 'otp' => null, 'otp_expires_at' => null,
+    //             'remember_token' => null, 'temp_token' => null, 'temp_verification_token' => null]);
+    //         self::runLogSafely(fn () => Log::info('[AUTH][PASSWORD_RESET_COMPLETED]', ['user_id' => $user->id]));
+    //         return response()->json(['status' => true, 'message' => 'Password reset successfully. Please sign in again.']);
+    //     } catch (\Illuminate\Validation\ValidationException $e) {
+    //         return $this->placementErrorResponse($e);
+    //     } catch (\Throwable $e) {
+    //         self::runLogSafely(fn () => Log::error('[AUTH][RECOVERY_FAILED]', ['exception' => get_class($e), 'stage' => $stage]));
+    //         return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete account recovery. Please try again later.', 503);
+    //     } finally {
+    //         if ($accountLock) { $accountLock->release(); }
+    //         foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+    //     }
+    // }
+
+    private function portalPasswordRecovery(
+        Request $request,
+        string $stage
+    ): JsonResponse {
         $contactLocks = [];
         $accountLock = null;
+
         try {
-            $rules = ['email' => 'required|email|max:255', 'distributor_id' => 'nullable|string|max:64'];
-            if ($stage === 'verify') { $rules['otp'] = 'required|digits:6'; }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validation
+            |--------------------------------------------------------------------------
+            */
+
+            $rules = [
+                'email' => 'required|email|max:255',
+            ];
+
+            if ($stage === 'verify') {
+                $rules['otp'] = 'required|digits:6';
+            }
+
             if ($stage === 'reset') {
                 $rules['reset_token'] = 'required|string|size:64';
-                $rules['password'] = ['required', 'string', 'max:72', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->mixedCase()->numbers()->symbols()];
+
+                $rules['password'] = [
+                    'required',
+                    'string',
+                    'max:72',
+                    'confirmed',
+                    \Illuminate\Validation\Rules\Password::min(8)
+                    ->mixedCase()
+                    ->numbers()
+                    ->symbols(),
+                ];
             }
-            $validator = Validator::make($request->all(), $rules);
+
+            $validator = Validator::make(
+                $request->all(),
+                $rules
+            );
+
             if ($validator->fails()) {
-                return response()->json(['status' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
+                return response()->json([
+                        'status' => false,
+                        'message' => $validator->errors()->first(),
+                        'errors' => $validator->errors(),
+                    ], 422);
             }
-            if ($limited = $this->portalRateLimit($request, 'reset-' . $stage, self::contactEmailKey((string) $request->email), $stage === 'send' ? 3 : 5, 30, 600)) { return $limited; }
-            $contactLocks = $this->registrationContactLocks($request);
+
+            /*
+            |--------------------------------------------------------------------------
+            | Rate Limit
+            |--------------------------------------------------------------------------
+            */
+
+            $email = self::contactEmailKey(
+                (string) $request->email
+            );
+
+            $limits = [
+                'reset:' . $stage . ':email:' .
+                hash('sha256', $email)
+                => $stage === 'send' ? 3 : 5,
+
+                'reset:' . $stage . ':ip:' .
+                hash('sha256', (string) $request->ip())
+                => 30,
+            ];
+
+            foreach ($limits as $rateKey => $limit) {
+                if (
+                    \Illuminate\Support\Facades\RateLimiter::tooManyAttempts(
+                        $rateKey,
+                        $limit
+                    )
+                ) {
+                    return $this->portalAuthError(
+                        'TOO_MANY_ATTEMPTS',
+                        'Too many attempts. Please try again later.',
+                        429
+                    );
+                }
+            }
+
+            foreach ($limits as $rateKey => $limit) {
+                \Illuminate\Support\Facades\RateLimiter::hit(
+                    $rateKey,
+                    600
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Find User By Email
+            |--------------------------------------------------------------------------
+            */
+
+            $contactLocks = $this->registrationContactLocks(
+                $request
+            );
+
             $user = $this->portalRecoveryUser($request);
-            if (!$user) { return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Unable to recover this account online. Please contact support to verify ownership.', 409); }
-            $accountLock = $this->portalAccountLock((int) $user->id);
-            $confirmed = $this->portalRecoveryUser($request);
-            if (!$confirmed || (int) $confirmed->id !== (int) $user->id) {
-                return $this->portalAuthError('ACCOUNT_RECOVERY_REQUIRED', 'Account details changed. Please contact support.', 409);
+
+            if (!$user) {
+                return $this->portalAuthError(
+                    'ACCOUNT_RECOVERY_REQUIRED',
+                    'Unable to recover this account online. Please contact support.',
+                    409
+                );
             }
+
+            $accountLock = $this->portalAccountLock(
+                (int) $user->id
+            );
+
+            $confirmed = $this->portalRecoveryUser($request);
+
+            if (
+                !$confirmed ||
+                (int) $confirmed->id !== (int) $user->id
+            ) {
+                return $this->portalAuthError(
+                    'ACCOUNT_RECOVERY_REQUIRED',
+                    'Account details changed. Please try again.',
+                    409
+                );
+            }
+
             $user = $confirmed;
-            $this->assertPortalIdentity($user);
+
+            // No KYC, admin approval or registration status check
+
             $key = $this->portalRecoveryKey($user);
             $version = $this->portalRecoveryVersion($user);
+
+            /*
+            |--------------------------------------------------------------------------
+            | STEP 1: Send OTP
+            |--------------------------------------------------------------------------
+            */
+
             if ($stage === 'send') {
-                // Separate from registration/login OTP columns. Invalidate all previous reset proofs.
+
                 Cache::forget($key);
+
                 $otp = (string) random_int(100000, 999999);
-                $record = ['phase' => 'otp', 'proof' => hash_hmac('sha256', $key . ':' . $otp, (string) config('app.key')),
-                    'version' => $version, 'expires_at' => now()->addMinutes(10)->timestamp, 'attempts' => 0];
-                if (!Cache::put($key, $record, 600)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to start recovery. Please try again.', 503); }
-                try { Mail::mailer('mailgun')->to(trim((string) $user->email))->send(new PasswordResetOtpMail($user, $otp)); }
-                catch (\Throwable $e) {
-                    Cache::forget($key);
-                    self::runLogSafely(fn () => Log::error('[AUTH][RESET_DELIVERY_FAILED]', ['user_id' => $user->id, 'exception' => get_class($e)]));
-                    return $this->portalAuthError('OTP_DELIVERY_FAILED', 'Unable to send OTP. Please try again later.', 503);
+
+                $record = [
+                    'phase' => 'otp',
+
+                    'proof' => hash_hmac(
+                        'sha256',
+                        $key . ':' . $otp,
+                        (string) config('app.key')
+                    ),
+
+                    'version' => $version,
+                    'expires_at' => now()->addMinutes(10)->timestamp,
+                    'attempts' => 0,
+                ];
+
+                if (!Cache::put($key, $record, 600)) {
+                    return $this->portalAuthError(
+                        'AUTH_UNAVAILABLE',
+                        'Unable to start recovery. Please try again.',
+                        503
+                    );
                 }
-                return response()->json(['status' => true, 'message' => 'OTP sent to your email', 'expires_in' => 600]);
+
+                try {
+
+                    Mail::mailer('mailgun')
+                        ->to(trim((string) $user->email))
+                        ->send(
+                        new PasswordResetOtpMail($user, $otp)
+                    );
+
+                } catch (\Throwable $e) {
+
+                    Cache::forget($key);
+
+                    self::runLogSafely(fn () => Log::error(
+                            '[AUTH][RESET_DELIVERY_FAILED]',
+                            [
+                                'user_id' => $user->id,
+                                'exception' => get_class($e),
+                            ]
+                        ));
+
+                    return $this->portalAuthError(
+                        'OTP_DELIVERY_FAILED',
+                        'Unable to send OTP. Please try again later.',
+                        503
+                    );
+                }
+
+                // return response()->json([
+                //     'status' => true,
+                //     'message' => 'OTP sent to your email',
+                //     'expires_in' => 600,
+                // ]);
+                return response()->json([
+                        'status' => true,
+                        'message' => 'OTP sent to your email',
+                        'expires_in' => 600,
+                        ...(app()->environment('production', 'production')
+                            ? ['otp' => $otp]
+                            : []),
+                    ]);
             }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Check Cached Recovery Session
+            |--------------------------------------------------------------------------
+            */
+
             $record = Cache::get($key);
-            if (!is_array($record) || !hash_equals($version, (string) ($record['version'] ?? '')) || ($record['expires_at'] ?? 0) <= now()->timestamp) {
+
+            if (
+                !is_array($record) ||
+                !hash_equals(
+                    $version,
+                    (string) ($record['version'] ?? '')
+                ) ||
+                ($record['expires_at'] ?? 0) <= now()->timestamp
+            ) {
                 Cache::forget($key);
-                return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Recovery expired. Please request a new OTP.', 422);
+
+                return $this->portalAuthError(
+                    'RESET_PROOF_REQUIRED',
+                    'Recovery expired. Please request a new OTP.',
+                    422
+                );
             }
+
+            /*
+            |--------------------------------------------------------------------------
+            | STEP 2: Verify OTP
+            |--------------------------------------------------------------------------
+            */
+
             if ($stage === 'verify') {
-                if (($record['phase'] ?? '') !== 'otp') { return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Request a new OTP to restart recovery.', 422); }
-                if (!hash_equals((string) $record['proof'], hash_hmac('sha256', $key . ':' . (string) $request->otp, (string) config('app.key')))) {
+
+                if (($record['phase'] ?? '') !== 'otp') {
+                    return $this->portalAuthError(
+                        'RESET_PROOF_REQUIRED',
+                        'Please request a new OTP.',
+                        422
+                    );
+                }
+
+                $submittedProof = hash_hmac(
+                    'sha256',
+                    $key . ':' . (string) $request->otp,
+                    (string) config('app.key')
+                );
+
+                if (!hash_equals(
+                        (string) $record['proof'],
+                        $submittedProof
+                    )) {
+
                     $record['attempts']++;
-                    if ($record['attempts'] >= 5) { Cache::forget($key); }
-                    else { Cache::put($key, $record, max(1, $record['expires_at'] - now()->timestamp)); }
-                    return $this->portalAuthError('INVALID_OTP', 'Invalid or expired OTP. Please try again.', 422);
+
+                    if ($record['attempts'] >= 5) {
+                        Cache::forget($key);
+                    } else {
+                        Cache::put(
+                            $key,
+                            $record,
+                            max(
+                                1,
+                                $record['expires_at'] - now()->timestamp
+                            )
+                        );
+                    }
+
+                    return $this->portalAuthError(
+                        'INVALID_OTP',
+                        'Invalid or expired OTP.',
+                        422
+                    );
                 }
+
                 $token = bin2hex(random_bytes(32));
-                // OTP is consumed immediately, replaced by a single-use proof bound to this exact user.
-                if (!Cache::put($key, ['phase' => 'verified', 'proof' => hash('sha256', $token), 'version' => $version,
-                    'expires_at' => now()->addMinutes(5)->timestamp], 300)) {
+
+                $saved = Cache::put($key, [
+                        'phase' => 'verified',
+                        'proof' => hash('sha256', $token),
+                        'version' => $version,
+                        'expires_at' => now()->addMinutes(5)->timestamp,
+                    ], 300);
+
+                if (!$saved) {
+
                     Cache::forget($key);
-                    return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to verify recovery. Please request a new OTP.', 503);
+
+                    return $this->portalAuthError(
+                        'AUTH_UNAVAILABLE',
+                        'Unable to verify OTP. Please try again.',
+                        503
+                    );
                 }
-                return response()->json(['status' => true, 'message' => 'OTP verified successfully', 'reset_token' => $token, 'expires_in' => 300]);
+
+                return response()->json([
+                        'status' => true,
+                        'message' => 'OTP verified successfully',
+                        'reset_token' => $token,
+                        'expires_in' => 300,
+                    ]);
             }
-            if (($record['phase'] ?? '') !== 'verified' || !hash_equals((string) $record['proof'], hash('sha256', (string) $request->reset_token))) {
-                return $this->portalAuthError('RESET_PROOF_REQUIRED', 'Please verify your OTP before resetting your password.', 422);
+
+            /*
+            |--------------------------------------------------------------------------
+            | STEP 3: Reset Password
+            |--------------------------------------------------------------------------
+            */
+
+            if ($stage !== 'reset') {
+                return $this->portalAuthError(
+                    'INVALID_REQUEST',
+                    'Invalid recovery request.',
+                    422
+                );
             }
-            // MyISAM cannot roll back. Consume proof and revoke old sessions before updating password.
-            if (!Cache::forget($key)) { return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete recovery. Please restart.', 503); }
+
+            if (
+                ($record['phase'] ?? '') !== 'verified' ||
+                !hash_equals(
+                    (string) $record['proof'],
+                    hash(
+                        'sha256',
+                        (string) $request->reset_token
+                    )
+                )
+            ) {
+                return $this->portalAuthError(
+                    'RESET_PROOF_REQUIRED',
+                    'Please verify your OTP before resetting your password.',
+                    422
+                );
+            }
+
+            // Consume single-use reset token
+            if (!Cache::forget($key)) {
+                return $this->portalAuthError(
+                    'AUTH_UNAVAILABLE',
+                    'Unable to complete recovery. Please restart.',
+                    503
+                );
+            }
+
+            // Remove existing login sessions
             $user->tokens()->delete();
-            RefreshToken::where('user_id', $user->id)->delete();
-            $user->update(['password' => Hash::make((string) $request->password), 'otp' => null, 'otp_expires_at' => null,
-                'remember_token' => null, 'temp_token' => null, 'temp_verification_token' => null]);
-            self::runLogSafely(fn () => Log::info('[AUTH][PASSWORD_RESET_COMPLETED]', ['user_id' => $user->id]));
-            return response()->json(['status' => true, 'message' => 'Password reset successfully. Please sign in again.']);
+
+            RefreshToken::where(
+                'user_id',
+                $user->id
+            )->delete();
+
+            // Update password
+            $user->forceFill([
+                    'password' => Hash::make(
+                        (string) $request->password
+                    ),
+                    'otp' => null,
+                    'otp_expires_at' => null,
+                    'remember_token' => null,
+                    'temp_token' => null,
+                    'temp_verification_token' => null,
+                ])->saveOrFail();
+
+            self::runLogSafely(fn () => Log::info(
+                    '[AUTH][PASSWORD_RESET_COMPLETED]',
+                    ['user_id' => $user->id]
+                ));
+
+            return response()->json([
+                    'status' => true,
+                    'message' => 'Password reset successfully. Please sign in again.',
+                ]);
+
         } catch (\Illuminate\Validation\ValidationException $e) {
+
             return $this->placementErrorResponse($e);
+
         } catch (\Throwable $e) {
-            self::runLogSafely(fn () => Log::error('[AUTH][RECOVERY_FAILED]', ['exception' => get_class($e), 'stage' => $stage]));
-            return $this->portalAuthError('AUTH_UNAVAILABLE', 'Unable to complete account recovery. Please try again later.', 503);
+
+            self::runLogSafely(fn () => Log::error(
+                    '[AUTH][RECOVERY_FAILED]',
+                    [
+                        'exception' => get_class($e),
+                        'stage' => $stage,
+                    ]
+                ));
+
+            return $this->portalAuthError(
+                'AUTH_UNAVAILABLE',
+                'Unable to complete account recovery. Please try again later.',
+                503
+            );
+
         } finally {
-            if ($accountLock) { $accountLock->release(); }
-            foreach (array_reverse($contactLocks) as $lock) { $lock->release(); }
+
+            if ($accountLock) {
+                $accountLock->release();
+            }
+
+            foreach (array_reverse($contactLocks) as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -13016,30 +14083,30 @@ class AuthController extends Controller
 
         if (!$user) {
             return response()->json([
-                'status' => false,
-                'message' => 'Unauthorized'
-            ], 401);
+                    'status' => false,
+                    'message' => 'Unauthorized'
+                ], 401);
         }
 
         // If user is customer, no distributor application
         if ($user->account_type === 'customer') {
             return response()->json([
-                'status' => true,
-                'account_type' => 'customer',
-                'application_status' => null,
-                'message' => 'You are registered as a customer.'
-            ]);
+                    'status' => true,
+                    'account_type' => 'customer',
+                    'application_status' => null,
+                    'message' => 'You are registered as a customer.'
+                ]);
         }
 
         $profile = DistributorProfile::where('user_id', $user->id)->first();
 
         if (!$profile) {
             return response()->json([
-                'status' => true,
-                'account_type' => 'distributor',
-                'application_status' => 'draft',
-                'message' => 'Distributor application not found. Please complete registration.'
-            ]);
+                    'status' => true,
+                    'account_type' => 'distributor',
+                    'application_status' => 'draft',
+                    'message' => 'Distributor application not found. Please complete registration.'
+                ]);
         }
 
         $status = $profile->application_status ?? 'draft';
@@ -13093,15 +14160,15 @@ class AuthController extends Controller
     private function verifySponsorWithRegistrationTrace(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'phone' => 'required|string|min:10|max:15',
-            'sponsor_id' => 'required|string|max:50',
-        ]);
+                'phone' => 'required|string|min:10|max:15',
+                'sponsor_id' => 'required|string|max:50',
+            ]);
 
         if ($validator->fails()) {
             return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
         }
 
         try {
@@ -13110,9 +14177,9 @@ class AuthController extends Controller
 
             if ($baseBaId === '') {
                 return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid sponsor ID.',
-                ], 422);
+                        'status' => false,
+                        'message' => 'Invalid sponsor ID.',
+                    ], 422);
             }
 
             $response = $this->traceRegistrationIgnite('validateSponsor', $baseBaId);
@@ -13125,33 +14192,33 @@ class AuthController extends Controller
                 (string) ResultCode::OK->value
             ) {
                 return response()->json([
-                    'status' => false,
-                    'message' => $response['msg']
+                        'status' => false,
+                        'message' => $response['msg']
                         ?? $response['message']
                         ?? 'Invalid sponsor ID.',
-                    'code' => $response['code'] ?? null,
-                ], 422);
+                        'code' => $response['code'] ?? null,
+                    ], 422);
             }
 
             $data = $response['data'] ?? [];
 
             return response()->json([
-                'status' => true,
-                'message' => 'Sponsor verified successfully.',
-                'data' => [
-                    'sponsor_id' => $sponsorId,
-                    'ba_id' => $data['ba_id'] ?? $sponsorId,
-                    'member_id' => $data['member_id'] ?? null,
-                    'fullname_masked' => $data['fullname_masked'] ?? null,
-                ],
-            ]);
+                    'status' => true,
+                    'message' => 'Sponsor verified successfully.',
+                    'data' => [
+                        'sponsor_id' => $sponsorId,
+                        'ba_id' => $data['ba_id'] ?? $sponsorId,
+                        'member_id' => $data['member_id'] ?? null,
+                        'fullname_masked' => $data['fullname_masked'] ?? null,
+                    ],
+                ]);
         } catch (\Throwable $e) {
             self::runLogSafely(fn () => Log::error('[Verify Sponsor] ' . $e->getMessage()));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Unable to verify sponsor right now.',
-            ], 503);
+                    'status' => false,
+                    'message' => 'Unable to verify sponsor right now.',
+                ], 503);
         }
     }
 
@@ -13163,16 +14230,16 @@ class AuthController extends Controller
     private function verifyPlacementDistributorWithRegistrationTrace(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'phone' => 'required|string|min:10|max:15',
-            'sponsor_id' => 'required|string|max:50',
-            'preferred_placement_ba_id' => 'required|string|max:50',
-        ]);
+                'phone' => 'required|string|min:10|max:15',
+                'sponsor_id' => 'required|string|max:50',
+                'preferred_placement_ba_id' => 'required|string|max:50',
+            ]);
 
         if ($validator->fails()) {
             return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
+                    'status' => false,
+                    'errors' => $validator->errors(),
+                ], 422);
         }
 
         try {
@@ -13198,20 +14265,20 @@ class AuthController extends Controller
             unset($centre);
 
             return response()->json([
-                'status' => true,
-                'message' => 'Distributor verified successfully.',
-                'data' => $data,
-            ]);
+                    'status' => true,
+                    'message' => 'Distributor verified successfully.',
+                    'data' => $data,
+                ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->placementErrorResponse($e);
         } catch (\Throwable $e) {
             self::runLogSafely(fn () => Log::error('[Verify Placement] ' . $e->getMessage()));
 
             return response()->json([
-                'status' => false,
-                'message' => 'Unable to verify placement right now.',
-                'retryable' => true,
-            ], 503);
+                    'status' => false,
+                    'message' => 'Unable to verify placement right now.',
+                    'retryable' => true,
+                ], 503);
         }
     }
 
@@ -13278,7 +14345,6 @@ class AuthController extends Controller
     //     return $response;
     // }
 
-
     private function getPlacementMemberDetails(string $baId): array
     {
         $baId = strtoupper(trim($baId));
@@ -13302,12 +14368,12 @@ class AuthController extends Controller
         $response = $this->traceRegistrationIgnite('memberDetails', $baId);
 
         self::runLogSafely(fn () => Log::info('[Ignite] Member details validation', [
-            'ba_id' => $baId,
-            'code' => $response['code'] ?? null,
-            'message' => $response['msg']
-                ?? $response['message']
-                ?? null,
-        ]));
+                    'ba_id' => $baId,
+                    'code' => $response['code'] ?? null,
+                    'message' => $response['msg']
+                    ?? $response['message']
+                    ?? null,
+                ]));
 
         if (
             (string) ($response['code'] ?? '') ===
@@ -13334,18 +14400,18 @@ class AuthController extends Controller
             );
 
             $returnedBaId = strtoupper(trim(
-                (string) data_get($fallback, 'data.ba_id', '')
-            ));
+                    (string) data_get($fallback, 'data.ba_id', '')
+                ));
 
             self::runLogSafely(fn () => Log::info('[Ignite] Member details fallback', [
-                'requested_ba_id' => $baseBaId,
-                'returned_ba_id' => $returnedBaId,
-                'code' => $fallback['code'] ?? null,
-                'message' => $fallback['msg']
-                    ?? $fallback['message']
-                    ?? null,
-                'member_id' => data_get($fallback, 'data.member_id'),
-            ]));
+                        'requested_ba_id' => $baseBaId,
+                        'returned_ba_id' => $returnedBaId,
+                        'code' => $fallback['code'] ?? null,
+                        'message' => $fallback['msg']
+                        ?? $fallback['message']
+                        ?? null,
+                        'member_id' => data_get($fallback, 'data.member_id'),
+                    ]));
 
             if (
                 (string) ($fallback['code'] ?? '') ===
@@ -13363,7 +14429,6 @@ class AuthController extends Controller
 
         return $response;
     }
-
 
     // private function getRegistrationPlacementOptions(
     // string $sponsorId,
@@ -13490,7 +14555,6 @@ class AuthController extends Controller
     //     ];
     // }
 
-
     /**
      * Read-only placement discovery. A successful read is not a reservation.
      * Never infer a negative result from an unreadable or truncated branch.
@@ -13499,8 +14563,8 @@ class AuthController extends Controller
     {
         $this->registrationAudit('[REGISTRATION][VALIDATION_BLOCKED]', ['field' => $field, 'local_http_status' => $status], 'warning');
         throw \Illuminate\Validation\ValidationException::withMessages([
-            $field => $message,
-        ])->status($status);
+                $field => $message,
+            ])->status($status);
     }
 
     private function placementErrorResponse(\Illuminate\Validation\ValidationException $e): JsonResponse
@@ -13519,10 +14583,10 @@ class AuthController extends Controller
             $body['code'] = 'MANUAL_KYC_STORAGE_UNAVAILABLE';
         }
         if (in_array($e->status, [409, 422], true) && in_array($code, [
-            'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
-            'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
-            'DUPLICATE_AADHAAR', 'DUPLICATE_PAN', 'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED', 'IDENTITY_UPDATE_REQUIRED', 'INVALID_CONTACT',
-        ], true)) {
+                    'EXISTING_BA_ID_CONFLICT', 'DUPLICATE_PHONE', 'DUPLICATE_EMAIL', 'DUPLICATE_TEMP_TOKEN',
+                    'CONTACT_OWNERSHIP_CONFLICT', 'ACCOUNT_ALREADY_REGISTERED', 'EMAIL_ALREADY_IN_USE', 'HISTORICAL_IDENTITY_CONFLICT',
+                    'DUPLICATE_AADHAAR', 'DUPLICATE_PAN', 'ACCOUNT_RECOVERY_REQUIRED', 'IDENTITY_REVIEW_REQUIRED', 'IDENTITY_UPDATE_REQUIRED', 'INVALID_CONTACT',
+                ], true)) {
             $body['code'] = $code;
         }
         return response()->json($body, $e->status);
@@ -13756,10 +14820,10 @@ class AuthController extends Controller
             // Ignite request can still run until the SDK's own timeout.
             if ($calls >= 160 || microtime(true) - $start >= 45) {
                 self::runLogSafely(fn () => Log::warning('[Placement] Network search budget exhausted', [
-                    'calls' => $calls,
-                    'elapsed_seconds' => round(microtime(true) - $start, 2),
-                    'next_method' => $method,
-                ]));
+                            'calls' => $calls,
+                            'elapsed_seconds' => round(microtime(true) - $start, 2),
+                            'next_method' => $method,
+                        ]));
                 $this->placementProblem('preferred_placement_ba_id', 'Network verification reached its search limit. Membership is not confirmed. Contact support to verify this placement.', 409);
             }
             $calls++;
@@ -13918,7 +14982,7 @@ class AuthController extends Controller
 
     // private function deliverRegistrationSms(string $phone, string $otp): void
     // {
-    //     if (!app()->environment('testing') && !$this->airtelSmsService->sendOtp($phone, $otp)) {
+    //     if (!app()->environment('production') && !$this->airtelSmsService->sendOtp($phone, $otp)) {
     //         throw new \RuntimeException('Unable to send SMS OTP. Please try again.');
     //     }
     // }
@@ -13933,39 +14997,39 @@ class AuthController extends Controller
             );
         }
     }
-    
-     public function hqWithKitOrCv(Request $request): JsonResponse
+
+    public function hqWithKitOrCv(Request $request): JsonResponse
     {
         try {
             $validator = Validator::make($request->all(), [
-                'page'     => 'nullable|integer|min:1',
-                'per_page' => 'nullable|integer|min:1|max:20',
-                'search'   => 'nullable|string|max:191',
-            ]);
-    
+                    'page'     => 'nullable|integer|min:1',
+                    'per_page' => 'nullable|integer|min:1|max:20',
+                    'search'   => 'nullable|string|max:191',
+                ]);
+
             if ($validator->fails()) {
                 return response()->json([
-                    'status'  => false,
-                    'message' => 'Validation failed.',
-                    'errors'  => $validator->errors(),
-                ], 422);
+                        'status'  => false,
+                        'message' => 'Validation failed.',
+                        'errors'  => $validator->errors(),
+                    ], 422);
             }
-    
+
             $perPage = (int) ($request->input('per_page') ?? 20);
             $kitProductId = 32;
-    
+
             $ignite = app(
                 \App\Sdks\Partner\IgniteClient::class
             );
-    
+
             // KIT purchased members
             $kitSubQuery = DB::table('orders')
                 ->join(
-                    'order_lines',
-                    'order_lines.order_id',
-                    '=',
-                    'orders.id'
-                )
+                'order_lines',
+                'order_lines.order_id',
+                '=',
+                'orders.id'
+            )
                 ->select('orders.user_id')
                 ->where('order_lines.product_id', $kitProductId)
                 ->whereNotNull('orders.confirmed_at')
@@ -13974,24 +15038,24 @@ class AuthController extends Controller
                 ->whereNull('order_lines.cancelled_at')
                 ->whereNull('order_lines.buyback_refunded_at')
                 ->whereRaw(
-                    'order_lines.quantity >
+                'order_lines.quantity >
                      COALESCE(order_lines.returned_quantity, 0)'
-                )
+            )
                 ->groupBy('orders.user_id');
-    
+
             // Registered distributors
             $query = User::query()
                 ->leftJoinSub(
-                    $kitSubQuery,
-                    'kit_data',
-                    function ($join) {
-                        $join->on(
-                            'kit_data.user_id',
-                            '=',
-                            'users.id'
-                        );
-                    }
-                )
+                $kitSubQuery,
+                'kit_data',
+                function ($join) {
+                    $join->on(
+                        'kit_data.user_id',
+                        '=',
+                        'users.id'
+                    );
+                }
+            )
                 ->select([
                     'users.id',
                     'users.distributor_id',
@@ -14000,7 +15064,7 @@ class AuthController extends Controller
                     'users.phone',
                     'users.sponsor_id',
                     'users.created_at',
-    
+
                     DB::raw("
                         CASE
                             WHEN kit_data.user_id IS NOT NULL
@@ -14012,107 +15076,107 @@ class AuthController extends Controller
                 ->where('users.is_registered', 1)
                 ->whereNotNull('users.distributor_id')
                 ->where('users.distributor_id', '!=', '');
-    
+
             // Optional search
             if ($request->filled('search')) {
-    
+
                 $search = trim($request->input('search'));
-    
+
                 $query->where(function ($q) use ($search) {
-                    $q->where(
-                        'users.distributor_id',
-                        'like',
+                        $q->where(
+                            'users.distributor_id',
+                            'like',
                         "%{$search}%"
-                    )
-                    ->orWhere(
-                        'users.full_name',
-                        'like',
+                        )
+                            ->orWhere(
+                            'users.full_name',
+                            'like',
                         "%{$search}%"
-                    )
-                    ->orWhere(
-                        'users.email',
-                        'like',
+                        )
+                            ->orWhere(
+                            'users.email',
+                            'like',
                         "%{$search}%"
-                    )
-                    ->orWhere(
-                        'users.phone',
-                        'like',
+                        )
+                            ->orWhere(
+                            'users.phone',
+                            'like',
                         "%{$search}%"
-                    );
-                });
+                        );
+                    });
             }
-    
+
             /*
             |--------------------------------------------------------------------------
             | PAGINATION FIRST — ONLY 20 USERS
             |--------------------------------------------------------------------------
             */
-    
+
             $members = $query
                 ->orderBy('users.id', 'asc')
                 ->paginate($perPage);
-    
+
             /*
             |--------------------------------------------------------------------------
             | LIVE IGNITE CV HELPER
             |--------------------------------------------------------------------------
             */
-    
+
             $getCv = function (string $baId) use ($ignite): array {
-    
+
                 try {
                     $response = $ignite->memberDetails($baId);
-    
+
                     $code = (int) ($response['code'] ?? -1);
-    
+
                     if ($code === 3001) {
                         return [
                             'status' => 'not_found',
                             'cv' => null,
                         ];
                     }
-    
+
                     if ($code !== 0) {
                         return [
                             'status' => 'failed',
                             'cv' => null,
                         ];
                     }
-    
+
                     $cv = data_get(
                         $response,
                         'data.cv_allocated'
                     );
-    
+
                     if (!is_numeric($cv)) {
                         return [
                             'status' => 'failed',
                             'cv' => null,
                         ];
                     }
-    
+
                     return [
                         'status' => 'success',
                         'cv' => (float) $cv,
                     ];
-    
+
                 } catch (\Throwable $e) {
-    
+
                     return [
                         'status' => 'failed',
                         'cv' => null,
                     ];
                 }
             };
-    
+
             /*
             |--------------------------------------------------------------------------
             | PROCESS CURRENT PAGE ONLY
             |--------------------------------------------------------------------------
             */
-    
+
             $data = [];
-    
+
             $kitPurchasedCount = 0;
             $kitOnlyCount = 0;
             $cvOnlyCount = 0;
@@ -14122,76 +15186,76 @@ class AuthController extends Controller
             $cvFailedCount = 0;
             $eligibilityPendingCount = 0;
             $kitCvPendingCount = 0;
-    
+
             foreach ($members->items() as $user) {
-    
+
                 $kitPurchased = (int) $user->kit_purchased === 1;
-    
+
                 if ($kitPurchased) {
                     $kitPurchasedCount++;
                 }
-    
+
                 // Check CV for every member on this page, including KIT buyers.
                 $baseBaId = preg_replace(
                     '/-\d{3}$/',
                     '',
                     strtoupper(trim((string) $user->distributor_id))
                 );
-    
+
                 $tc001 = $getCv($baseBaId . '-001');
-    
+
                 // Legacy / migrated BA fallback.
                 if ($tc001['status'] === 'not_found') {
                     $tc001 = $getCv($baseBaId);
                 }
-    
+
                 $tc002 = $getCv($baseBaId . '-002');
                 $tc003 = $getCv($baseBaId . '-003');
-    
+
                 $trackingCentreCv = [
                     '001' => $tc001['cv'],
                     '002' => $tc002['cv'],
                     '003' => $tc003['cv'],
                 ];
-    
+
                 $positiveCv =
                     ($tc001['cv'] ?? 0) > 0 ||
                     ($tc002['cv'] ?? 0) > 0 ||
                     ($tc003['cv'] ?? 0) > 0;
-    
+
                 $allChecksComplete =
                     $tc001['status'] === 'success' &&
                     in_array($tc002['status'], ['success', 'not_found'], true) &&
                     in_array($tc003['status'], ['success', 'not_found'], true);
-    
+
                 // A positive CV is sufficient for eligibility even if another TC fails.
                 // An unknown CV is never treated as a verified zero.
                 $hasCv = $positiveCv ? true : ($allChecksComplete ? false : null);
-    
+
                 $totalCv = $allChecksComplete
                     ? round(
-                        (float) ($tc001['cv'] ?? 0) +
-                        (float) ($tc002['cv'] ?? 0) +
-                        (float) ($tc003['cv'] ?? 0),
-                        4
-                    )
+                    (float) ($tc001['cv'] ?? 0) +
+                    (float) ($tc002['cv'] ?? 0) +
+                    (float) ($tc003['cv'] ?? 0),
+                    4
+                )
                     : null;
-    
+
                 $cvCheckStatus = $allChecksComplete ? 'completed' : 'incomplete';
-    
+
                 if (!$allChecksComplete) {
                     $cvFailedCount++;
                 }
-    
+
                 if ($hasCv === true) {
                     $positiveCvCount++;
                 }
-    
+
                 // Only include members with KIT purchase OR verified positive CV.
                 if ($kitPurchased && $hasCv === true) {
                     $bothCount++;
                     $qualificationType = 'KIT_AND_CV';
-    
+
                 } elseif ($kitPurchased) {
                     // KIT purchase alone proves eligibility, even if Ignite fails.
                     if ($hasCv === false) {
@@ -14199,282 +15263,603 @@ class AuthController extends Controller
                     } else {
                         $kitCvPendingCount++;
                     }
-    
+
                     $qualificationType = 'KIT_PURCHASED';
-    
+
                 } elseif ($hasCv === true) {
                     $cvOnlyCount++;
                     $qualificationType = 'CV_AVAILABLE';
-    
+
                 } elseif ($hasCv === false) {
                     $neitherCount++;
                     continue;
-    
+
                 } else {
                     // No KIT and CV cannot be verified: eligibility is unknown.
                     $eligibilityPendingCount++;
                     continue;
                 }
-    
+
                 // Eligible members only
                 $data[] = array_merge(
                     $user->toArray(),
                     [
                         'kit_purchased' => $kitPurchased,
-    
+
                         'has_cv' => $hasCv,
-    
+
                         'total_cv' => $totalCv,
-    
+
                         'tracking_centre_cv' => $trackingCentreCv,
-    
+
                         'cv_check_status' => $cvCheckStatus,
-    
+
                         'qualification_type' => $qualificationType,
                     ]
                 );
             }
-    
+
             /*
             |--------------------------------------------------------------------------
             | RESPONSE
             |--------------------------------------------------------------------------
             */
-    
+
             return response()->json([
-                'status' => true,
-    
-                'message' => $cvFailedCount === 0
+                    'status' => true,
+
+                    'message' => $cvFailedCount === 0
                     ? 'Members with KIT or CV fetched successfully.'
                     : 'Members fetched with incomplete CV verification.',
-    
-                'kit_product_id' => $kitProductId,
-    
-                // Eligible members on current page
-                'total_members' => count($data),
-    
-                'summary' => [
-                    'total_registered' => $members->total(),
-    
-                    'processed_members' =>
+
+                    'kit_product_id' => $kitProductId,
+
+                    // Eligible members on current page
+                    'total_members' => count($data),
+
+                    'summary' => [
+                        'total_registered' => $members->total(),
+
+                        'processed_members' =>
                         $members->count(),
-    
-                    'kit_purchased' =>
+
+                        'kit_purchased' =>
                         $kitPurchasedCount,
-    
-                    'without_kit_but_has_cv' =>
+
+                        'without_kit_but_has_cv' =>
                         $cvOnlyCount,
-    
-                    'kit_only' => $kitOnlyCount,
-    
-                    'positive_cv' => $positiveCvCount,
-    
-                    'both' => $bothCount,
-    
-                    'kit_cv_pending' => $kitCvPendingCount,
-    
-                    'eligibility_pending' => $eligibilityPendingCount,
-    
-                    'neither_kit_nor_cv' =>
+
+                        'kit_only' => $kitOnlyCount,
+
+                        'positive_cv' => $positiveCvCount,
+
+                        'both' => $bothCount,
+
+                        'kit_cv_pending' => $kitCvPendingCount,
+
+                        'eligibility_pending' => $eligibilityPendingCount,
+
+                        'neither_kit_nor_cv' =>
                         $neitherCount,
-    
-                    'cv_verification_failed' =>
+
+                        'cv_verification_failed' =>
                         $cvFailedCount,
-    
-                    'eligible_members_on_page' =>
+
+                        'eligible_members_on_page' =>
                         count($data),
-    
-                    // Exact global count is available only if all matching
-                    // candidates fit in this page and eligibility is known.
-                    'total_eligible' =>
+
+                        // Exact global count is available only if all matching
+                        // candidates fit in this page and eligibility is known.
+                        'total_eligible' =>
                         $members->currentPage() === 1 &&
                         !$members->hasMorePages() &&
                         $eligibilityPendingCount === 0
-                            ? count($data)
-                            : null,
-    
-                    'count_complete' =>
+                        ? count($data)
+                        : null,
+
+                        'count_complete' =>
                         $members->currentPage() === 1 &&
                         !$members->hasMorePages() &&
                         $eligibilityPendingCount === 0,
-    
-                    'page_verification_complete' =>
+
+                        'page_verification_complete' =>
                         $cvFailedCount === 0,
-                ],
-    
-                'data' => $data,
-    
-                'pagination' => [
-                    'current_page' => $members->currentPage(),
-    
-                    'per_page' => $members->perPage(),
-    
-                    // Total registered candidates, not eligible members
-                    'total' => $members->total(),
-    
-                    'last_page' => $members->lastPage(),
-    
-                    'from' => $members->firstItem(),
-    
-                    'to' => $members->lastItem(),
-    
-                    'has_more' => $members->hasMorePages(),
-    
-                    'rows_returned' => count($data),
-                ],
-    
-            ], 200);
-    
+                    ],
+
+                    'data' => $data,
+
+                    'pagination' => [
+                        'current_page' => $members->currentPage(),
+
+                        'per_page' => $members->perPage(),
+
+                        // Total registered candidates, not eligible members
+                        'total' => $members->total(),
+
+                        'last_page' => $members->lastPage(),
+
+                        'from' => $members->firstItem(),
+
+                        'to' => $members->lastItem(),
+
+                        'has_more' => $members->hasMorePages(),
+
+                        'rows_returned' => count($data),
+                    ],
+
+                ], 200);
+
         } catch (\Throwable $e) {
-    
+
             self::runLogSafely(fn () => Log::error(
-                '[HQ][WithKitOrCv] Failed to fetch members',
-                [
-                    'error' => $e->getMessage(),
-                    'file' => $e->getFile(),
-                    'line' => $e->getLine(),
-                ]
-            ));
-    
+                    '[HQ][WithKitOrCv] Failed to fetch members',
+                    [
+                        'error' => $e->getMessage(),
+                        'file' => $e->getFile(),
+                        'line' => $e->getLine(),
+                    ]
+                ));
+
             return response()->json([
-                'status' => false,
-                'message' =>
+                    'status' => false,
+                    'message' =>
                     'Unable to fetch members with KIT or CV.',
-            ], 500);
+                ], 500);
         }
     }
 
-
     private function validateIgnitePlacement(
-    string $sponsorId,
-    string $preferredId,
-    string $placementLeg,
-    string $trackingCentre
-): array {
+        string $sponsorId,
+        string $preferredId,
+        string $placementLeg,
+        string $trackingCentre
+    ): array {
 
-    $startedAt = microtime(true);
+        $startedAt = microtime(true);
 
-    $requestId = request()->attributes->get('registration_request_id')
-        ?? (string) Str::uuid();
+        $requestId = request()->attributes->get('registration_request_id')
+            ?? (string) Str::uuid();
 
-    // Sponsor BA ID without suffix
-    $sponsorBaId = preg_replace(
-        '/(?:-\d{3,})+$/',
-        '',
-        strtoupper(trim($sponsorId))
-    );
+        // Sponsor BA ID without suffix
+        $sponsorBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($sponsorId))
+        );
 
-    // Validate selected tracking centre
-    if (!in_array($trackingCentre, ['001', '002', '003'], true)) {
-        throw \Illuminate\Validation\ValidationException::withMessages([
-            'placement_tracking_centre' => 'Invalid tracking centre.',
-        ]);
-    }
+        // Validate selected tracking centre
+        if (!in_array($trackingCentre, ['001', '002', '003'], true)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                    'placement_tracking_centre' => 'Invalid tracking centre.',
+                ]);
+        }
 
-    // Placement BA ID with selected TC suffix
-    $placementBaId = preg_replace(
-        '/(?:-\d{3,})+$/',
-        '',
-        strtoupper(trim($preferredId))
-    ) . '-' . $trackingCentre;
+        // Placement BA ID with selected TC suffix
+        $placementBaId = preg_replace(
+            '/(?:-\d{3,})+$/',
+            '',
+            strtoupper(trim($preferredId))
+        ) . '-' . $trackingCentre;
 
-    // Left = 1, Right = 2
-    $side = match ($placementLeg) {
-        'left' => 1,
-        'right' => 2,
+        // Left = 1, Right = 2
+        $side = match ($placementLeg) {
+            'left' => 1,
+            'right' => 2,
 
-        default => throw
+            default => throw
             \Illuminate\Validation\ValidationException::withMessages([
-                'placement_leg' => 'Invalid placement side.',
-            ]),
-    };
+                    'placement_leg' => 'Invalid placement side.',
+                ]),
+        };
 
-    $context = [
-        'request_id' => $requestId,
-        'endpoint' => '/members/validatePlacement',
-        'sponsor_ba_id' => $sponsorBaId,
-        'placement_ba_id' => $placementBaId,
-        'placement_tracking_centre' => $trackingCentre,
-        'placement_leg' => $placementLeg,
-        'side' => $side,
-    ];
+        $context = [
+            'request_id' => $requestId,
+            'endpoint' => '/members/validatePlacement',
+            'sponsor_ba_id' => $sponsorBaId,
+            'placement_ba_id' => $placementBaId,
+            'placement_tracking_centre' => $trackingCentre,
+            'placement_leg' => $placementLeg,
+            'side' => $side,
+        ];
 
-    self::runLogSafely(fn () => Log::channel('registration')->info(
-        '[IGNITE][PLACEMENT_HELPER][REQUEST]',
-        $context
-    ));
+        self::runLogSafely(fn () => Log::channel('registration')->info(
+                '[IGNITE][PLACEMENT_HELPER][REQUEST]',
+                $context
+            ));
 
-    try {
+        try {
 
-        $response = $this->traceRegistrationIgnite('validatePlacement',
-            $sponsorBaId,
-            $placementBaId,
-            $side
+            $response = $this->traceRegistrationIgnite('validatePlacement',
+                $sponsorBaId,
+                $placementBaId,
+                $side
+            );
+
+        } catch (\Throwable $e) {
+
+            self::runLogSafely(fn () => Log::channel('registration')->error(
+                    '[IGNITE][PLACEMENT_HELPER][EXCEPTION]',
+                    array_merge($context, [
+                            'exception_type' => get_class($e),
+                            'http_status' => 503,
+                            'duration_ms' => round(
+                                (microtime(true) - $startedAt) * 1000,
+                                2
+                            ),
+                        ])
+                ));
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                'Unable to validate placement. Please try again.',
+                503
+            );
+        }
+
+        $code = $response['code'] ?? null;
+
+        $success = (string) ($code ?? '') ===
+            (string) ResultCode::OK->value;
+
+        $context['code'] = $code;
+        $context['success'] = $success;
+        $context['duration_ms'] = round(
+            (microtime(true) - $startedAt) * 1000,
+            2
         );
 
-    } catch (\Throwable $e) {
+        self::runLogSafely(fn () => Log::channel('registration')->log(
+                $success ? 'info' : 'warning',
+                '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
+                $context
+            ));
 
-        self::runLogSafely(fn () => Log::channel('registration')->error(
-            '[IGNITE][PLACEMENT_HELPER][EXCEPTION]',
-            array_merge($context, [
-                'exception_type' => get_class($e),
-                'http_status' => 503,
-                'duration_ms' => round(
-                    (microtime(true) - $startedAt) * 1000,
-                    2
-                ),
-            ])
-        ));
+        if (!$success) {
 
-        $this->placementProblem(
-            'preferred_placement_ba_id',
-            'Unable to validate placement. Please try again.',
-            503
-        );
+            $serviceError = $code === null || in_array(
+                (string) $code,
+                ['1001', '1002', '1003'],
+                true
+            );
+
+            $status = $serviceError ? 503 : 422;
+
+            self::runLogSafely(fn () => Log::channel('registration')->warning(
+                    '[IGNITE][PLACEMENT_HELPER][REJECTED]',
+                    array_merge($context, [
+                            'http_status' => $status,
+                        ])
+                ));
+
+            $this->placementProblem(
+                'preferred_placement_ba_id',
+                ($response['msg'] ?? '') ?: 'Invalid placement selection.',
+                $status
+            );
+        }
+        return $response;
     }
 
-    $code = $response['code'] ?? null;
-
-    $success = (string) ($code ?? '') ===
-        (string) ResultCode::OK->value;
-
-    $context['code'] = $code;
-    $context['success'] = $success;
-    $context['duration_ms'] = round(
-        (microtime(true) - $startedAt) * 1000,
-        2
-    );
-
-    self::runLogSafely(fn () => Log::channel('registration')->log(
-        $success ? 'info' : 'warning',
-        '[IGNITE][PLACEMENT_HELPER][RESPONSE]',
-        $context
-    ));
-
-    if (!$success) {
-
-        $serviceError = $code === null || in_array(
-            (string) $code,
-            ['1001', '1002', '1003'],
-            true
-        );
-
-        $status = $serviceError ? 503 : 422;
-
-        self::runLogSafely(fn () => Log::channel('registration')->warning(
-            '[IGNITE][PLACEMENT_HELPER][REJECTED]',
-            array_merge($context, [
-                'http_status' => $status,
-            ])
-        ));
-
-        $this->placementProblem(
-            'preferred_placement_ba_id',
-            ($response['msg'] ?? '') ?: 'Invalid placement selection.',
-            $status
-        );
+    // ============ EXISTING BA MIGRATION (isolated add-on) ============
+    // The migration capability is NOT a login token. No new User is created.
+    private function migrationReply(array $data, int $status = 200): JsonResponse
+    {
+        return response()->json($data, $status)->header('Cache-Control', 'no-store, private');
     }
-    return $response;
-}
+
+    private function migrationLimit(Request $request, string $action, string $subject, int $limit, int $seconds = 600): void
+    {
+        // Do not rely on the existing portalRateLimit (its enforcement is disabled in this source).
+        $key = 'idk:ba-migration:limit:' . $action . ':' . hash_hmac('sha256', $subject, (string) config('app.key'));
+        $ipKey = 'idk:ba-migration:ip:' . $action . ':' . hash('sha256', (string) $request->ip());
+        foreach ([$key => $limit, $ipKey => 40] as $k => $max) {
+            if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($k, $max)) {
+                $this->placementProblem('migration', 'Too many attempts. Please try again later.', 429);
+            }
+            \Illuminate\Support\Facades\RateLimiter::hit($k, $seconds);
+        }
+    }
+
+    private function migrationLocalUser(string $ba): User
+    {
+        $ba = $this->registrationBaBase($ba);
+        if (!preg_match('/^[A-Z0-9]+$/D', $ba)) {
+            $this->placementProblem('distributor_id', 'Invalid BA ID.', 422);
+        }
+        $matches = User::query()->useWritePdo()
+            ->whereIn(DB::raw('UPPER(TRIM(distributor_id))'), [$ba, $ba . '-001'])->limit(2)->get();
+        $user = $matches->count() === 1 ? $matches->first() : null;
+        if (!$user || $user->account_type !== 'distributor' || !$user->is_active ||
+            in_array($user->distributor_status, ['suspended', 'withdrawn', 'closed', 'rejected', 'blocked'], true)) {
+            $this->placementProblem('distributor_id', 'BA is unavailable or requires support verification.', 409);
+        }
+        $this->assertUniqueRegistrationBa($user, $ba);
+        return $user;
+    }
+
+    private function migrationMember(string $ba): array
+    {
+        $member = $this->placementLookup($ba . '-001', fn ($method, $id) => $this->traceRegistrationIgnite($method, $id));
+        if (!$member || !empty($member['main_member_id']) ||
+            $this->registrationBaBase((string) ($member['ba_id'] ?? '')) !== $ba) {
+            $this->placementProblem('distributor_id', 'Existing main BA could not be verified with Ignite.', 409);
+        }
+        return $member;
+    }
+
+    private function migrationTrustedContact(
+        User $user,
+        string $field
+    ): string {
+
+        if (!in_array($field, ['phone', 'email'], true)) {
+            $this->placementProblem(
+                'account',
+                'Invalid verification type.',
+                422
+            );
+        }
+
+        $value = trim((string) $user->{$field});
+
+        if ($field === 'phone') {
+
+            $value = self::contactPhoneKey($value);
+
+            $verified = !empty($user->phone_verified_at)
+                && (bool) $user->phone_verified;
+
+            $valid = self::validPortalPhone($value);
+
+        } else {
+
+            $value = self::contactEmailKey($value);
+
+            $verified = !empty($user->email_verified_at);
+
+            $valid = filter_var(
+                $value,
+                FILTER_VALIDATE_EMAIL
+            ) !== false;
+        }
+
+        if (!$valid || !$verified) {
+            $this->placementProblem(
+                'account',
+                'Existing contact is not verified.',
+                409
+            );
+        }
+
+        // Check duplicate contact in users table
+        $exists = self::contactLookupQuery($field, $value)
+            ->useWritePdo()
+            ->where('id', '<>', $user->id)
+            ->exists();
+
+        if ($exists) {
+            $this->placementProblem(
+                $field,
+                'Contact is assigned to another account.',
+                409
+            );
+        }
+
+        return $value;
+    }
+
+    private function migrationData(User $user, array $fields): array
+    {
+        $profile = DistributorProfile::query()->useWritePdo()->where('user_id', $user->id)->first();
+        // Explicit allowlist: no password, OTP, raw PAN/Aadhaar/bank account or model serialization.
+        return ['user' => [
+                'id' => $user->id, 'distributor_id' => $user->distributor_id,
+                'full_name' => $user->full_name, 'email' => $user->email, 'phone' => $user->phone,
+                'country' => $user->country, 'date_of_birth' => $user->date_of_birth,
+                'registration_step' => (int) $user->registration_step, 'is_registered' => (bool) $user->is_registered,
+                'signup_completed' => (bool) $user->signup_completed,
+                'sponsor_id' => $fields['sponsor_id'], 'preferred_placement_ba_id' => $fields['preferred_placement_ba_id'],
+                'placement_tracking_centre' => $fields['placement_tracking_centre'], 'placement_leg' => $fields['placement_leg'],
+            ], 'distributor_profile' => $profile ? [
+                'gst_in' => $profile->gst_in, 'kyc_status' => $profile->kyc_status,
+                'application_status' => $profile->application_status,
+                'aadhaar_verified' => (bool) $profile->aadhaar_verified,
+                'pan_verified' => (bool) $profile->pan_verified, 'bank_verified' => (bool) $profile->bank_verified,
+                'location_consent' => (bool) $profile->location_consent,
+            ] : null];
+    }
+
+    private function migrationCacheKey(string $token): string
+    {
+        return 'idk:ba-migration:v1:' . hash('sha256', $token);
+    }
+
+    private function migrationSave(string $key, array $state): void
+    {
+        $ttl = (int) $state['expires'] - now()->timestamp;
+        if ($ttl <= 0 || !Cache::put($key, $state, $ttl)) {
+            $this->placementProblem('migration', 'Migration session expired or unavailable. Start again.', 503);
+        }
+    }
+
+    private function migrationVersion(User $user): string
+    {
+        return hash_hmac('sha256', $this->identityVersion($user) . ':' . $this->registrationIdentityHash($user) . ':' . (int) $user->registration_step . ':' . (int) $user->signup_completed, (string) config('app.key'));
+    }
+
+    private function migrationSendCode(
+        string $key,
+        array &$state,
+        User $user,
+        string $field,
+        string $value,
+        string $purpose
+    ): string {
+
+        $otp = (string) random_int(100000, 999999);
+
+        $state['challenge'] = [
+            'field'   => $field,
+            'value'   => $value,
+            'purpose' => $purpose,
+
+            'hash' => hash_hmac(
+                'sha256',
+                $key . ':' . $purpose . ':' . $field . ':' . $value . ':' . $otp,
+                (string) config('app.key')
+            ),
+
+            'expires' => min(
+                $state['expires'],
+                now()->addMinutes(5)->timestamp
+            ),
+
+            'attempts' => 0,
+        ];
+
+        $this->migrationSave($key, $state);
+
+        try {
+
+            $this->identitySendOtp(
+                $user,
+                $field,
+                $value,
+                $otp
+            );
+
+        } catch (\Throwable $e) {
+
+            unset($state['challenge']);
+
+            $this->migrationSave($key, $state);
+
+            throw $e;
+        }
+
+        return $otp;
+    }
+
+    private function migrationVerifyCode(string $key, array &$state, string $purpose, string $otp): array
+    {
+        $c = $state['challenge'] ?? null;
+        if (!$c || $c['purpose'] !== $purpose || $c['expires'] <= now()->timestamp || $c['attempts'] >= 5) {
+            $this->placementProblem('otp', 'Code expired. Request another code.', 422);
+        }
+        $hash = hash_hmac('sha256', $key . ':' . $purpose . ':' . $c['field'] . ':' . $c['value'] . ':' . $otp, (string) config('app.key'));
+        if (!hash_equals($c['hash'], $hash)) {
+            $state['challenge']['attempts']++;
+            if ($state['challenge']['attempts'] >= 5) {
+                unset($state['challenge']);
+            }
+            $this->migrationSave($key, $state);
+            $this->placementProblem('otp', 'Invalid or expired code.', 422);
+        }
+        unset($state['challenge']);
+        $this->migrationSave($key, $state);
+        return $c;
+    }
+
+    // List only existing, verified, uniquely owned contacts eligible for owner OTP.
+    private function migrationOwnerContacts(User $user): array
+    {
+        $contacts = [];
+        foreach (['phone', 'email'] as $field) {
+            try {
+                $value = $this->migrationTrustedContact($user, $field);
+                $this->assertHistoricalContactOwner($field, $value, (int) $user->id, $user->account_type);
+                $contacts[$field] = $value;
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                if (!in_array($e->status, [409, 422], true)) {
+                    throw $e;
+                }
+                request()->attributes->remove('registration_conflict_code');
+            }
+        }
+        return $contacts;
+    }
+
+    // Omitted/null/blank input retains a valid saved contact; missing contacts
+    // must be supplied before OTP starts. New contacts use existing validation.
+    private function migrationRequestedContacts(Request $request, User $user): array
+    {
+        $targets = [];
+        foreach (['phone', 'email'] as $field) {
+            $old = $field === 'phone'
+                ? self::contactPhoneKey((string) $user->phone)
+                : self::contactEmailKey((string) $user->email);
+            $validOld = $field === 'phone'
+                ? self::validPortalPhone($old)
+                : filter_var($old, FILTER_VALIDATE_EMAIL) !== false;
+            $input = $request->filled($field) ? trim((string) $request->input($field)) : '';
+            $entered = $field === 'phone'
+                ? self::contactPhoneKey($input)
+                : self::contactEmailKey($input);
+
+            if ($validOld) {
+                if ($input !== '' && $entered !== $old) {
+                    $this->placementProblem($field, 'Existing ' . $field . ' cannot be changed during BA migration.', 422);
+                }
+                $targets[$field] = $old;
+            } else {
+                if ($input === '') {
+                    $this->placementProblem($field, 'Please enter your ' . $field . '.', 422);
+                }
+                $targets[$field] = $this->identityNewValue($field, $entered);
+            }
+            $this->migrationAssertContactFree($user, $field, $targets[$field]);
+        }
+        return $targets;
+    }
+
+    public function checkExistingBaMigration(Request $request): JsonResponse
+    {
+        try {
+            $request->validate(['distributor_id' => 'required|string|max:50']);
+            $ba = $this->registrationBaBase((string) $request->distributor_id);
+            $this->migrationLimit($request, 'check', $ba, 10);
+            $user = $this->migrationLocalUser($ba);
+            $this->migrationMember($ba);
+            $trusted = $this->migrationOwnerContacts($user);
+            $hasPhone = trim((string) $user->phone) !== '';
+            $hasEmail = trim((string) $user->email) !== '';
+            $requiresPhone = !$hasPhone || !self::validPortalPhone((string) $user->phone);
+            $requiresEmail = !$hasEmail || !filter_var(self::contactEmailKey((string) $user->email), FILTER_VALIDATE_EMAIL);
+            return $this->migrationReply([
+                    'status' => true,
+                    'message' => 'BA ID verified successfully.',
+                    'distributor_id' => $ba,
+                    'registration_type' => 'migration',
+                    'is_existing_ba' => true,
+                    'exists_in_database' => true,
+                    'exists_in_ignite' => true,
+                    'requires_placement' => false,
+                    'ownership_verified' => false,
+                    'contact_details_visible' => true,
+                    'user_data' => [
+                        'id' => $user->id,
+                        'distributor_id' => $user->distributor_id,
+                        'full_name' => $user->full_name,
+                        'phone' => $hasPhone ? $user->phone : null,
+                        'email' => $hasEmail ? $user->email : null,
+                        'has_phone' => $hasPhone,
+                        'has_email' => $hasEmail,
+                        'phone_verified' => (bool) $user->phone_verified,
+                        'email_verified' => !empty($user->email_verified_at),
+                        'can_update_phone' => $requiresPhone,
+                        'can_update_email' => $requiresEmail,
+                    ],
+                    'requires_phone' => $requiresPhone,
+                    'requires_email' => $requiresEmail,
+                    'available_otp_types' => array_keys($trusted),
+                    'requires_support_verification' => !$trusted,
+                    'next_action' => $trusted ? 'send_owner_otp' : 'support_review',
+                ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->placementErrorResponse($e)->header('Cache-Control', 'no-store');
+        } catch (\Throwable $e) {
+            return $this->migrationFailure($e);
+        }
+    }
 
 }

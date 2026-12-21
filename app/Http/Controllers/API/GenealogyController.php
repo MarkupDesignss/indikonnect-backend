@@ -2568,90 +2568,643 @@ class GenealogyController extends Controller
      * @param  \Illuminate\Http\Request  $request
      * @return \Illuminate\Http\JsonResponse
      */
+    // public function myReferrals(Request $request)
+    // {
+    //     $user = Auth::user();
+
+    //     if (!$user->distributor_id) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => 'You are not registered on Ignite yet.',
+    //         ], 422);
+    //     }
+
+    //     $mainBaId = $this->normalizeMainBaId($user->distributor_id);
+    //     $response = $this->ignite->unilevelTree($mainBaId, 3);
+
+    //     if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    //         return response()->json([
+    //             'success' => false,
+    //             'message' => $response['msg'] ?? 'Failed to fetch referrals',
+    //             'code'    => $response['code'] ?? null,
+    //         ], 422);
+    //     }
+
+    //     $rows = $response['data']['rows'] ?? [];
+    //     $referrals = collect($rows)->where('level', '>', 0)->values();
+
+    //     // Pagination
+    //     $perPage = min((int) $request->input('per_page', 20), 50);
+    //     $page    = max((int) $request->input('page', 1), 1);
+    //     $total   = $referrals->count();
+    //     $paginated = $referrals->slice(($page - 1) * $perPage, $perPage)->values();
+
+    //     // Enrich only paginated rows
+    //     // Strip -001 / -002 suffix before DB lookup
+    //     $baIds = $paginated->pluck('ba_id')->filter()
+    //         ->map(fn($id) => preg_replace('/-\d{3}$/', '', $id))
+    //         ->unique()->values()->all();
+
+    //     $localUsers = User::whereIn('distributor_id', $baIds)
+    //         ->get(['distributor_id', 'full_name', 'email', 'created_at'])
+    //         ->keyBy('distributor_id');
+
+    //     $rankNames = $this->getRankNames();
+
+    //     // Referrals count map (from full tree) — also normalize parent ids
+    //     $referralsByParent = collect($rows)
+    //         ->groupBy(fn($r) => preg_replace('/-\d{3}$/', '', $r['unilevel_parent_ba_id'] ?? ''))
+    //         ->map->count();
+
+    //     $data = $paginated->map(function ($row) use ($localUsers, $rankNames, $referralsByParent) {
+    //         $rawBaId = $row['ba_id'] ?? null;
+    //         // Strip -001 / -002 suffix from ba_id
+    //         $baId = $rawBaId ? preg_replace('/-\d{3}$/', '', $rawBaId) : null;
+    //         $localUser = $baId ? ($localUsers[$baId] ?? null) : null;
+
+    //         $member = $rawBaId ? $this->fetchMemberDetails($rawBaId) : [];
+
+    //         $rankNo = $member['rank_no'] ?? 0;
+    //         $cvLeft = (float) ($member['cv_left'] ?? $row['cv_left'] ?? 0);
+    //         $cvRight = (float) ($member['cv_right'] ?? $row['cv_right'] ?? 0);
+
+    //         return [
+    //             'member_id'   => $row['member_id'] ?? null,
+    //             'ba_id'       => $baId,
+    //             'full_name'   => $localUser?->full_name ?? 'Unknown Member',
+    //             'email'       => $localUser?->email,
+    //             'rank_no'     => $rankNo,
+    //             'rank_name'   => $rankNames[$rankNo] ?? '—',
+    //             'cv'          => number_format($cvLeft + $cvRight, 2, '.', ''),
+    //             'referrals'   => $referralsByParent[$baId] ?? 0,
+    //             'status'      => ucfirst($member['membership_status'] ?? '—'),
+    //             'joined_at'   => $localUser?->created_at?->toDateTimeString(),
+    //             'level'       => $row['level'] ?? null,
+    //             'binary_side' => $row['binary_side'] ?? null,
+    //         ];
+    //     })->values()->all();
+
+    //     return response()->json([
+    //         'success'    => true,
+    //         'data'       => $data,
+    //         'pagination' => [
+    //             'total'        => $total,
+    //             'per_page'     => $perPage,
+    //             'current_page' => $page,
+    //             'last_page'    => (int) ceil($total / $perPage),
+    //         ],
+    //     ]);
+    // }
+    
     public function myReferrals(Request $request)
     {
         $user = Auth::user();
-
-        if (!$user->distributor_id) {
+    
+        if (!$user || !$user->distributor_id) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not registered on Ignite yet.',
             ], 422);
         }
-
-        $mainBaId = $this->normalizeMainBaId($user->distributor_id);
-        $response = $this->ignite->unilevelTree($mainBaId, 3);
-
-        if (($response['code'] ?? null) !== ResultCode::OK->value) {
+    
+        $mainBaId = $this->normalizeMainBaId(
+            $user->distributor_id
+        );
+    
+        $response = $this->ignite->unilevelTree(
+            $mainBaId,
+            3
+        );
+    
+        if (
+            ($response['code'] ?? null) !==
+            ResultCode::OK->value
+        ) {
             return response()->json([
                 'success' => false,
-                'message' => $response['msg'] ?? 'Failed to fetch referrals',
-                'code'    => $response['code'] ?? null,
+                'message' => $response['msg']
+                    ?? 'Failed to fetch referrals',
+                'code' => $response['code'] ?? null,
             ], 422);
         }
-
+    
         $rows = $response['data']['rows'] ?? [];
-        $referrals = collect($rows)->where('level', '>', 0)->values();
-
-        // Pagination
-        $perPage = min((int) $request->input('per_page', 20), 50);
-        $page    = max((int) $request->input('page', 1), 1);
-        $total   = $referrals->count();
-        $paginated = $referrals->slice(($page - 1) * $perPage, $perPage)->values();
-
-        // Enrich only paginated rows
-        // Strip -001 / -002 suffix before DB lookup
-        $baIds = $paginated->pluck('ba_id')->filter()
-            ->map(fn($id) => preg_replace('/-\d{3}$/', '', $id))
-            ->unique()->values()->all();
-
-        $localUsers = User::whereIn('distributor_id', $baIds)
-            ->get(['distributor_id', 'full_name', 'email', 'created_at'])
+    
+        /*
+        |--------------------------------------------------------------------------
+        | Resolve Root Distributor
+        |--------------------------------------------------------------------------
+        */
+    
+        $root = collect($rows)->firstWhere('level', 0);
+    
+        $rootMemberId = $root['member_id'] ?? null;
+    
+        if (!$rootMemberId) {
+    
+            $rootMember = $this->fetchMemberDetails(
+                $mainBaId
+            );
+    
+            $rootMemberId = $rootMember['member_id'] ?? null;
+        }
+    
+        if (!$rootMemberId) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unable to verify distributor.',
+            ], 502);
+        }
+    
+        $rootMemberId = (string) $rootMemberId;
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 1. Direct Sponsored Members Only
+        |--------------------------------------------------------------------------
+        */
+    
+        $referrals = collect($rows)
+            ->filter(function ($row) use ($rootMemberId) {
+    
+                return (int) ($row['level'] ?? 0) === 1 &&
+                    (string) ($row['unilevel_parent_id'] ?? '') ===
+                    $rootMemberId;
+    
+            })
+            ->values();
+    
+        $total = $referrals->count();
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Resolve All Direct Referral Names
+        |--------------------------------------------------------------------------
+        */
+    
+        $baIds = $referrals
+            ->pluck('ba_id')
+            ->filter()
+            ->map(fn ($id) => preg_replace(
+                '/-\d{3}$/',
+                '',
+                $id
+            ))
+            ->unique()
+            ->values()
+            ->all();
+    
+        $localUsers = User::whereIn(
+            'distributor_id',
+            $baIds
+        )
+            ->get([
+                'distributor_id',
+                'full_name',
+                'email',
+                'created_at',
+            ])
             ->keyBy('distributor_id');
-
+    
         $rankNames = $this->getRankNames();
-
-        // Referrals count map (from full tree) — also normalize parent ids
+    
         $referralsByParent = collect($rows)
-            ->groupBy(fn($r) => preg_replace('/-\d{3}$/', '', $r['unilevel_parent_ba_id'] ?? ''))
+            ->groupBy(fn ($row) => preg_replace(
+                '/-\d{3}$/',
+                '',
+                $row['unilevel_parent_ba_id'] ?? ''
+            ))
             ->map->count();
-
-        $data = $paginated->map(function ($row) use ($localUsers, $rankNames, $referralsByParent) {
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 3. Member Details Request Cache
+        |--------------------------------------------------------------------------
+        */
+    
+        $memberCache = [];
+    
+        $getMember = function ($baId) use (&$memberCache) {
+    
+            if (!$baId) {
+                return [];
+            }
+    
+            $key = strtoupper(trim($baId));
+    
+            if (!array_key_exists($key, $memberCache)) {
+    
+                $memberCache[$key] =
+                    $this->fetchMemberDetails($key);
+            }
+    
+            return $memberCache[$key];
+        };
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Existing Tree Nodes Map
+        |--------------------------------------------------------------------------
+        */
+    
+        $nodes = collect($rows)
+            ->filter(fn ($row) => !empty($row['member_id']))
+            ->keyBy('member_id')
+            ->all();
+    
+        $legCache = [];
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 5. Resolve Actual Left/Right Leg From Root
+        |--------------------------------------------------------------------------
+        */
+    
+        $resolveNetworkSide = function (
+            array $member
+        ) use (
+            $rootMemberId,
+            $getMember,
+            &$nodes,
+            &$legCache
+        ) {
+    
+            $current = $member;
+    
+            $visited = [];
+    
+            $resolvedSide = null;
+    
+            $iterations = 0;
+    
+            while (
+                !empty($current['member_id']) &&
+                $iterations < 1000
+            ) {
+    
+                $iterations++;
+    
+                $currentId = (string) $current['member_id'];
+    
+                if ($currentId === $rootMemberId) {
+                    break;
+                }
+    
+                if (array_key_exists($currentId, $legCache)) {
+    
+                    $resolvedSide = $legCache[$currentId];
+    
+                    break;
+                }
+    
+                if (isset($visited[$currentId])) {
+                    break;
+                }
+    
+                $visited[$currentId] = true;
+    
+                $parentId = (string) (
+                    $current['binary_parent_id'] ?? ''
+                );
+    
+                $parentBaId = $current[
+                    'binary_parent_ba_id'
+                ] ?? null;
+    
+                /*
+                 * If the current member is directly below
+                 * the logged-in root, its binary side is
+                 * the actual network leg.
+                 */
+    
+                if ($parentId === $rootMemberId) {
+    
+                    $side = (int) (
+                        $current['binary_side'] ?? 0
+                    );
+    
+                    $resolvedSide = in_array(
+                        $side,
+                        [1, 2],
+                        true
+                    ) ? $side : null;
+    
+                    break;
+                }
+    
+                if (
+                    $parentId === '' ||
+                    $parentId === '0'
+                ) {
+                    break;
+                }
+    
+                /*
+                 * Reuse existing parent information.
+                 */
+    
+                $parent = $nodes[$parentId] ?? [];
+    
+                $hasParentFields = (
+                    array_key_exists(
+                        'binary_parent_id',
+                        $parent
+                    ) &&
+                    array_key_exists(
+                        'binary_parent_ba_id',
+                        $parent
+                    ) &&
+                    array_key_exists(
+                        'binary_side',
+                        $parent
+                    )
+                );
+    
+                if (!$hasParentFields) {
+    
+                    $parentDetails = $getMember(
+                        $parentBaId
+                    );
+    
+                    if (
+                        empty($parentDetails) ||
+                        (string) (
+                            $parentDetails['member_id'] ?? ''
+                        ) !== $parentId
+                    ) {
+                        break;
+                    }
+    
+                    $parent = array_replace(
+                        $parent,
+                        $parentDetails
+                    );
+    
+                    $nodes[$parentId] = $parent;
+                }
+    
+                if (
+                    (string) ($parent['member_id'] ?? '') !==
+                    $parentId
+                ) {
+                    break;
+                }
+    
+                $current = $parent;
+            }
+    
+            /*
+             * Cache resolved leg for common ancestor paths.
+             */
+    
+            foreach ($visited as $memberId => $value) {
+    
+                $legCache[$memberId] = $resolvedSide;
+            }
+    
+            return $resolvedSide;
+        };
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 6. Summary Variables
+        |--------------------------------------------------------------------------
+        */
+    
+        $leftPosition = 0;
+        $rightPosition = 0;
+        $unresolvedPosition = 0;
+        $totalCv = 0;
+        $cvUnavailable = 0;
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 7. Calculate Complete Direct Referrals
+        | Before Pagination
+        |--------------------------------------------------------------------------
+        */
+    
+        $allData = $referrals->map(function ($row) use (
+            $localUsers,
+            $rankNames,
+            $referralsByParent,
+            $getMember,
+            $resolveNetworkSide,
+            &$nodes,
+            &$leftPosition,
+            &$rightPosition,
+            &$unresolvedPosition,
+            &$totalCv,
+            &$cvUnavailable
+        ) {
+    
             $rawBaId = $row['ba_id'] ?? null;
-            // Strip -001 / -002 suffix from ba_id
-            $baId = $rawBaId ? preg_replace('/-\d{3}$/', '', $rawBaId) : null;
-            $localUser = $baId ? ($localUsers[$baId] ?? null) : null;
-
-            $member = $rawBaId ? $this->fetchMemberDetails($rawBaId) : [];
-
+    
+            $baId = $rawBaId
+                ? preg_replace('/-\d{3}$/', '', $rawBaId)
+                : null;
+    
+            $localUser = $baId
+                ? ($localUsers[$baId] ?? null)
+                : null;
+    
+            $member = $getMember($rawBaId);
+    
+            /*
+             * Ensure memberDetails belongs to this row.
+             */
+    
+            if (
+                !empty($member) &&
+                (string) ($member['member_id'] ?? '') !==
+                (string) ($row['member_id'] ?? '')
+            ) {
+                $member = [];
+            }
+    
+            $node = array_replace(
+                $row,
+                $member
+            );
+    
+            if (!empty($node['member_id'])) {
+    
+                $nodes[$node['member_id']] = $node;
+            }
+    
+            /*
+            |--------------------------------------------------------------------------
+            | Actual Left/Right Position
+            |--------------------------------------------------------------------------
+            */
+    
+            $networkSide = $resolveNetworkSide(
+                $node
+            );
+    
+            if ($networkSide === 1) {
+    
+                $leftPosition++;
+    
+            } elseif ($networkSide === 2) {
+    
+                $rightPosition++;
+    
+            } else {
+    
+                $unresolvedPosition++;
+            }
+    
+            /*
+            |--------------------------------------------------------------------------
+            | CV Calculation
+            |--------------------------------------------------------------------------
+            */
+    
+            $rawCvLeft = $member['cv_left']
+                ?? $row['cv_left']
+                ?? null;
+    
+            $rawCvRight = $member['cv_right']
+                ?? $row['cv_right']
+                ?? null;
+    
+            if (
+                !is_numeric($rawCvLeft) ||
+                !is_numeric($rawCvRight)
+            ) {
+                $cvUnavailable++;
+            }
+    
+            $cvLeft = (float) ($rawCvLeft ?? 0);
+    
+            $cvRight = (float) ($rawCvRight ?? 0);
+    
+            $memberCv = $cvLeft + $cvRight;
+    
+            $totalCv += $memberCv;
+    
             $rankNo = $member['rank_no'] ?? 0;
-            $cvLeft = (float) ($member['cv_left'] ?? $row['cv_left'] ?? 0);
-            $cvRight = (float) ($member['cv_right'] ?? $row['cv_right'] ?? 0);
-
+    
+            /*
+            |--------------------------------------------------------------------------
+            | Individual Referral Response
+            |--------------------------------------------------------------------------
+            */
+    
             return [
-                'member_id'   => $row['member_id'] ?? null,
-                'ba_id'       => $baId,
-                'full_name'   => $localUser?->full_name ?? 'Unknown Member',
-                'email'       => $localUser?->email,
-                'rank_no'     => $rankNo,
-                'rank_name'   => $rankNames[$rankNo] ?? '—',
-                'cv'          => number_format($cvLeft + $cvRight, 2, '.', ''),
-                'referrals'   => $referralsByParent[$baId] ?? 0,
-                'status'      => ucfirst($member['membership_status'] ?? '—'),
-                'joined_at'   => $localUser?->created_at?->toDateTimeString(),
-                'level'       => $row['level'] ?? null,
+                'member_id' => $row['member_id'] ?? null,
+    
+                'ba_id' => $baId,
+    
+                'full_name' => $localUser?->full_name
+                    ?? 'Unknown Member',
+    
+                'email' => $localUser?->email,
+    
+                'rank_no' => $rankNo,
+    
+                'rank_name' => $rankNames[$rankNo] ?? '—',
+    
+                'cv' => number_format(
+                    $memberCv,
+                    2,
+                    '.',
+                    ''
+                ),
+    
+                'referrals' => $referralsByParent[$baId] ?? 0,
+    
+                'status' => ucfirst(
+                    $member['membership_status'] ?? '—'
+                ),
+    
+                'joined_at' => $localUser?->created_at
+                    ?->toDateTimeString(),
+    
+                'level' => $row['level'] ?? null,
+    
+                // Original immediate parent position.
                 'binary_side' => $row['binary_side'] ?? null,
+    
+                // Actual position from logged-in root.
+                'network_side' => $networkSide,
+    
+                'network_position' => match ($networkSide) {
+                    1 => 'Left',
+                    2 => 'Right',
+                    default => 'Unresolved',
+                },
             ];
-        })->values()->all();
-
+    
+        })->values();
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 8. Apply Pagination After Summary Calculation
+        |--------------------------------------------------------------------------
+        */
+    
+        $perPage = min(
+            max((int) $request->input('per_page', 20), 1),
+            50
+        );
+    
+        $page = max(
+            (int) $request->input('page', 1),
+            1
+        );
+    
+        $data = $allData
+            ->slice(
+                ($page - 1) * $perPage,
+                $perPage
+            )
+            ->values()
+            ->all();
+    
+        /*
+        |--------------------------------------------------------------------------
+        | 9. Final Response
+        |--------------------------------------------------------------------------
+        */
+    
         return response()->json([
-            'success'    => true,
-            'data'       => $data,
+            'success' => true,
+    
+            'data' => $data,
+    
+            'summary' => [
+                'direct_referrals' => $total,
+    
+                'left_position' => $leftPosition,
+    
+                'right_position' => $rightPosition,
+    
+                'unresolved_position' => $unresolvedPosition,
+    
+                'total_cv' => number_format(
+                    $totalCv,
+                    2,
+                    '.',
+                    ''
+                ),
+    
+                'cv_complete' => $cvUnavailable === 0,
+    
+                'cv_unavailable_count' => $cvUnavailable,
+            ],
+    
             'pagination' => [
-                'total'        => $total,
-                'per_page'     => $perPage,
+                'total' => $total,
+    
+                'per_page' => $perPage,
+    
                 'current_page' => $page,
-                'last_page'    => (int) ceil($total / $perPage),
+    
+                'last_page' => (int) ceil(
+                    $total / $perPage
+                ),
             ],
         ]);
     }
@@ -3414,6 +3967,479 @@ public function expandTree(Request $request)
         return response()->json([
             'success' => false,
             'message' => 'Unable to expand binary tree right now.',
+        ], 503);
+    }
+}
+
+public function binarySearch(Request $request)
+{
+    $user = Auth::user();
+
+    if (!$user || !$user->distributor_id) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Distributor not registered.',
+        ], 422);
+    }
+
+    $validated = $request->validate([
+        'query' => 'required|string|min:2|max:100',
+    ]);
+
+    $query = trim($validated['query']);
+
+    $baQuery = strtoupper($query);
+
+    $mainBaId = $this->normalizeMainBaId(
+        $user->distributor_id
+    );
+
+    if (mb_strlen($query) < 2) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Enter at least 2 characters.',
+        ], 422);
+    }
+
+    try {
+
+        /*
+        |--------------------------------------------------------------------------
+        | 1. Search Member From Local Database
+        |--------------------------------------------------------------------------
+        */
+
+        $ownerIds = [
+            $baQuery,
+            $baQuery . '-001',
+        ];
+
+        // Resolve local owner for additional tracking centres.
+        $base = $baQuery;
+
+        while (
+            preg_match('/^(.*\d)-\d{3,}$/', $base, $matches)
+        ) {
+            $base = $matches[1];
+
+            $ownerIds[] = $base;
+            $ownerIds[] = $base . '-001';
+        }
+
+        $exactUser = User::whereIn(
+            'distributor_id',
+            array_unique($ownerIds)
+        )->first([
+            'distributor_id',
+            'full_name',
+        ]);
+
+        $candidates = collect();
+
+        if ($exactUser) {
+
+            $candidates->push([
+                'ba_id' => $baQuery,
+                'full_name' => $exactUser->full_name,
+                'matched_by' => 'ba_id',
+            ]);
+
+        } else {
+
+            // First try exact full name.
+            $members = User::query()
+                ->whereNotNull('distributor_id')
+                ->where('distributor_id', '!=', '')
+                ->whereRaw(
+                    'LOWER(full_name) = ?',
+                    [mb_strtolower($query)]
+                )
+                ->limit(11)
+                ->get([
+                    'distributor_id',
+                    'full_name',
+                ]);
+
+            // If exact name not found, try partial name.
+            if ($members->isEmpty()) {
+
+                $keyword = addcslashes(
+                    mb_strtolower($query),
+                    '\\%_'
+                );
+
+                $members = User::query()
+                    ->whereNotNull('distributor_id')
+                    ->where('distributor_id', '!=', '')
+                    ->whereRaw(
+                        'LOWER(full_name) LIKE ?',
+                        ['%' . $keyword . '%']
+                    )
+                    ->limit(11)
+                    ->get([
+                        'distributor_id',
+                        'full_name',
+                    ]);
+            }
+
+            if ($members->count() > 10) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Please enter the full name or BA ID for a more specific search.',
+                ], 422);
+            }
+
+            $candidates = $members->map(function ($member) {
+                return [
+                    'ba_id' => $this->normalizeMainBaId(
+                        $member->distributor_id
+                    ),
+                    'full_name' => $member->full_name,
+                    'matched_by' => 'name',
+                ];
+            });
+        }
+
+        if ($candidates->isEmpty()) {
+            return response()->json([
+                'success' => true,
+                'found' => false,
+                'search_complete' => true,
+                'message' => 'Member not found in your binary network.',
+                'data' => [],
+                'total' => 0,
+                'next_cursor' => null,
+            ]);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Resolve Ignite Member Details
+        |--------------------------------------------------------------------------
+        */
+
+        $memberCache = [];
+
+        $deadline = microtime(true) + 15;
+
+        $getMember = function ($baId) use (
+            &$memberCache,
+            $deadline
+        ) {
+
+            $key = strtoupper(trim($baId));
+
+            if (array_key_exists($key, $memberCache)) {
+                return $memberCache[$key];
+            }
+
+            if (microtime(true) > $deadline) {
+                throw new \RuntimeException(
+                    'Binary hierarchy verification timed out.'
+                );
+            }
+
+            $response = $this->ignite->memberDetails(
+                $key
+            );
+
+            $code = (string) ($response['code'] ?? '');
+
+            if (
+                $code ===
+                (string) ResultCode::MEMBER_NOT_FOUND->value
+            ) {
+                return $memberCache[$key] = null;
+            }
+
+            if (
+                $code !== (string) ResultCode::OK->value
+            ) {
+                throw new \RuntimeException(
+                    'Unable to verify Ignite member.'
+                );
+            }
+
+            $member = $response['data'] ?? [];
+
+            if (
+                empty($member['member_id']) ||
+                empty($member['ba_id'])
+            ) {
+                throw new \RuntimeException(
+                    'Invalid Ignite member details.'
+                );
+            }
+
+            $returnedBaId = strtoupper(
+                $member['ba_id']
+            );
+
+            if (
+                $returnedBaId !== $key &&
+                $returnedBaId !== $key . '-001' &&
+                $returnedBaId . '-001' !== $key
+            ) {
+                throw new \RuntimeException(
+                    'Invalid Ignite BA ID response.'
+                );
+            }
+
+            return $memberCache[$key] = $member;
+        };
+
+        /*
+        |--------------------------------------------------------------------------
+        | 3. Resolve Logged-In Distributor
+        |--------------------------------------------------------------------------
+        */
+
+        $root = $getMember($mainBaId);
+
+        if (!$root) {
+            throw new \RuntimeException(
+                'Unable to resolve distributor root.'
+            );
+        }
+
+        $rootMemberId = (string) $root['member_id'];
+
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Reverse Binary Hierarchy Verification
+        |--------------------------------------------------------------------------
+        */
+
+        foreach ($candidates as $candidate) {
+
+            $member = $getMember(
+                $candidate['ba_id']
+            );
+
+            if (!$member) {
+                continue;
+            }
+
+            $current = $member;
+
+            $path = [];
+
+            $visited = [];
+
+            $verified = false;
+
+            while ($current) {
+
+                $currentMemberId = (string) (
+                    $current['member_id']
+                );
+
+                if (isset($visited[$currentMemberId])) {
+                    throw new \RuntimeException(
+                        'Circular binary hierarchy detected.'
+                    );
+                }
+
+                $visited[$currentMemberId] = true;
+
+                $path[] = [
+                    'ba_id' => $current['ba_id'],
+                    'member_id' => $current['member_id'],
+                    'binary_side' => $current['binary_side'] ?? null,
+                ];
+
+                // Logged-in distributor reached.
+                if ($currentMemberId === $rootMemberId) {
+
+                    $verified = true;
+
+                    break;
+                }
+
+                $parentBaId = $current[
+                    'binary_parent_ba_id'
+                ] ?? null;
+
+                $parentMemberId = $current[
+                    'binary_parent_id'
+                ] ?? null;
+
+                // Reached top without finding logged-in distributor.
+                if (
+                    empty($parentBaId) &&
+                    empty($parentMemberId)
+                ) {
+                    break;
+                }
+
+                if (
+                    empty($parentBaId) ||
+                    empty($parentMemberId)
+                ) {
+                    throw new \RuntimeException(
+                        'Incomplete binary parent details.'
+                    );
+                }
+
+                $parent = $getMember(
+                    $parentBaId
+                );
+
+                if (
+                    !$parent ||
+                    (string) ($parent['member_id'] ?? '') !==
+                    (string) $parentMemberId
+                ) {
+                    throw new \RuntimeException(
+                        'Invalid binary parent response.'
+                    );
+                }
+
+                $current = $parent;
+            }
+
+            // Do not return members outside the logged-in tree.
+            if (!$verified) {
+                continue;
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 5. Calculate Global Level And Path
+            |--------------------------------------------------------------------------
+            */
+
+            $path = array_values(
+                array_reverse($path)
+            );
+
+            $globalLevel = count($path) - 1;
+
+            foreach ($path as $index => &$pathNode) {
+
+                $pathNode['global_level'] = $index;
+
+                if ($index === 0) {
+                    $pathNode['binary_side'] = null;
+                }
+            }
+
+            unset($pathNode);
+
+            /*
+            |--------------------------------------------------------------------------
+            | 6. Fetch Matched Binary Node
+            |--------------------------------------------------------------------------
+            */
+
+            $treeResponse = $this->ignite->binaryTree(
+                $member['ba_id'],
+                1
+            );
+
+            if (
+                (string) ($treeResponse['code'] ?? '') !==
+                (string) ResultCode::OK->value
+            ) {
+                throw new \RuntimeException(
+                    'Unable to load matched binary node.'
+                );
+            }
+
+            $rows = $treeResponse['data']['rows'] ?? [];
+
+            $matchedRoot = collect($rows)
+                ->firstWhere('level', 0);
+
+            if (
+                !$matchedRoot ||
+                (string) ($matchedRoot['member_id'] ?? '') !==
+                (string) $member['member_id']
+            ) {
+                throw new \RuntimeException(
+                    'Invalid matched binary node.'
+                );
+            }
+
+            $matchedRoot['full_name'] = $candidate['full_name'];
+
+            $matched = [$matchedRoot];
+
+            /*
+            |--------------------------------------------------------------------------
+            | 7. Add TC Labels And Expansion Token
+            |--------------------------------------------------------------------------
+            */
+
+            $matched = $this->addTcLabels(
+                $matched
+            );
+
+            $matched = $this->addTreeExpansionTokens(
+                $matched,
+                $user,
+                $mainBaId,
+                $globalLevel
+            );
+
+            /*
+            |--------------------------------------------------------------------------
+            | 8. Final Search Response
+            |--------------------------------------------------------------------------
+            */
+
+            return response()->json([
+                'success' => true,
+
+                'found' => true,
+
+                'search_complete' => true,
+
+                'message' => 'Member found successfully.',
+
+                'matched_by' => $candidate['matched_by'],
+
+                'global_level' => $globalLevel,
+
+                'data' => array_values($matched),
+
+                'path' => $path,
+
+                'total' => count($matched),
+
+                'next_cursor' => null,
+            ]);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Member Not Found Within Binary Network
+        |--------------------------------------------------------------------------
+        */
+
+        return response()->json([
+            'success' => true,
+            'found' => false,
+            'search_complete' => true,
+            'message' => 'Member not found in your binary network.',
+            'data' => [],
+            'total' => 0,
+            'next_cursor' => null,
+        ]);
+
+    } catch (\Throwable $e) {
+
+        Log::error('[Ignite][BinarySearch] Failed', [
+            'user_id' => $user->id,
+            'main_ba_id' => $mainBaId,
+            'error' => $e->getMessage(),
+            'line' => $e->getLine(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'search_complete' => false,
+            'message' => 'Unable to verify the binary hierarchy. Please try again.',
         ], 503);
     }
 }

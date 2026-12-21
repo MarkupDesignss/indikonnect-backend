@@ -384,6 +384,21 @@ Route::prefix('distributor')->group(function () {
     Route::post('forgot-password', [APIAuthController::class, 'forgotPassword']);
     Route::post('verify-reset-otp', [APIAuthController::class, 'verifyResetOtp']);
     Route::post('reset-password', [APIAuthController::class, 'resetPassword']);
+    
+   Route::post(
+        '/migration/check-ba',
+        [APIAuthController::class, 'checkExistingBaMigration']
+    );
+    
+    Route::post(
+        '/migration/send-otp',
+        [APIAuthController::class, 'sendMigrationOtp']
+    );
+    
+    Route::post(
+        '/migration/{stage}',
+        [APIAuthController::class, 'existingBaMigration']
+    )->where('stage', 'verify-otp|complete');
 });
 
 Route::prefix('user')->group(function () {
@@ -695,6 +710,8 @@ Route::middleware('auth:sanctum')->prefix('distributor/beneficiaries')->group(fu
 Route::middleware('auth:sanctum')->prefix('distributor/genealogy')->group(function () {
     Route::get('/tree', [GenealogyController::class, 'tree']);
     Route::post('/tree/expand', [GenealogyController::class, 'expandTree'])->middleware('throttle:30,1');
+    Route::get('/binary-search',[GenealogyController::class, 'binarySearch']
+     )->middleware('throttle:30,1');
     Route::get('/children/{userId}', [GenealogyController::class, 'children']);
     Route::get('/search', [GenealogyController::class, 'search']);
     Route::get('/downline', [GenealogyController::class, 'downlineList']);
@@ -1242,3 +1259,6 @@ Route::middleware(['auth:sanctum', 'admin'])
     });
 // Public browser landing only. Never trust provider redirect parameters.
 Route::get('/kyc/digilocker/callback', [\App\Http\Controllers\API\DigiLockerCallbackController::class, 'show'])->middleware('throttle:60,1');
+
+require __DIR__.'/member-completion.php';
+require __DIR__.'/member-profile.php';
